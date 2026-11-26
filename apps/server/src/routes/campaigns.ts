@@ -5,6 +5,7 @@ import { authMiddleware, AuthenticatedRequest } from '../middlewares/authMiddlew
 import {
   SceneEffect,
   getEffectiveAllowedSources,
+  isAcceptableImageUrl,
   validateCharacterSourcesForCampaign,
 } from '@totalrpg/shared';
 import {
@@ -642,6 +643,46 @@ campaignsRouter.put('/:campaignId/dm-data', async (req: AuthenticatedRequest, re
   } catch (error) {
     console.error('Erro ao salvar dados do Escudo do Mestre:', error);
     return res.status(500).json({ error: 'Erro ao salvar dados da campanha no banco.' });
+  }
+});
+
+// Imagem de uma criatura do Bestiário só nesta mesa (sobrepõe a imagem padrão do admin). Apenas o Mestre.
+campaignsRouter.put('/:campaignId/bestiary-images/:templateId', async (req: AuthenticatedRequest, res) => {
+  try {
+    const campaignId = String(req.params.campaignId || '');
+    const templateId = String(req.params.templateId || '').trim();
+    if (!campaignId || !templateId || templateId.length > 200) {
+      return res.status(400).json({ error: 'Campanha ou criatura inválida.' });
+    }
+
+    const existing = await prisma.campaign.findUnique({
+      where: { id: campaignId },
+      select: { dmId: true, bestiaryImages: true },
+    });
+    if (!existing || existing.dmId !== req.userId) {
+      return res.status(403).json({ error: 'Apenas o Mestre pode alterar as imagens desta mesa.' });
+    }
+
+    const rawUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+    if (rawUrl && !isAcceptableImageUrl(rawUrl)) {
+      return res.status(400).json({ error: 'Endereço de imagem inválido.' });
+    }
+
+    const current =
+      existing.bestiaryImages && typeof existing.bestiaryImages === 'object' && !Array.isArray(existing.bestiaryImages)
+        ? { ...(existing.bestiaryImages as Record<string, string>) }
+        : {};
+    if (rawUrl) current[templateId] = rawUrl;
+    else delete current[templateId];
+
+    await prisma.campaign.update({
+      where: { id: campaignId },
+      data: { bestiaryImages: current as Prisma.InputJsonValue },
+    });
+    return res.json({ ok: true, templateId, imageUrl: rawUrl || null, bestiaryImages: current });
+  } catch (error) {
+    console.error('Erro ao salvar imagem da criatura na mesa:', error);
+    return res.status(500).json({ error: 'Erro ao salvar imagem da criatura nesta mesa.' });
   }
 });
 

@@ -47,6 +47,8 @@ model Campaign {
   campaignItems Json?
   merchants     Json?
   postIts       Json?
+  // Imagens das criaturas do Bestiário só desta mesa: { [templateId]: url } (sobrepõe a imagem padrão do admin)
+  bestiaryImages Json?
 
   dmId String
   dm   User   @relation(fields: [dmId], references: [id])

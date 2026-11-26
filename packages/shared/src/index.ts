@@ -15,6 +15,7 @@ export * from './sahParanormalData';
 export * from './sahRitualsData';
 export * from './sahEquipmentData';
 export * from './sahSurvivor';
+export * from './sahBestiaryData';
 // Sistemas de RPG suportados
 export type SystemId = 'tormenta20' | 'ordem-paranormal' | 'duna';
 
@@ -786,9 +787,16 @@ export interface ThreatSpecialAbility {
   damageFormula?: string;
 }
 
+export interface ThreatDisturbingPresence {
+  dt: number;
+  mentalDamage: string;
+  immuneNex?: number;
+}
+
 export interface CampaignThreat {
   id: string;
   templateId?: string;
+  sourceId?: string;
   name: string;
   system: SystemId;
   vd?: number;
@@ -802,11 +810,13 @@ export interface CampaignThreat {
   resistances?: string;
   immunities?: string;
   vulnerabilities?: string;
+  disturbingPresence?: ThreatDisturbingPresence;
   enigmaOfFear?: string;
   enigmaSolved?: boolean;
   specialAbilities?: ThreatSpecialAbility[];
   imageUrl?: string;
   hpMax: number;
+  peMax?: number;
   defense: number;
   initiativeDice: number;
   initiativeBonus: number;
@@ -814,6 +824,8 @@ export interface CampaignThreat {
   skills: ThreatSkill[];
   attacks: PreparedAttack[];
   description: string;
+  isMissionThreat?: boolean;
+  missionName?: string;
 }
 
 export interface MerchantStockItem {

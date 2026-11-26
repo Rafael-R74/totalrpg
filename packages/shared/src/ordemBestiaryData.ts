@@ -3,9 +3,11 @@
 import type {
   CampaignThreat,
   PreparedAttack,
+  ThreatDisturbingPresence,
   ThreatSkill,
   ThreatSpecialAbility,
 } from './index';
+import { SAH_BESTIARY_THREATS } from './sahBestiaryData';
 
 export type OrdemBestiaryGroup =
   | 'sangue'
@@ -27,6 +29,7 @@ export interface OrdemBestiaryTemplate {
   size: string;
   hpMax: number;
   machucadoHp: number;
+  peMax?: number;
   defense: number;
   initiativeDice: number;
   initiativeBonus: number;
@@ -35,6 +38,7 @@ export interface OrdemBestiaryTemplate {
   resistances?: string;
   immunities?: string;
   vulnerabilities?: string;
+  disturbingPresence?: ThreatDisturbingPresence;
   attributes: {
     agi: number;
     for: number;
@@ -48,9 +52,13 @@ export interface OrdemBestiaryTemplate {
   enigmaOfFear?: string;
   specialAbilities: ThreatSpecialAbility[];
   description: string;
+  imageUrl?: string;
+  sourceId?: string;
+  isMissionThreat?: boolean;
+  missionName?: string;
 }
 
-export const ORDEM_BESTIARY_THREATS: OrdemBestiaryTemplate[] = [
+const CORE_ORDEM_BESTIARY_THREATS: OrdemBestiaryTemplate[] = [
   {
     "id": "ord-thr-aberracao-de-carne",
     "name": "Aberração de Carne",
@@ -6799,6 +6807,11 @@ export const ORDEM_BESTIARY_THREATS: OrdemBestiaryTemplate[] = [
   }
 ];
 
+export const ORDEM_BESTIARY_THREATS: OrdemBestiaryTemplate[] = [
+  ...CORE_ORDEM_BESTIARY_THREATS,
+  ...SAH_BESTIARY_THREATS,
+];
+
 export function instantiateCampaignThreatFromTemplate(
   template: OrdemBestiaryTemplate,
   instanceNumber?: number
@@ -6811,8 +6824,10 @@ export function instantiateCampaignThreatFromTemplate(
   return {
     id: `threat-${template.id}-${uniqueSuffix}`,
     templateId: template.id,
+    sourceId: template.sourceId,
     name: `${template.name}${suffix}`,
     system: 'ordem-paranormal',
+    imageUrl: template.imageUrl,
     vd: template.vd,
     element: template.element,
     secondaryElements: [...template.secondaryElements],
@@ -6824,10 +6839,14 @@ export function instantiateCampaignThreatFromTemplate(
     resistances: template.resistances,
     immunities: template.immunities,
     vulnerabilities: template.vulnerabilities,
+    disturbingPresence: template.disturbingPresence
+      ? { ...template.disturbingPresence }
+      : undefined,
     enigmaOfFear: template.enigmaOfFear,
     enigmaSolved: false,
     specialAbilities: template.specialAbilities.map((ab) => ({ ...ab })),
     hpMax: template.hpMax,
+    peMax: template.peMax,
     defense: template.defense,
     initiativeDice: template.initiativeDice,
     initiativeBonus: template.initiativeBonus,
@@ -6838,6 +6857,8 @@ export function instantiateCampaignThreatFromTemplate(
       extraDamage: a.extraDamage ? a.extraDamage.map((ed) => ({ ...ed })) : undefined,
     })),
     description: template.description,
+    isMissionThreat: template.isMissionThreat,
+    missionName: template.missionName,
   };
 }
 
@@ -6849,8 +6870,10 @@ export function instantiateCampaignThreatFromTemplate(
    ---------------------------------------------------------------------------- */
 export interface CreatureCompendiumMeta {
   creature?: OrdemBestiaryTemplate;
-  /** id da criatura oficial que esta entrada substitui ou oculta */
+  /** id da criatura oficial que esta entrada substitui, recebe imagem ou oculta */
   baseTemplateId?: string;
+  /** Imagem/token aplicada sobre a criatura oficial sem substituir a ficha nem textos BYOC */
+  imageUrl?: string;
   hidden?: boolean;
 }
 
@@ -6874,7 +6897,39 @@ function creatureMeta(e: CreatureEntryLike): CreatureCompendiumMeta {
   return (e.metadata && typeof e.metadata === 'object' ? e.metadata : {}) as CreatureCompendiumMeta;
 }
 
-/** Junta as 67 ameaças oficiais com as alterações e criaturas novas do compêndio. */
+function isPlaceholderBestiaryText(text?: string): boolean {
+  if (!text || !text.trim()) return true;
+  const trimmed = text.trim();
+  return (
+    trimmed.startsWith('Consulte o Livro de Regras') ||
+    trimmed.startsWith('Consulte o suplemento Sobrevivendo ao Horror') ||
+    trimmed.startsWith('Enigma de Medo — consulte')
+  );
+}
+
+/** Imagens de criatura aceitas: http(s) ou caminho do próprio servidor (/uploads/...), até 2048 caracteres. */
+export function isAcceptableImageUrl(url: string): boolean {
+  const u = (url || '').trim();
+  if (!u || u.length > 2048) return false;
+  return /^https?:\/\//i.test(u) || (u.startsWith('/') && !u.startsWith('//'));
+}
+
+/** Imagens que um mestre definiu só para a própria mesa: { [templateId]: url }. */
+export type CampaignBestiaryImages = Record<string, string>;
+
+/** Aplica as imagens da mesa por cima das imagens padrão (definidas pelo admin) do catálogo. */
+export function applyCampaignBestiaryImages<T extends { id: string; imageUrl?: string }>(
+  templates: T[],
+  campaignImages?: CampaignBestiaryImages | null
+): T[] {
+  if (!campaignImages) return templates;
+  return templates.map((t) => {
+    const own = campaignImages[t.id];
+    return own ? { ...t, imageUrl: own } : t;
+  });
+}
+
+/** Junta as ameaças oficiais (Livro Base + SaH) com imagens, edições e criaturas novas do compêndio. */
 export function buildOrdemBestiaryCatalog(entries: CreatureEntryLike[] = []): BestiaryCatalogEntry[] {
   const byId = new Map<string, BestiaryCatalogEntry>();
   for (const tpl of ORDEM_BESTIARY_THREATS) byId.set(tpl.id, { template: tpl, origin: 'official' });
@@ -6887,11 +6942,58 @@ export function buildOrdemBestiaryCatalog(entries: CreatureEntryLike[] = []): Be
       if (baseId) byId.delete(baseId);
       continue;
     }
+
+    const baseTpl = baseId ? ORDEM_BESTIARY_THREATS.find((t) => t.id === baseId) : undefined;
+
+    if (!meta.creature && baseTpl) {
+      const cleanImg = typeof meta.imageUrl === 'string' && meta.imageUrl.trim() ? meta.imageUrl.trim() : undefined;
+      byId.set(baseTpl.id, {
+        template: { ...baseTpl, imageUrl: cleanImg ?? baseTpl.imageUrl },
+        origin: 'official',
+        entryId: e.id,
+      });
+      continue;
+    }
+
     if (!meta.creature) continue;
     const id = baseId || `cmp-${e.id}`;
+    const resolvedImageUrl =
+      (typeof meta.creature.imageUrl === 'string' && meta.creature.imageUrl.trim()) ||
+      (typeof meta.imageUrl === 'string' && meta.imageUrl.trim()) ||
+      baseTpl?.imageUrl ||
+      undefined;
+
+    const mergedAbilities = meta.creature.specialAbilities.map((ab) => {
+      if (!baseTpl) return ab;
+      const baseAb = baseTpl.specialAbilities.find((b) => b.id === ab.id);
+      if (baseAb && isPlaceholderBestiaryText(ab.description) && !isPlaceholderBestiaryText(baseAb.description)) {
+        return { ...ab, description: baseAb.description };
+      }
+      return ab;
+    });
+
     byId.set(id, {
-      template: { ...meta.creature, id },
-      origin: baseId && ORDEM_BESTIARY_THREATS.some((t) => t.id === baseId) ? 'edited' : 'custom',
+      template: {
+        ...(baseTpl || {}),
+        ...meta.creature,
+        id,
+        sourceId: meta.creature.sourceId ?? baseTpl?.sourceId,
+        isMissionThreat: meta.creature.isMissionThreat ?? baseTpl?.isMissionThreat,
+        missionName: meta.creature.missionName ?? baseTpl?.missionName,
+        disturbingPresence: meta.creature.disturbingPresence ?? baseTpl?.disturbingPresence,
+        peMax: meta.creature.peMax ?? baseTpl?.peMax,
+        imageUrl: resolvedImageUrl,
+        description:
+          baseTpl && isPlaceholderBestiaryText(meta.creature.description) && !isPlaceholderBestiaryText(baseTpl.description)
+            ? baseTpl.description
+            : meta.creature.description,
+        enigmaOfFear:
+          baseTpl && isPlaceholderBestiaryText(meta.creature.enigmaOfFear) && !isPlaceholderBestiaryText(baseTpl.enigmaOfFear)
+            ? baseTpl.enigmaOfFear
+            : meta.creature.enigmaOfFear,
+        specialAbilities: mergedAbilities,
+      },
+      origin: baseTpl ? 'edited' : 'custom',
       entryId: e.id,
     });
   }

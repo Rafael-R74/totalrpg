@@ -1046,6 +1046,7 @@ export default function App() {
         /* VISÃO 2: Escudo do Mestre Completo */
         <DMScreen
           campaignId={currentCampaignSession.campaignId}
+          isAdmin={Boolean(currentUser.isAdmin)}
           rollHistory={rollHistory}
           liveActivityLog={activityLog}
           onClearRolls={() => setRollHistory([])}

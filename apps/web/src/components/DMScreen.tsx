@@ -72,6 +72,8 @@ export interface CombatantEntry {
 
 interface DMScreenProps {
   campaignId: string;
+  /** Admin pode trocar também a imagem padrão das criaturas do Bestiário */
+  isAdmin?: boolean;
   rollHistory: DiceRollResult[];
   liveActivityLog?: SessionActivityLogEntry[];
   onClearRolls: () => void;
@@ -213,6 +215,7 @@ function mergeActivityLogs(
 
 export function DMScreen({
   campaignId,
+  isAdmin = false,
   rollHistory,
   liveActivityLog = [],
   onClearRolls,
@@ -2421,12 +2424,21 @@ async function handleDeliverItemToCharacter(
           {activeDMTab === 'bestiary' && (
             <BestiaryManager
               system={campaign.system}
+              campaignId={campaign.id}
+              campaignBestiaryImages={campaign.bestiaryImages}
+              isAdmin={isAdmin}
+              allowedSources={(campaign as any).allowedSources}
+              characters={campaign.characters}
               threats={threats}
               compendiumEntries={compendiumEntries}
               isSecretRoll={isSecretRoll}
               partyTotalNex={partyTotalNex}
               activeProjectionId={monitorDirector.activeProjection?.id}
               onUpdateThreats={setThreats}
+              onRefreshCompendium={async () => {
+                const comp = await fetchCompendium(campaign.system);
+                setCompendiumEntries(comp.entries);
+              }}
               onToggleProjection={handleToggleProjection}
               onRollDice={onRollDice}
               onSendThreatToCombatManual={handleSendThreatToCombatManual}

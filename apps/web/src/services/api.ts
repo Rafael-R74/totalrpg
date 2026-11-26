@@ -440,6 +440,43 @@ export async function deleteCompendiumEntry(id: string): Promise<void> {
   if (!response.ok) throw new Error(data.error || 'Erro ao remover item do compêndio.');
 }
 
+/** Imagem de uma criatura só nesta mesa (o Mestre); `null` volta para a imagem padrão do Bestiário. */
+export async function updateCampaignBestiaryImage(
+  campaignId: string,
+  templateId: string,
+  imageUrl: string | null
+): Promise<{ ok: boolean; templateId: string; imageUrl: string | null; bestiaryImages: Record<string, string> }> {
+  const response = await fetch(
+    `${API_URL}/campaigns/${encodeURIComponent(campaignId)}/bestiary-images/${encodeURIComponent(templateId)}`,
+    {
+      method: 'PUT',
+      headers: getAuthHeader(),
+      body: JSON.stringify({ imageUrl: imageUrl || '' }),
+    }
+  );
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao salvar imagem da criatura nesta mesa.');
+  return data;
+}
+
+export async function updateBestiaryTemplateImage(
+  templateId: string,
+  imageUrl: string | null,
+  creatureName?: string
+): Promise<{ ok: boolean; templateId: string; imageUrl: string | null; entry: CompendiumEntryData | null }> {
+  const response = await fetch(
+    `${API_URL}/compendium/bestiary/${encodeURIComponent(templateId)}/image`,
+    {
+      method: 'PUT',
+      headers: getAuthHeader(),
+      body: JSON.stringify({ imageUrl: imageUrl || '', creatureName }),
+    }
+  );
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao salvar imagem da criatura.');
+  return data;
+}
+
 export async function upsertSystemSkill(
   payload: Omit<SystemSkillDefinition, 'id'>
 ): Promise<SystemSkillDefinition> {
@@ -474,6 +511,8 @@ export interface DMScreenCampaignData extends SheetPermissions {
   campaignItems?: any[];
   merchants?: any[];
   postIts?: any[];
+  /** Imagens de criaturas só desta mesa: { [templateId]: url } */
+  bestiaryImages?: Record<string, string> | null;
   characters: DMScreenCharacter[];
   invites: Array<{
     id: string;
