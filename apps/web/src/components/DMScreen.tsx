@@ -524,6 +524,7 @@ export function DMScreen({
       sceneSubtitle: '',
       backgroundUrl: '',
       scenePalette: null,
+      atmosphere: null,
     }));
     setPostIts((prev) =>
       prev.some((p) => p.sharedOnMonitor) ? prev.map((p) => ({ ...p, sharedOnMonitor: false })) : prev

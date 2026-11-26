@@ -31,6 +31,7 @@ import { DyingTracker } from './ui/DyingTracker';
 import { DeathModal } from './ui/DeathModal';
 import { BACKEND_ORIGIN } from '../config';
 import './monitor/monitor.css';
+import { MonitorAtmosphereLayer } from './monitor/MonitorAtmosphereLayer';
 
 const monitorSocket: Socket<ServerToClientEvents, ClientToServerEvents> = io(BACKEND_ORIGIN, {
   autoConnect: false,
@@ -746,6 +747,8 @@ export function SecondMonitorScreen({ campaignId, preview = false }: SecondMonit
           : undefined
       }
     >
+      <MonitorAtmosphereLayer atmosphere={director.atmosphere} />
+
       {!preview && fullscreenLost && !isFullscreen && (
         <div
           className="mon-fs-restore"

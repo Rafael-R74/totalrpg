@@ -886,6 +886,21 @@ export interface MonitorDirectorState {
   activeSceneId?: string | null;
   /** Paleta da ambientação ativa (id de paleta do tema); null = paleta padrão da mesa */
   scenePalette?: string | null;
+  /** Efeitos animados sobre a TV (névoa, chuva, vinheta...); null/ausente = nenhum */
+  atmosphere?: MonitorAtmosphere | null;
+}
+
+export type MonitorFogTint = 'gray' | 'green' | 'red' | 'purple';
+export type MonitorSignElement = 'sangue' | 'morte' | 'conhecimento' | 'energia' | 'medo';
+
+/** Cada efeito vai de 0 (desligado) a 100 (máximo). */
+export interface MonitorAtmosphere {
+  fog?: { intensity: number; tint: MonitorFogTint } | null;
+  rain?: { intensity: number; lightning: boolean } | null;
+  vignette?: { intensity: number; tint: 'dark' | 'red'; pulse: boolean } | null;
+  signs?: { intensity: number; element: MonitorSignElement } | null;
+  static?: { intensity: number } | null;
+  particles?: { intensity: number; kind: 'ash' | 'snow' } | null;
 }
 
 export interface MonitorScenePreset {
@@ -894,4 +909,6 @@ export interface MonitorScenePreset {
   subtitle: string;
   backgroundUrl: string;
   palette: string | null;
+  /** Efeitos guardados com a ambientação; ausente = a ambientação não mexe nos efeitos */
+  atmosphere?: MonitorAtmosphere | null;
 }

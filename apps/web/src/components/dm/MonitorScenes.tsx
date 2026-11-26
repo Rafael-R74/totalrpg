@@ -3,6 +3,7 @@ import type { MonitorDirectorState, MonitorScenePreset } from '@totalrpg/shared'
 import { PALETTE_CATALOG } from '../../theme/themeEngine';
 import { ImageUploadField } from '../ImageUploadField';
 import { Icon } from '../ui/Icon';
+import { activeEffects, describeAtmosphere, snapshotAtmosphere } from '../monitor/atmosphere';
 
 interface MonitorScenesProps {
   director: MonitorDirectorState;
@@ -11,9 +12,12 @@ interface MonitorScenesProps {
   recentImages: string[];
 }
 
-type Draft = Omit<MonitorScenePreset, 'id'> & { id: string | null };
+/** keep = manter os efeitos já guardados; current = guardar os da TV agora; none = não mexer nos efeitos */
+type EffectsMode = 'keep' | 'current' | 'none';
 
-const EMPTY_DRAFT: Draft = { id: null, title: '', subtitle: '', backgroundUrl: '', palette: null };
+type Draft = Omit<MonitorScenePreset, 'id'> & { id: string | null; effectsMode: EffectsMode };
+
+const EMPTY_DRAFT: Draft = { id: null, title: '', subtitle: '', backgroundUrl: '', palette: null, effectsMode: 'none' };
 
 function newId() {
   return `scene-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -28,6 +32,8 @@ function applyScene(director: MonitorDirectorState, scene: MonitorScenePreset | 
     sceneSubtitle: scene?.subtitle ?? '',
     backgroundUrl: scene?.backgroundUrl ?? '',
     scenePalette: scene?.palette ?? null,
+    // Ambientação com efeitos guardados troca os efeitos da TV; sem efeitos guardados, mantém os atuais.
+    ...(scene?.atmosphere ? { atmosphere: { ...scene.atmosphere } } : {}),
   };
 }
 
@@ -53,6 +59,8 @@ export function MonitorScenes({ director, onChangeDirector, recentImages }: Moni
 
   // Cena configurada antes das ambientações salvas existirem (ou vinda de uma versão antiga)
   const hasUnsavedLegacy = !activeId && Boolean(director.sceneTitle || director.sceneSubtitle || director.backgroundUrl);
+  const currentEffectsOn = activeEffects(director.atmosphere).length > 0;
+  const newEffectsMode: EffectsMode = currentEffectsOn ? 'current' : 'none';
 
   function saveDraft() {
     if (!draft) return;
@@ -63,6 +71,8 @@ export function MonitorScenes({ director, onChangeDirector, recentImages }: Moni
       backgroundUrl: draft.backgroundUrl,
       palette: draft.palette,
     };
+    if (draft.effectsMode === 'current') scene.atmosphere = snapshotAtmosphere(director.atmosphere);
+    else if (draft.effectsMode === 'keep' && draft.atmosphere) scene.atmosphere = draft.atmosphere;
     const exists = scenes.some((s) => s.id === scene.id);
     const nextScenes = exists ? scenes.map((s) => (s.id === scene.id ? scene : s)) : [...scenes, scene];
     let next: MonitorDirectorState = { ...director, scenePresets: nextScenes };
@@ -90,11 +100,11 @@ export function MonitorScenes({ director, onChangeDirector, recentImages }: Moni
             <Icon name="clapperboard" /> Ambientações
           </h4>
           <p className="text-xs text-zinc-400 mt-0.5">
-            Fundo, título e paleta da TV. Prepare antes da sessão e troque com um clique.
+            Fundo, título, paleta e efeitos da TV. Prepare antes da sessão e troque com um clique.
           </p>
         </div>
         {!draft && (
-          <button type="button" className="trpg-btn-secondary trpg-btn-sm" onClick={() => setDraft({ ...EMPTY_DRAFT })}>
+          <button type="button" className="trpg-btn-secondary trpg-btn-sm" onClick={() => setDraft({ ...EMPTY_DRAFT, effectsMode: newEffectsMode })}>
             <Icon name="plus" /> Nova ambientação
           </button>
         )}
@@ -139,6 +149,7 @@ export function MonitorScenes({ director, onChangeDirector, recentImages }: Moni
                     subtitle: director.sceneSubtitle || '',
                     backgroundUrl: director.backgroundUrl || '',
                     palette: director.scenePalette ?? null,
+                    effectsMode: newEffectsMode,
                   })
                 }
               >
@@ -181,6 +192,11 @@ export function MonitorScenes({ director, onChangeDirector, recentImages }: Moni
                   <p className="text-xs text-zinc-400 flex items-center gap-1.5 mt-1">
                     <PaletteSwatch id={scene.palette} /> {paletteName || 'Paleta da mesa'}
                   </p>
+                  {scene.atmosphere && (
+                    <p className="text-xs text-zinc-400 truncate mt-0.5" title={describeAtmosphere(scene.atmosphere)}>
+                      <Icon name="ghost" size={12} /> {describeAtmosphere(scene.atmosphere)}
+                    </p>
+                  )}
                 </div>
               </button>
               <div className="px-1.5 pb-1.5 pt-1 flex justify-end gap-1">
@@ -199,7 +215,7 @@ export function MonitorScenes({ director, onChangeDirector, recentImages }: Moni
                       type="button"
                       className="trpg-icon-btn !w-8 !h-8"
                       aria-label={`Editar ${scene.title || 'ambientação'}`}
-                      onClick={() => setDraft({ ...scene })}
+                      onClick={() => setDraft({ ...scene, effectsMode: scene.atmosphere ? 'keep' : 'none' })}
                     >
                       <Icon name="pencil" size={15} />
                     </button>
@@ -274,6 +290,38 @@ export function MonitorScenes({ director, onChangeDirector, recentImages }: Moni
                 );
               })}
             </div>
+          </fieldset>
+          <fieldset className="flex flex-col gap-1.5">
+            <legend className="text-xs text-zinc-300 mb-1">Efeitos na TV</legend>
+            {(
+              [
+                ...(draft.atmosphere
+                  ? [{ id: 'keep' as const, label: 'Manter os efeitos guardados', detail: describeAtmosphere(draft.atmosphere) }]
+                  : []),
+                {
+                  id: 'current' as const,
+                  label: 'Guardar os efeitos que estão na TV agora',
+                  detail: currentEffectsOn
+                    ? describeAtmosphere(director.atmosphere)
+                    : 'Sem efeitos: ao escolher a ambientação, os efeitos são desligados',
+                },
+                { id: 'none' as const, label: 'Não mexer nos efeitos', detail: 'Os efeitos que estiverem na TV continuam' },
+              ]
+            ).map((opt) => (
+              <label key={opt.id} className="flex items-start gap-2 text-xs text-zinc-200 cursor-pointer">
+                <input
+                  type="radio"
+                  name="scene-effects-mode"
+                  className="mt-0.5"
+                  checked={draft.effectsMode === opt.id}
+                  onChange={() => setDraft({ ...draft, effectsMode: opt.id })}
+                />
+                <span>
+                  {opt.label}
+                  <span className="block text-zinc-500">{opt.detail}</span>
+                </span>
+              </label>
+            ))}
           </fieldset>
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" className="trpg-btn-quiet trpg-btn-sm" onClick={() => setDraft(null)}>
