@@ -2,11 +2,11 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import type { MonitorAtmosphere } from '@totalrpg/shared';
 import {
   FOG_TINTS,
-  SIGN_ELEMENTS,
   VIGNETTE_TINTS,
   clampIntensity,
   levelOpacity,
 } from './atmosphere';
+import { SIGIL_COLOR, SIGIL_FONT_FAMILY, SIGIL_GLYPHS, useSigilFont } from './sigilFont';
 
 const FADE_MS = 2400;
 
@@ -310,137 +310,166 @@ function VignetteEffect({ vignette }: { vignette: MonitorAtmosphere['vignette'] 
 
 /* ------------------------- Sinais do Outro Lado ---------------------------- */
 
-function seeded(seed: number) {
-  let t = seed >>> 0;
-  return () => {
-    t += 0x6d2b79f5;
-    let r = Math.imul(t ^ (t >>> 15), 1 | t);
-    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
-    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
-  };
+interface SigilStream {
+  /** false = coluna apagada, esperando `wait` segundos para tentar acender */
+  active: boolean;
+  /** 1 = descendo, -1 = subindo */
+  dir: 1 | -1;
+  /** posição da cabeça, em linhas (contínua) */
+  head: number;
+  speed: number;
+  trail: number;
+  wait: number;
 }
 
-/** Sigilo abstrato gerado a partir de uma semente: anéis, raios e marcas. */
-function Sigil({ seed }: { seed: number }) {
-  const rand = seeded(seed);
-  const parts: ReactNode[] = [];
-  const ringBroken = rand() < 0.45;
-  if (ringBroken) {
-    const gap = 0.5 + rand() * 0.9;
-    const start = rand() * Math.PI * 2;
-    const end = start + Math.PI * 2 - gap;
-    const p = (a: number, r: number) => `${(Math.cos(a) * r).toFixed(1)} ${(Math.sin(a) * r).toFixed(1)}`;
-    parts.push(<path key="ring" d={`M ${p(start, 40)} A 40 40 0 1 1 ${p(end, 40)}`} />);
-  } else {
-    parts.push(<circle key="ring" r={40} />);
-  }
-  if (rand() < 0.5) parts.push(<circle key="ring2" r={33} strokeDasharray={rand() < 0.5 ? '4 6' : undefined} />);
+/**
+ * Colunas de Sigilos de Conhecimento caindo e subindo, como código na tela.
+ * Quanto maior a intensidade, mais colunas ao mesmo tempo e mais brilho.
+ */
+function SigilRainCanvas({ intensity, reduced }: { intensity: number; reduced: boolean }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const intensityRef = useRef(intensity);
+  intensityRef.current = intensity;
+  const reducedRef = useRef(reduced);
+  reducedRef.current = reduced;
 
-  const spokes = 3 + Math.floor(rand() * 4);
-  const offset = rand() * Math.PI * 2;
-  for (let i = 0; i < spokes; i++) {
-    const a = offset + (i / spokes) * Math.PI * 2 + (rand() - 0.5) * 0.4;
-    const inner = rand() * 14;
-    const outer = 26 + rand() * 18;
-    const x1 = Math.cos(a) * inner;
-    const y1 = Math.sin(a) * inner;
-    const x2 = Math.cos(a) * outer;
-    const y2 = Math.sin(a) * outer;
-    parts.push(<line key={`s${i}`} x1={x1} y1={y1} x2={x2} y2={y2} />);
-    if (rand() < 0.4) parts.push(<circle key={`d${i}`} cx={x2} cy={y2} r={2.5 + rand() * 2} />);
-    if (rand() < 0.35) {
-      const b = a + Math.PI / 2;
-      const m = inner + (outer - inner) * (0.4 + rand() * 0.4);
-      const mx = Math.cos(a) * m;
-      const my = Math.sin(a) * m;
-      parts.push(
-        <line key={`c${i}`} x1={mx - Math.cos(b) * 5} y1={my - Math.sin(b) * 5} x2={mx + Math.cos(b) * 5} y2={my + Math.sin(b) * 5} />
-      );
-    }
-  }
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
 
-  const shape = rand();
-  if (shape < 0.35) {
-    const pts = [0, 1, 2].map((i) => {
-      const a = offset + (i / 3) * Math.PI * 2;
-      return `${(Math.cos(a) * 16).toFixed(1)},${(Math.sin(a) * 16).toFixed(1)}`;
+    let w = 0;
+    let h = 0;
+    let cell = 24;
+    let cols = 0;
+    let rows = 0;
+    let streams: SigilStream[] = [];
+    let glyphs: string[][] = [];
+
+    const randomGlyph = () => SIGIL_GLYPHS[Math.floor(Math.random() * SIGIL_GLYPHS.length)];
+
+    const newStream = (first: boolean): SigilStream => ({
+      active: false,
+      dir: Math.random() < 0.35 ? -1 : 1,
+      head: 0,
+      speed: 5 + Math.random() * 9,
+      trail: 8 + Math.floor(Math.random() * 16),
+      // No início, espalha os nascimentos para as colunas não começarem juntas.
+      wait: first ? Math.random() * 3 : 0.4 + Math.random() * 2.5,
     });
-    parts.push(<polygon key="tri" points={pts.join(' ')} />);
-  } else if (shape < 0.6) {
-    parts.push(<rect key="sq" x={-10} y={-10} width={20} height={20} transform={`rotate(${Math.round(rand() * 90)})`} />);
-  } else {
-    parts.push(<circle key="core" r={6 + rand() * 6} />);
-  }
 
-  return (
-    <svg viewBox="-50 -50 100 100" className="mon-sign-svg" fill="none" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">
-      {parts}
-    </svg>
-  );
-}
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      w = canvas.clientWidth;
+      h = canvas.clientHeight;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      cell = Math.max(18, Math.min(36, Math.round(w / 52)));
+      cols = Math.ceil(w / cell);
+      rows = Math.ceil(h / cell) + 1;
+      streams = Array.from({ length: cols }, () => newStream(true));
+      glyphs = Array.from({ length: cols }, () => Array.from({ length: rows }, randomGlyph));
+    };
+    resize();
+    window.addEventListener('resize', resize);
 
-interface SignInstance {
-  id: number;
-  seed: number;
-  left: number;
-  top: number;
-  size: number;
-  rot: number;
-  life: number;
+    const spawn = (s: SigilStream, level: number) => {
+      // A chance de uma coluna acender acompanha a intensidade.
+      if (Math.random() > 0.12 + level * 0.83) {
+        s.wait = 0.5 + Math.random() * 2.5;
+        return;
+      }
+      s.active = true;
+      s.dir = Math.random() < 0.35 ? -1 : 1;
+      s.speed = 5 + Math.random() * 9;
+      s.trail = 8 + Math.floor(Math.random() * 16);
+      s.head = s.dir === 1 ? -Math.random() * 6 : rows + Math.random() * 6;
+    };
+
+    let raf = 0;
+    let last = performance.now();
+    let mutateClock = 0;
+
+    const frame = (now: number) => {
+      const still = reducedRef.current;
+      const dt = still ? 0 : Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const level = clampIntensity(intensityRef.current) / 100;
+      const peak = 0.22 + level * 0.7;
+
+      // Alguns sigilos trocam de forma o tempo todo, como no código correndo.
+      mutateClock += dt;
+      while (mutateClock > 0.03) {
+        mutateClock -= 0.03;
+        const c = Math.floor(Math.random() * cols);
+        const r = Math.floor(Math.random() * rows);
+        if (glyphs[c]) glyphs[c][r] = randomGlyph();
+      }
+
+      ctx.clearRect(0, 0, w, h);
+      ctx.font = `${Math.round(cell * 0.9)}px '${SIGIL_FONT_FAMILY}'`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      for (let c = 0; c < cols; c++) {
+        const s = streams[c];
+        if (!s.active) {
+          s.wait -= dt;
+          if (s.wait <= 0 || still) spawn(s, level);
+          if (!s.active) continue;
+        }
+        s.head += s.dir * s.speed * dt;
+        const headRow = Math.floor(s.head);
+        const gone = s.dir === 1 ? headRow - s.trail > rows : headRow + s.trail < 0;
+        if (gone) {
+          s.active = false;
+          s.wait = 0.3 + Math.random() * 2;
+          continue;
+        }
+        const x = c * cell + cell / 2;
+        for (let k = 0; k <= s.trail; k++) {
+          const row = headRow - s.dir * k;
+          if (row < 0 || row >= rows) continue;
+          const y = row * cell + cell / 2;
+          const glyph = glyphs[c][row];
+          if (k === 0) {
+            // Cabeça da coluna: mais clara e com brilho.
+            ctx.globalAlpha = Math.min(1, peak + 0.15);
+            ctx.fillStyle = '#fff3cf';
+            ctx.shadowColor = SIGIL_COLOR;
+            ctx.shadowBlur = cell * 0.6;
+            ctx.fillText(glyph, x, y);
+            ctx.shadowBlur = 0;
+          } else {
+            ctx.globalAlpha = peak * Math.pow(1 - k / (s.trail + 1), 1.6);
+            ctx.fillStyle = SIGIL_COLOR;
+            ctx.fillText(glyph, x, y);
+          }
+        }
+      }
+      ctx.globalAlpha = 1;
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', resize);
+    };
+  }, []);
+
+  return <canvas ref={canvasRef} className="mon-fx-canvas" />;
 }
 
 function SignsEffect({ signs, reduced }: { signs: MonitorAtmosphere['signs']; reduced: boolean }) {
   const { shown, on } = useLinger(signs);
-  const [items, setItems] = useState<SignInstance[]>([]);
-  const intensity = on && signs ? clampIntensity(signs.intensity) : 0;
-
-  useEffect(() => {
-    if (intensity === 0) return;
-    const level = intensity / 100;
-    const maxAlive = 2 + Math.round(level * 4);
-    let timer = 0;
-    let nextId = Date.now();
-    const spawn = () => {
-      const life = 6000 + Math.random() * 3500;
-      const leftSide = Math.random() < 0.5;
-      const item: SignInstance = {
-        id: nextId++,
-        seed: Math.floor(Math.random() * 1e9),
-        left: leftSide ? 3 + Math.random() * 20 : 77 + Math.random() * 20,
-        top: 8 + Math.random() * 78,
-        size: 5 + Math.random() * 7,
-        rot: Math.round(Math.random() * 360),
-        life,
-      };
-      setItems((prev) => (prev.length >= maxAlive ? prev : [...prev, item]));
-      window.setTimeout(() => setItems((prev) => prev.filter((s) => s.id !== item.id)), life);
-      timer = window.setTimeout(spawn, 7000 - level * 5200 + Math.random() * 1500);
-    };
-    timer = window.setTimeout(spawn, 600);
-    return () => window.clearTimeout(timer);
-  }, [intensity]);
-
-  if (!shown) return null;
-  const element = SIGN_ELEMENTS[shown.element] ?? SIGN_ELEMENTS.sangue;
-  const peak = (0.3 + (clampIntensity(shown.intensity) / 100) * 0.45).toFixed(2);
+  // Só os sigilos da fonte: sem ela (ou ainda carregando), nada aparece.
+  const font = useSigilFont(Boolean(shown));
+  if (!shown || font !== 'ready') return null;
   return (
-    <FxLayer on={on} className={`mon-signs${reduced ? ' is-still' : ''}`} style={{ '--sign-color': element.color, '--sign-peak': peak } as CSSProperties}>
-      {items.map((s) => (
-        <div
-          key={s.id}
-          className="mon-sign"
-          style={{
-            left: `${s.left}%`,
-            top: `${s.top}%`,
-            width: `${s.size}em`,
-            height: `${s.size}em`,
-            animationDuration: `${s.life}ms`,
-            '--sign-rot': `${s.rot}deg`,
-          } as CSSProperties}
-        >
-          <Sigil seed={s.seed} />
-        </div>
-      ))}
+    <FxLayer on={on} className="mon-signs">
+      <SigilRainCanvas intensity={shown.intensity} reduced={reduced} />
     </FxLayer>
   );
 }

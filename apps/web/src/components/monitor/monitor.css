@@ -1147,37 +1147,6 @@
   100% { opacity: 0.78; transform: scale(1.04); }
 }
 
-/* Sinais do Outro Lado: sigilos que surgem e somem perto das bordas */
-.mon-sign {
-  position: absolute;
-  translate: -50% -50%;
-  color: var(--sign-color);
-  opacity: 0;
-  filter: drop-shadow(0 0 0.35em var(--sign-color)) blur(0.4px);
-  animation-name: mon-sign-life;
-  animation-timing-function: ease-in-out;
-  animation-fill-mode: both;
-}
-.mon-sign-svg {
-  width: 100%;
-  height: 100%;
-  stroke: currentColor;
-}
-@keyframes mon-sign-life {
-  0% { opacity: 0; transform: rotate(var(--sign-rot)) scale(0.9); }
-  30% { opacity: var(--sign-peak); }
-  55% { opacity: calc(var(--sign-peak) * 0.7); }
-  70% { opacity: var(--sign-peak); }
-  100% { opacity: 0; transform: rotate(calc(var(--sign-rot) + 18deg)) scale(1.06); }
-}
-.mon-signs.is-still .mon-sign {
-  animation-name: mon-sign-still;
-}
-@keyframes mon-sign-still {
-  0%, 100% { opacity: 0; transform: rotate(var(--sign-rot)); }
-  30%, 70% { opacity: var(--sign-peak); transform: rotate(var(--sign-rot)); }
-}
-
 /* Interferência: grão de TV, linhas de varredura, faixa rolando e rasgos ocasionais */
 .mon-static-grain {
   position: absolute;

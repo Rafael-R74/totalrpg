@@ -1,4 +1,7 @@
 import { Router } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { getPacksDir } from '../config';
 import type { TotalRpgContentPack } from '@totalrpg/shared';
 import { prisma } from '../prisma';
 import { authMiddleware, AuthenticatedRequest } from '../middlewares/authMiddleware';
@@ -14,6 +17,22 @@ import {
 } from '../adminTelemetryService';
 
 export const contentPackRouter = Router();
+
+/**
+ * Fonte dos Sigilos de Conhecimento (efeito "Sinais do Outro Lado" da TV).
+ * Fica na pasta de packs, fora do Git, e só é entregue a quem está logado.
+ */
+const SIGIL_FONT_RELATIVE = path.join('sigilos_de_conhecimento', 'SigilosDeConhecimento.ttf');
+
+contentPackRouter.get('/sigil-font', authMiddleware as any, (_req, res) => {
+  const fontPath = path.join(getPacksDir(), SIGIL_FONT_RELATIVE);
+  if (!fs.existsSync(fontPath)) {
+    return res.status(404).json({ error: 'Fonte dos sigilos não encontrada na pasta de packs.' });
+  }
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.type('font/ttf');
+  return res.sendFile(fontPath);
+});
 
 const VALID_PACK_SECTIONS: Array<keyof TotalRpgContentPack> = [
   'compendium',

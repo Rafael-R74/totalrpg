@@ -5,7 +5,6 @@ import {
   EFFECT_LABELS,
   FOG_TINTS,
   PARTICLE_KINDS,
-  SIGN_ELEMENTS,
   VIGNETTE_TINTS,
   activeEffects,
   clampIntensity,
@@ -14,6 +13,7 @@ import {
   type AtmosphereKey,
 } from '../monitor/atmosphere';
 import { Icon } from '../ui/Icon';
+import { SIGIL_COLOR, SIGIL_FONT_FAMILY, useSigilFont } from '../monitor/sigilFont';
 
 interface MonitorAtmosphereControlProps {
   director: MonitorDirectorState;
@@ -27,7 +27,7 @@ const HINTS: Record<AtmosphereKey, string> = {
   rain: 'De garoa a temporal, com relâmpagos opcionais.',
   particles: 'Cinzas com brasas ou neve caindo.',
   vignette: 'Bordas escuras que fecham e pulsam com a tensão.',
-  signs: 'Sigilos que surgem e somem perto das bordas.',
+  signs: 'Colunas de Sigilos de Conhecimento descendo e subindo, como código na tela.',
   static: 'TV velha: grão, linhas e falhas de imagem.',
 };
 
@@ -56,6 +56,7 @@ function Dot({ color }: { color: string }) {
 export function MonitorAtmosphereControl({ director, onChangeDirector }: MonitorAtmosphereControlProps) {
   const atmosphere: MonitorAtmosphere = director.atmosphere ?? {};
   const anyOn = activeEffects(atmosphere).length > 0;
+  const sigilFont = useSigilFont();
 
   function update<K extends AtmosphereKey>(key: K, patch: Partial<NonNullable<MonitorAtmosphere[K]>>) {
     const current = { ...EFFECT_DEFAULTS[key], ...(atmosphere[key] ?? {}) };
@@ -148,14 +149,23 @@ export function MonitorAtmosphereControl({ director, onChangeDirector }: Monitor
           </>
         );
       }
-      case 'signs': {
-        const s = settingOf('signs');
-        return (Object.keys(SIGN_ELEMENTS) as Array<keyof typeof SIGN_ELEMENTS>).map((id) => (
-          <Chip key={id} selected={s.element === id} onClick={() => update('signs', { element: id })}>
-            <Dot color={SIGN_ELEMENTS[id].color} /> {SIGN_ELEMENTS[id].label}
-          </Chip>
-        ));
-      }
+      case 'signs':
+        if (sigilFont === 'missing') {
+          return (
+            <p className="text-xs text-amber-300">
+              Fonte não encontrada: coloque SigilosDeConhecimento.ttf em data/packs/sigilos_de_conhecimento no servidor.
+            </p>
+          );
+        }
+        return (
+          <span
+            className="text-2xl leading-none tracking-[0.25em]"
+            style={{ fontFamily: `'${SIGIL_FONT_FAMILY}'`, color: SIGIL_COLOR }}
+            aria-hidden="true"
+          >
+            {sigilFont === 'ready' ? 'AkQx' : ''}
+          </span>
+        );
       default:
         return null;
     }

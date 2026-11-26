@@ -891,14 +891,14 @@ export interface MonitorDirectorState {
 }
 
 export type MonitorFogTint = 'gray' | 'green' | 'red' | 'purple';
-export type MonitorSignElement = 'sangue' | 'morte' | 'conhecimento' | 'energia' | 'medo';
 
 /** Cada efeito vai de 0 (desligado) a 100 (máximo). */
 export interface MonitorAtmosphere {
   fog?: { intensity: number; tint: MonitorFogTint } | null;
   rain?: { intensity: number; lightning: boolean } | null;
   vignette?: { intensity: number; tint: 'dark' | 'red'; pulse: boolean } | null;
-  signs?: { intensity: number; element: MonitorSignElement } | null;
+  /** Sigilos de Conhecimento (fonte do pack local), na cor do elemento */
+  signs?: { intensity: number } | null;
   static?: { intensity: number } | null;
   particles?: { intensity: number; kind: 'ash' | 'snow' } | null;
 }

@@ -19,5 +19,5 @@ apps/server/prisma/*.db-journal
 apps/server/prisma/*.db-wal
 apps/server/prisma/*.db-shm
 apps/server/uploads/*
-data/packs/*.local.json
-data/packs/*.pack.json
+data/packs/*
+!data/packs/content-pack.example.json

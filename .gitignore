@@ -24,3 +24,4 @@ apps/web/src/components/dice/DiceLab.tsx
 data/packs/*.local.json
 data/packs/*.pack.json
 apps/web/src/components/monitor/monitorDemo.ts
+data/packs/*/

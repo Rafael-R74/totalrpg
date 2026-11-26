@@ -1,4 +1,4 @@
-import type { MonitorAtmosphere, MonitorFogTint, MonitorSignElement } from '@totalrpg/shared';
+import type { MonitorAtmosphere, MonitorFogTint } from '@totalrpg/shared';
 
 export type AtmosphereKey = keyof MonitorAtmosphere;
 
@@ -7,14 +7,6 @@ export const FOG_TINTS: Record<MonitorFogTint, { label: string; color: string }>
   green: { label: 'Esverdeada', color: '#a6dcb6' },
   red: { label: 'Sangue', color: '#dc8f8f' },
   purple: { label: 'Arroxeada', color: '#bca8e2' },
-};
-
-export const SIGN_ELEMENTS: Record<MonitorSignElement, { label: string; color: string }> = {
-  sangue: { label: 'Sangue', color: '#e0313f' },
-  morte: { label: 'Morte', color: '#b4b4bd' },
-  conhecimento: { label: 'Conhecimento', color: '#e8bd4f' },
-  energia: { label: 'Energia', color: '#b26bff' },
-  medo: { label: 'Medo', color: '#f4f4f5' },
 };
 
 export const VIGNETTE_TINTS = {
@@ -32,7 +24,7 @@ export const EFFECT_DEFAULTS: Required<{ [K in AtmosphereKey]: NonNullable<Monit
   fog: { intensity: 0, tint: 'gray' },
   rain: { intensity: 0, lightning: false },
   vignette: { intensity: 0, tint: 'dark', pulse: true },
-  signs: { intensity: 0, element: 'sangue' },
+  signs: { intensity: 0 },
   static: { intensity: 0 },
   particles: { intensity: 0, kind: 'ash' },
 };
