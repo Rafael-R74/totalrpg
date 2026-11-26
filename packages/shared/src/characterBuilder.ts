@@ -37,6 +37,15 @@ import {
   isOrdemItemWeaponEntry,
   inferOrdemItemKind,
 } from './ordemEquipmentData';
+import {
+  SurvivorStage,
+  SurvivorTrailId,
+  buildLearnedRitualAbility,
+  buildSurvivorTrailAbility,
+  calculateSurvivorOrRecruitedBaseVitals,
+  getSurvivorTrailDef,
+  SAH_CICATRIZADO_ABILITY_DEF,
+} from './sahSurvivor';
 
 export interface OrdemVitalsCalcInput {
   characterClass: OrdemSheetData['characterClass'];
@@ -44,6 +53,10 @@ export interface OrdemVitalsCalcInput {
   nex: number;
   originIdOrName?: string;
   transcendedCount?: number;
+  survivorStage?: number;
+  recruitedFromSurvivorStage?: number;
+  permanentPvSacrificed?: number;
+  permanentPeSacrificed?: number;
 }
 
 export function calculateOrdemBaseVitals(input: OrdemVitalsCalcInput): {
@@ -57,6 +70,29 @@ export function calculateOrdemBaseVitals(input: OrdemVitalsCalcInput): {
   const origin = ORDEM_ORIGINS.find(
     (o) => o.id === normOrigin || o.name.toLowerCase() === normOrigin
   );
+
+  if (
+    input.characterClass === 'sobrevivente' ||
+    (input.recruitedFromSurvivorStage && input.recruitedFromSurvivorStage >= 1)
+  ) {
+    return calculateSurvivorOrRecruitedBaseVitals({
+      characterClass: input.characterClass,
+      attributes: input.attributes,
+      nex: input.nex,
+      stage: input.survivorStage || 1,
+      recruitedFromSurvivorStage: input.recruitedFromSurvivorStage,
+      halvesInitialSanity: origin?.halvesInitialSanity,
+      extraPeOddNex: origin?.extraPeOddNex,
+      transcendedCount: input.transcendedCount,
+      permanentPvSacrificed: input.permanentPvSacrificed,
+      permanentPeSacrificed: input.permanentPeSacrificed,
+      classPerNex: {
+        pvPerNex: cls.pvPerNex,
+        pePerNex: cls.pePerNex,
+        sanPerNex: cls.sanPerNex,
+      },
+    });
+  }
 
   const totalSteps =
     input.nex <= 5 ? 1 : input.nex === 99 ? 20 : Math.max(1, Math.floor(input.nex / 5));
@@ -1022,7 +1058,7 @@ export function buildParanormalInventionItem(ritualChoiceId?: string): RPGItem |
 
 export interface BuildOrdemCharacterInput {
   originId: string;
-  characterClass: 'combatente' | 'especialista' | 'ocultista' | 'mundano';
+  characterClass: 'combatente' | 'especialista' | 'ocultista' | 'mundano' | 'sobrevivente';
   attributes: OrdemAttributes;
   trainedSkillIds: string[];
   peritoSkillIds?: string[];
@@ -1035,6 +1071,11 @@ export interface BuildOrdemCharacterInput {
   nex?: number;
   patent?: string;
   trailId?: string;
+  survivorStage?: SurvivorStage;
+  survivorTrailId?: SurvivorTrailId;
+  entendidoSkillIds?: string[];
+  iniciadoRitualId?: string;
+  cicatrizadoElement?: OrdemSheetData['cicatrizadoElement'];
   affinity?: string;
   chosenClassPowerIds?: string[];
   versatilityTrailId?: string;
@@ -1055,8 +1096,11 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
     ORDEM_ORIGINS.find((o) => o.id === input.originId) || ORDEM_ORIGINS[0];
   const cls =
     ORDEM_CLASSES.find((c) => c.id === input.characterClass) || ORDEM_CLASSES[0];
-  const nex = input.nex ?? cls.initialNex;
-  const patent = input.patent || (cls.id === 'mundano' ? 'Mundano' : 'Recruta');
+  const nex = cls.id === 'sobrevivente' || cls.id === 'mundano' ? 0 : input.nex ?? cls.initialNex;
+  const patent =
+    input.patent || (cls.id === 'mundano' || cls.id === 'sobrevivente' ? 'Mundano' : 'Recruta');
+  const survivorStage: SurvivorStage =
+    cls.id === 'sobrevivente' ? ((input.survivorStage || 1) as SurvivorStage) : 1;
 
   // 1. Marcar perícias treinadas (Origem + Escolhas + Graus Veterano/Expert)
   const allTrainedSet = new Set<string>([
@@ -1188,6 +1232,39 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
         isMelee: true,
         isFirearm: false,
         isUnarmed: true,
+      });
+    }
+  }
+
+  // Se Sobrevivente com estágio >= 2, adiciona poderes de trilha e Cicatrizado conforme o estágio
+  if (cls.id === 'sobrevivente' && survivorStage >= 2 && input.survivorTrailId) {
+    const sTrail = getSurvivorTrailDef(input.survivorTrailId);
+    if (sTrail) {
+      abilities.push(buildSurvivorTrailAbility(sTrail, 2, survivorStage));
+      if (survivorStage >= 4) {
+        abilities.push(buildSurvivorTrailAbility(sTrail, 4, survivorStage));
+        if (sTrail.id === 'esoterico' && input.iniciadoRitualId) {
+          const rit = buildLearnedRitualAbility(
+            input.iniciadoRitualId,
+            ORDEM_COMPENDIUM_ENTRIES,
+            'rit-surv-iniciado'
+          );
+          if (rit) abilities.push(rit);
+        }
+      }
+    }
+    if (survivorStage >= 5 && input.cicatrizadoElement) {
+      abilities.push({
+        id: SAH_CICATRIZADO_ABILITY_DEF.id,
+        name: `${SAH_CICATRIZADO_ABILITY_DEF.name} — ${input.cicatrizadoElement}`,
+        category: 'classe',
+        cost: 0,
+        element: input.cicatrizadoElement,
+        chosenElement: input.cicatrizadoElement,
+        description: SAH_CICATRIZADO_ABILITY_DEF.description,
+        isActive: true,
+        sourceId: 'sobrevivendo-ao-horror',
+        modifiers: [],
       });
     }
   }
@@ -1446,6 +1523,7 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
     nex,
     originIdOrName: origin.id,
     transcendedCount,
+    survivorStage: cls.id === 'sobrevivente' ? survivorStage : undefined,
   });
 
   // Poderes gerais (SaH): "treina a perícia ou, se já for treinado, +2"
@@ -1458,7 +1536,22 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
     characterClass: cls.id,
     nex,
     patent,
-    trail: input.trailId || undefined,
+    trail:
+      cls.id === 'sobrevivente'
+        ? input.survivorTrailId || undefined
+        : input.trailId || undefined,
+    ...(cls.id === 'sobrevivente'
+      ? {
+          survivorStage,
+          survivorTrail: input.survivorTrailId || undefined,
+          entendidoSkills:
+            survivorStage >= 4 && input.survivorTrailId === 'esperto'
+              ? (input.entendidoSkillIds || []).slice(0, 2)
+              : undefined,
+          cicatrizadoElement:
+            survivorStage >= 5 ? input.cicatrizadoElement : undefined,
+        }
+      : {}),
     affinity: nex >= 50 && input.affinity ? input.affinity : undefined,
     prestigePoints:
       ORDEM_PATENTS.find((p) => p.name.toLowerCase() === patent.toLowerCase())?.minPrestige ?? 0,

@@ -32,6 +32,8 @@ import {
   getOrdemCircleBaseCost,
   getOrdemPeLimit,
   getOrdemAtaqueEspecialMaxTier,
+  hasPancadaForteAeDiscount,
+  isSahSurvivorControlled,
   boostCritMultiplier,
   boostCritRangeBySteps,
   AttackDamageRollPayload,
@@ -76,7 +78,14 @@ import { SahOcultistaPowerControls, isSahOcultistaControlled } from './SahOculti
 import { SahGeraisPowerControls, isSahGeraisControlled } from './SahGeraisPowers';
 import { SahTrilhasPowerControls, isSahTrilhasControlled } from './SahTrilhasPowers';
 import { SahParanormalPowerControls, isSahParanormalControlled } from './SahParanormalPowers';
+import { SahSurvivorPowerControls } from './SahSurvivorModals';
 import { PendingSahCast, SAH_RITUALS_WITH_CAST_DIALOG, SahRitualCastDialog } from './SahRitualCast';
+import {
+  SahShurikenExtraButton,
+  SahWeaponActionButtons,
+  SahWeaponBadges,
+  useSahWeaponAttackState,
+} from './SahWeaponAttackControls';
 import type { FlashbackChoice, SahPowerProps } from './sahPowerKit';
 interface SheetExtrasProps {
   system: SystemId;
@@ -156,6 +165,8 @@ interface SheetExtrasProps {
   /** Flashback (Especialista, SaH): define a segunda origem (null remove) */
   onApplyFlashback?: (choice: FlashbackChoice | null) => void;
   onLosePermanentSanity?: (amount: number, reason: string) => void;
+  onSacrificePermanentVital?: (kind: 'pv' | 'pe', reason: string) => void;
+  onResetCicatrizadoSession?: () => void;
   vislumbresSuccessPending?: boolean;
   onRollVislumbresPe?: () => void;
   hasActiveInitiativeOrder?: boolean;
@@ -320,6 +331,8 @@ export function SheetExtras({
   onUpdateOriginMeta,
   onApplyFlashback,
   onLosePermanentSanity,
+  onSacrificePermanentVital,
+  onResetCicatrizadoSession,
   vislumbresSuccessPending,
   onRollVislumbresPe,
   hasActiveInitiativeOrder,
@@ -530,7 +543,8 @@ export function SheetExtras({
       isSahOcultistaControlled(ab) ||
       isSahGeraisControlled(ab) ||
       isSahTrilhasControlled(ab) ||
-      isSahParanormalControlled(ab)
+      isSahParanormalControlled(ab) ||
+      isSahSurvivorControlled(ab)
     ) {
       return true;
     }
@@ -743,10 +757,11 @@ export function SheetExtras({
     Record<string, 'none' | 'dumdum' | 'explosiva' | 'jurada'>
   >({});
   const [arcabuzDieByAttackId, setArcabuzDieByAttackId] = useState<Record<string, number>>({});
-  const [canoDuploByAttackId, setCanoDuploByAttackId] = useState<Record<string, boolean>>({});
-  const [twoHandPistolaByAttackId, setTwoHandPistolaByAttackId] = useState<Record<string, boolean>>({});
-  const [baionetaFixedHostByAttackId, setBaionetaFixedHostByAttackId] = useState<Record<string, string>>({});
-  const [contraAtaqueFacaByAttackId, setContraAtaqueFacaByAttackId] = useState<Record<string, boolean>>({});
+  const combatAttacksForSah = useMemo(
+    () => attacks.filter((atk) => !isHealingConsumableItem(atk.name)),
+    [attacks]
+  );
+  const sahWeapons = useSahWeaponAttackState(combatAttacksForSah, inventory, abilities);
   const [customizingItemId, setCustomizingItemId] = useState<string | null>(null);
   const [inventoryRealmFilter, setInventoryRealmFilter] = useState<'ALL' | 'normal' | 'paranormal'>('ALL');
   const [inventoryFeedback, setRawInventoryFeedback] = useState<string>('');
@@ -2634,36 +2649,7 @@ export function SheetExtras({
             })()}
 
           {(() => {
-            const combatAttacks = attacks.filter((atk) => !isHealingConsumableItem(atk.name));
-            const twoHandedFirearmAttacks = combatAttacks.filter((a) => {
-              const ln = a.name.toLowerCase();
-              const linked =
-                (a.linkedItemId ? inventory.find((it) => it.id === a.linkedItemId) : undefined) ||
-                inventory.find((it) => it.name.toLowerCase() === ln);
-              const d = (linked?.description || '').toLowerCase();
-              const cls = classifyOrdemWeapon(a.name, d, a.isFirearm, a.damageType, Boolean(a.isUnarmed));
-              if (!cls.isFirearm) return false;
-              return (
-                ln.includes('duas mãos') ||
-                ln.includes('duas maos') ||
-                d.includes('duas mãos') ||
-                d.includes('duas maos') ||
-                ln.includes('fuzil') ||
-                ln.includes('espingarda') ||
-                ln.includes('carabina') ||
-                ln.includes('rifle') ||
-                ln.includes('sniper') ||
-                ln.includes('metralhadora') ||
-                ln.includes('bazuca') ||
-                ln.includes('lança-chamas') ||
-                ln.includes('lanca-chamas')
-              );
-            });
-            const attachedBayonetHostIds = new Set(
-              Object.entries(baionetaFixedHostByAttackId)
-                .filter(([bId, hostId]) => Boolean(hostId) && combatAttacks.some((ca) => ca.id === bId))
-                .map(([, hostId]) => hostId)
-            );
+            const combatAttacks = combatAttacksForSah;
             return combatAttacks.length === 0 ? (
               <p className="text-xs text-zinc-500 text-center py-4">
                 Nenhum ataque preparado. Adicione uma arma na aba &quot;<Icon name="backpack" /> Inventário&quot; para gerar seu ataque automaticamente!
@@ -2721,36 +2707,19 @@ export function SheetExtras({
                 const isRanged = weaponClass.isRanged;
                 const isMelee = weaponClass.isMelee;
                 const isThrown = weaponClass.isThrown;
-                const isCanoDuplo =
-                  lowerAtkName.includes('espingarda de cano duplo') ||
-                  lowerAtkName.includes('cano duplo');
-                const isPistolaPesada = lowerAtkName.includes('pistola pesada');
-                const isBaioneta = lowerAtkName.includes('baioneta');
-                const isFacaTatica =
-                  lowerAtkName.includes('faca tática') || lowerAtkName.includes('faca tatica');
-                const isShuriken = lowerAtkName.includes('shuriken');
-                const isPregadorPneumatico =
-                  lowerAtkName.includes('pregador pneumático') ||
-                  lowerAtkName.includes('pregador pneumatico');
-                const countsAsFirearmForPowers = isFirearm || isPregadorPneumatico;
-                const isCanoDuploActive = Boolean(
-                  isOrdemSystem && isCanoDuplo && canoDuploByAttackId[atk.id]
-                );
-                const isTwoHandPistolaActive = Boolean(
-                  isOrdemSystem && isPistolaPesada && twoHandPistolaByAttackId[atk.id]
-                );
-                const fixedHostId = baionetaFixedHostByAttackId[atk.id] || '';
-                const isBaionetaFixedActive = Boolean(isOrdemSystem && isBaioneta && fixedHostId);
-                const hasAttachedBayonet = Boolean(
-                  isOrdemSystem && isFirearm && attachedBayonetHostIds.has(atk.id)
-                );
-                const isContraAtaqueFacaActive = Boolean(
-                  isOrdemSystem && isFacaTatica && contraAtaqueFacaByAttackId[atk.id]
-                );
-                const isAgile =
-                  weaponClass.isAgile ||
-                  (isUnarmed && hasArtistaMarcial) ||
-                  isBaionetaFixedActive;
+                const rawDmgParsed = parseDiceFormula(atk.damageFormula);
+                const pontariaSk = ordemSheetData?.skills.find((s) => s.id === 'pontaria');
+                const sahRes = sahWeapons.resolveForAttack({
+                  atk,
+                  isOrdemSystem,
+                  isFirearm,
+                  isRanged,
+                  baseAgile: weaponClass.isAgile || (isUnarmed && hasArtistaMarcial),
+                  rawDamageSides: rawDmgParsed.sides,
+                  pontariaDegree: pontariaSk?.trainingDegree || 0,
+                });
+                const countsAsFirearmForPowers = sahRes.countsAsFirearmForPowers;
+                const isAgile = sahRes.effectiveAgile;
                 const isArcoComposto = weaponClass.isArcoComposto;
                 const isMotosserra = lowerAtkName.includes('motosserra');
                 const isArcabuz = lowerAtkName.includes('arcabuz dos moretti');
@@ -2787,19 +2756,16 @@ export function SheetExtras({
                       invMatch?.isAniquiladorFavorite
                   );
 
-                // Base do dano (atualiza dado do Artista Marcial conforme NEX ou Arcabuz dos Moretti 1d6)
-                const rawDmgParsed = parseDiceFormula(atk.damageFormula);
+                // Base do dano (atualiza dado do Artista Marcial conforme NEX, Arcabuz ou armas SaH)
                 const artMarcialSides = ordemNex >= 70 ? 10 : ordemNex >= 35 ? 8 : 6;
                 const arcabuzSides = isArcabuz ? arcabuzDieByAttackId[atk.id] || 8 : rawDmgParsed.sides;
                 const effectiveDamageSides = isArcabuz
                   ? arcabuzSides
                   : isUnarmed && hasArtistaMarcial
                   ? artMarcialSides
-                  : isBaionetaFixedActive && rawDmgParsed.sides === 4
-                  ? 6
-                  : rawDmgParsed.sides;
+                  : sahRes.overrideDamageSides ?? rawDmgParsed.sides;
 
-                // Dados de Dano extras: Golpe Pesado, Máquina de Matar, Calibre Grosso, Rajada, Empuxo (arremesso), Cano Duplo (4d6 -> 6d6)
+                // Dados de Dano extras: Golpe Pesado, Máquina de Matar, Calibre Grosso, Rajada, Empuxo (arremesso), armas SaH
                 const golpePesadoExtraDice =
                   hasGolpePesado && isMelee && !isUnarmed ? 1 : 0;
                 const maquinaMatarExtraDice =
@@ -2807,7 +2773,6 @@ export function SheetExtras({
                 const calibreGrossoExtraDice = weaponMods.extraDamageDiceCount;
                 const rajadaExtraDice = isRajadaActive ? 1 : 0;
                 const empuxoExtraDice = isEmpuxoThrown ? 1 : 0;
-                const canoDuploExtraDice = isCanoDuploActive ? 2 : 0;
                 const baseDamageDiceCount =
                   (isArcabuz ? 2 : rawDmgParsed.count) +
                   golpePesadoExtraDice +
@@ -2815,10 +2780,9 @@ export function SheetExtras({
                   calibreGrossoExtraDice +
                   rajadaExtraDice +
                   empuxoExtraDice +
-                  canoDuploExtraDice;
+                  sahRes.extraDamageDiceCount;
 
                 // Perícias de Ataque em Ordem Paranormal: Pontaria para fogo/disparo, Luta para corpo a corpo (ou Ocultismo/INT se Lâmina Maldita estiver ativo)
-                const pontariaSk = ordemSheetData?.skills.find((s) => s.id === 'pontaria');
                 const lutaSk = ordemSheetData?.skills.find((s) => s.id === 'luta');
                 const ocultismoSk = ordemSheetData?.skills.find((s) => s.id === 'ocultismo');
 
@@ -2886,11 +2850,6 @@ export function SheetExtras({
                 const motosserraDicePenalty = isOrdemSystem && isMotosserra ? -1 : 0;
                 const rajadaDicePenalty =
                   isRajadaActive && !weaponMods.hasCompensador ? -1 : 0;
-                const canoDuploDicePenalty = isCanoDuploActive ? -1 : 0;
-                const pistolaPesadaDicePenalty =
-                  isOrdemSystem && isPistolaPesada && !isTwoHandPistolaActive ? -1 : 0;
-                const baionetaRangedPenalty =
-                  isOrdemSystem && isRanged && hasAttachedBayonet ? -1 : 0;
                 const rawAttackDice = isOrdemSystem
                   ? usingLaminaMalditaAttack
                     ? effInt + bonuses.skillDiceAll + (bonuses.skillDice['ocultismo'] || 0)
@@ -2903,9 +2862,7 @@ export function SheetExtras({
                   bonuses.attackDiceBonus +
                   motosserraDicePenalty +
                   rajadaDicePenalty +
-                  canoDuploDicePenalty +
-                  pistolaPesadaDicePenalty +
-                  baionetaRangedPenalty +
+                  sahRes.attackDiceDelta +
                   weaponProfCheck.penaltyDice;
 
                 // Bônus de Ataque (+X):
@@ -2920,7 +2877,6 @@ export function SheetExtras({
                   : lutaSkillBonus;
                 const energeticaAtkBonus = isEnergeticaActive ? 5 : 0;
                 const juradaAtkBonus = activeAmmoMod === 'jurada' ? 10 : 0;
-                const contraAtaqueFacaBonus = isContraAtaqueFacaActive ? 2 : 0;
                 const finalAttackBonus = isOrdemSystem
                   ? combatSkillBonus +
                     bonuses.attackBonus +
@@ -2928,7 +2884,7 @@ export function SheetExtras({
                     weaponMods.attackBonus +
                     energeticaAtkBonus +
                     juradaAtkBonus +
-                    contraAtaqueFacaBonus
+                    sahRes.attackBonusDelta
                   : atk.attackBonus + bonuses.attackBonus + workToolAtkBonus;
 
                 // Modificador de Dano:
@@ -3099,7 +3055,9 @@ export function SheetExtras({
                 const isAeOpen = hasAtaqueEspecial && activeAeAttackId === atk.id;
                 const aeTotalInvested = aeAtkInvest + aeDmgInvest;
                 const aeSteps = aeTotalInvested / 5;
-                const aePeCostCalculated = aeSteps > 0 ? 1 + aeSteps : 0;
+                const aePancadaDiscount = hasPancadaForteAeDiscount(abilities) ? 1 : 0;
+                const aePeCostCalculated =
+                  aeSteps > 0 ? Math.max(1, 1 + aeSteps - aePancadaDiscount) : 0;
                 const aeMult = hasPotenciaMaxima && isMelee ? 2 : 1;
                 const appliedAeAtk = aeAtkInvest * aeMult;
                 const appliedAeDmg = aeDmgInvest * aeMult;
@@ -3144,7 +3102,7 @@ export function SheetExtras({
                 }
 
                 function buildSegurarGatilhoPayload(batchId: string): SegurarGatilhoPayload | undefined {
-                  if (!isOrdemSystem || !hasSegurarGatilho || !isFirearm) return undefined;
+                  if (!isOrdemSystem || !hasSegurarGatilho || !countsAsFirearmForPowers) return undefined;
                   return {
                     enabled: true,
                     batchId,
@@ -3373,14 +3331,7 @@ export function SheetExtras({
                               <Icon name="target" /> Disparo Letal (+2 Crít)
                             </span>
                           )}
-                          {hasAttachedBayonet && (
-                            <span
-                              className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-950 text-amber-200 border border-amber-700"
-                              title="Baioneta fixada nesta arma de fogo de duas mãos: ataques à distância com ela sofrem -1d20 (SaH p. 37)"
-                            >
-                              <Icon name="warning" /> Baioneta Fixada (-1d20 Atq)
-                            </span>
-                          )}
+                          <SahWeaponBadges hasAttachedBayonet={sahRes.hasAttachedBayonet} />
                           {!weaponProfCheck.proficient && (
                             <span
                               className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-950 text-red-200 border border-red-700"
@@ -3438,179 +3389,25 @@ export function SheetExtras({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {isOrdemSystem && isCanoDuplo && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCanoDuploByAttackId((prev) => ({
-                                ...prev,
-                                [atk.id]: !prev[atk.id],
-                              }))
-                            }
-                            className={`px-2.5 py-1.5 rounded text-xs font-bold border transition cursor-pointer flex items-center gap-1.5 ${
-                              isCanoDuploActive
-                                ? 'bg-orange-600 text-white border-orange-300 shadow'
-                                : 'bg-zinc-900 hover:bg-zinc-800 text-orange-300 border-orange-800/70'
-                            }`}
-                            title="Disparar os dois canos no mesmo alvo: -1d20 no ataque, mas o dano aumenta para 6d6"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={isCanoDuploActive}
-                              readOnly
-                              className="pointer-events-none accent-orange-300 w-3.5 h-3.5"
-                            />
-                            <Icon name="flame" /> 2 Canos (6d6 • -1d20)
-                          </button>
-                        )}
-
-                        {isOrdemSystem && isPistolaPesada && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setTwoHandPistolaByAttackId((prev) => ({
-                                ...prev,
-                                [atk.id]: !prev[atk.id],
-                              }))
-                            }
-                            className={`px-2.5 py-1.5 rounded text-xs font-bold border transition cursor-pointer flex items-center gap-1.5 ${
-                              isTwoHandPistolaActive
-                                ? 'bg-emerald-600 text-white border-emerald-300 shadow'
-                                : 'bg-zinc-900 hover:bg-zinc-800 text-amber-300 border-amber-800/70'
-                            }`}
-                            title="Pistola Pesada impõe -1d20 por recuo; empunhar com as duas mãos anula essa penalidade"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={isTwoHandPistolaActive}
-                              readOnly
-                              className="pointer-events-none accent-emerald-300 w-3.5 h-3.5"
-                            />
-                            2 Mãos (anula -1d20)
-                          </button>
-                        )}
-
-                        {isOrdemSystem && isBaioneta && (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setBaionetaFixedHostByAttackId((prev) => ({
-                                  ...prev,
-                                  [atk.id]: prev[atk.id]
-                                    ? ''
-                                    : twoHandedFirearmAttacks[0]?.id || '__generic__',
-                                }))
-                              }
-                              className={`px-2.5 py-1.5 rounded text-xs font-bold border transition cursor-pointer flex items-center gap-1.5 ${
-                                isBaionetaFixedActive
-                                  ? 'bg-sky-600 text-white border-sky-300 shadow'
-                                  : 'bg-zinc-900 hover:bg-zinc-800 text-sky-300 border-sky-800/70'
-                              }`}
-                              title="Ação de movimento: fixa em arma de fogo de duas mãos (baioneta vira 1d6 ágil; a arma de fogo sofre -1d20 à distância)"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isBaionetaFixedActive}
-                                readOnly
-                                className="pointer-events-none accent-sky-300 w-3.5 h-3.5"
-                              />
-                              Fixada em Fuzil (1d6 Ágil)
-                            </button>
-                            {isBaionetaFixedActive && twoHandedFirearmAttacks.length > 1 && (
-                              <select
-                                value={fixedHostId}
-                                onChange={(e) =>
-                                  setBaionetaFixedHostByAttackId((prev) => ({
-                                    ...prev,
-                                    [atk.id]: e.target.value,
-                                  }))
-                                }
-                                className="px-2 py-1.5 rounded bg-zinc-900 border border-sky-700 text-[11px] text-sky-200"
-                                title="Escolha em qual arma de fogo de duas mãos a baioneta está fixada"
-                              >
-                                {twoHandedFirearmAttacks.map((fa) => (
-                                  <option key={fa.id} value={fa.id}>
-                                    → {fa.name}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-                          </div>
-                        )}
-
-                        {isOrdemSystem && isFacaTatica && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setContraAtaqueFacaByAttackId((prev) => ({
-                                  ...prev,
-                                  [atk.id]: !prev[atk.id],
-                                }))
-                              }
-                              className={`px-2.5 py-1.5 rounded text-xs font-bold border transition cursor-pointer flex items-center gap-1.5 ${
-                                isContraAtaqueFacaActive
-                                  ? 'bg-emerald-600 text-white border-emerald-300 shadow'
-                                  : 'bg-zinc-900 hover:bg-zinc-800 text-emerald-300 border-emerald-800/70'
-                              }`}
-                              title="Faca Tática (SaH p. 37): fornece +2 no teste de ataque quando usada na reação especial Contra-Ataque"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isContraAtaqueFacaActive}
-                                readOnly
-                                className="pointer-events-none accent-emerald-300 w-3.5 h-3.5"
-                              />
-                              Contra-Ataque (+2 Atq)
-                            </button>
-                            {invMatch && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (
-                                    !onSpendResource(2, {
-                                      id: 'sah-faca-tatica-block-rd',
-                                      name: 'Faca Tática Sacrificada (+20 RD no Bloqueio)',
-                                      source: '1 Bloqueio',
-                                      description:
-                                        '+20 na RD da reação Bloquear (remova após resolver o bloqueio).',
-                                      modifiers: [
-                                        {
-                                          id: 'mod-faca-tatica-block',
-                                          targetType: 'defense',
-                                          targetKey: 'block_rd',
-                                          value: 20,
-                                        },
-                                      ],
-                                    })
-                                  ) {
-                                    return;
-                                  }
-                                  if ((invMatch.quantity || 1) > 1) {
-                                    onUpdateInventory(
-                                      inventory.map((i) =>
-                                        i.id === invMatch.id
-                                          ? { ...i, quantity: (i.quantity || 1) - 1 }
-                                          : i
-                                      )
-                                    );
-                                  } else {
-                                    onUpdateInventory(inventory.filter((i) => i.id !== invMatch.id));
-                                    onUpdateAttacks(attacks.filter((a) => a.id !== atk.id));
-                                  }
-                                  setCombatTabFeedback(
-                                    'Faca Tática sacrificada (-2 PE, -1 un.): +20 aplicado na RD de Se Bloquear!'
-                                  );
-                                }}
-                                className="px-2.5 py-1.5 rounded text-xs font-bold border bg-zinc-900 hover:bg-amber-800 text-amber-300 border-amber-800/70 transition cursor-pointer flex items-center gap-1"
-                                title="Na reação Bloquear: gasta 2 PE e sacrifica a faca tática para somar +20 na RD do bloqueio"
-                              >
-                                <Icon name="shield" /> Sacrificar (+20 RD Bloq. • -2 PE)
-                              </button>
-                            )}
-                          </>
-                        )}
+                        <SahWeaponActionButtons
+                          isOrdemSystem={isOrdemSystem}
+                          atk={atk}
+                          invMatch={invMatch}
+                          attacks={attacks}
+                          inventory={inventory}
+                          res={sahRes}
+                          twoHandedFirearmAttacks={sahWeapons.twoHandedFirearmAttacks}
+                          onToggleCanoDuplo={() => sahWeapons.toggleCanoDuplo(atk.id)}
+                          onToggleTwoHandPistola={() => sahWeapons.toggleTwoHandPistola(atk.id)}
+                          onToggleBaionetaFixed={() => sahWeapons.toggleBaionetaFixed(atk.id)}
+                          onChangeBaionetaHost={(hostId) => sahWeapons.setBaionetaHost(atk.id, hostId)}
+                          onToggleContraAtaqueFaca={() => sahWeapons.toggleContraAtaqueFaca(atk.id)}
+                          onTogglePancadaForte={() => sahWeapons.togglePancadaForte(atk.id)}
+                          onSpendResource={onSpendResource}
+                          onUpdateInventory={onUpdateInventory}
+                          onUpdateAttacks={onUpdateAttacks}
+                          onFeedback={setCombatTabFeedback}
+                        />
 
                         {isFuzilPrecisao && (
                           <button
@@ -3687,22 +3484,8 @@ export function SheetExtras({
                             if (isEmpuxoThrown) {
                               suffixParts.push('Empuxo Arremesso (+1 dado)');
                             }
-                            if (isCanoDuploActive) {
-                              suffixParts.push('2 Canos (6d6 • -1d20)');
-                              dmgSuffixParts.push('2 Canos');
-                            }
-                            if (isOrdemSystem && isPistolaPesada && !isTwoHandPistolaActive) {
-                              suffixParts.push('Recuo 1 Mão (-1d20)');
-                            }
-                            if (isBaionetaFixedActive) {
-                              suffixParts.push('Fixada em Fuzil (1d6 Ágil)');
-                            }
-                            if (hasAttachedBayonet && isRanged) {
-                              suffixParts.push('Baioneta Fixada (-1d20)');
-                            }
-                            if (isContraAtaqueFacaActive) {
-                              suffixParts.push('Contra-Ataque (+2 Atq)');
-                            }
+                            suffixParts.push(...sahRes.attackSuffixes);
+                            dmgSuffixParts.push(...sahRes.damageSuffixes);
                             if (activeAmmoMod === 'dumdum') {
                               suffixParts.push('Dum-Dum (+1x Crít)');
                               dmgSuffixParts.push('Dum-Dum');
@@ -3728,7 +3511,8 @@ export function SheetExtras({
                               disparoLetalCost +
                               furtivoPe +
                               golpeDemolidorCost +
-                              shurikenExtraPe;
+                              shurikenExtraPe +
+                              sahRes.extraAttackPeCost;
                             if (totalAttackPe > 0) {
                               if (isOrdemSystem && totalAttackPe > peTurnLimit) {
                                 setCombatTabFeedback(
@@ -3742,6 +3526,7 @@ export function SheetExtras({
                                 if (tsLabel) suffixParts.push(tsLabel);
                               }
                             }
+                            sahRes.clearOneShotAfterAttack();
 
                             if (armedGolpeDemolidor) {
                               extraDiceFromGolpe = 2;
@@ -3841,10 +3626,6 @@ export function SheetExtras({
                             );
                           };
 
-                          const canShurikenExtraAttack = Boolean(
-                            isOrdemSystem && isShuriken && (pontariaSk?.trainingDegree || 0) >= 10
-                          );
-
                           return (
                             <>
                               <button
@@ -3856,18 +3637,13 @@ export function SheetExtras({
                                 <Icon name="target" />{' '}
                                 {formatOrdemDiceLabel(finalAttackDice)}
                                 {finalAttackBonus >= 0 ? `+${finalAttackBonus}` : finalAttackBonus}
-                                {weaponActiveCursePeCost > 0 && ` (-${weaponActiveCursePeCost} PE)`}
+                                {weaponActiveCursePeCost + sahRes.extraAttackPeCost > 0 &&
+                                  ` (-${weaponActiveCursePeCost + sahRes.extraAttackPeCost} PE)`}
                               </button>
-                              {canShurikenExtraAttack && (
-                                <button
-                                  type="button"
-                                  onClick={() => triggerWeaponAttackRoll(true)}
-                                  className="px-2.5 py-1.5 bg-amber-950/70 hover:bg-amber-700 text-amber-200 hover:text-white border border-amber-700 rounded text-xs font-bold transition cursor-pointer"
-                                  title="Veterano em Pontaria (1x/rodada): gasta 1 PE para fazer um ataque adicional de shuriken contra o mesmo alvo com todos os bônus e dano da arma"
-                                >
-                                  <Icon name="target" /> Ataque Extra (-1 PE)
-                                </button>
-                              )}
+                              <SahShurikenExtraButton
+                                canShow={sahRes.canShurikenExtraAttack}
+                                onTrigger={() => triggerWeaponAttackRoll(true)}
+                              />
                             </>
                           );
                         })()}
@@ -5682,6 +5458,11 @@ export function SheetExtras({
                                 <SahGeraisPowerControls {...sahProps} />
                                 <SahTrilhasPowerControls {...sahProps} onHealPv={onHealPv} />
                                 <SahParanormalPowerControls {...sahProps} />
+                                <SahSurvivorPowerControls
+                                  {...sahProps}
+                                  onSacrificePermanentVital={onSacrificePermanentVital}
+                                  onResetCicatrizadoSession={onResetCicatrizadoSession}
+                                />
                               </>
                             );
                           })()}

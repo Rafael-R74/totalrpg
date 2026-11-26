@@ -99,6 +99,8 @@ export function calculateActiveBonuses(
   const activeModifiers: RuleModifier[] = [];
 
   for (const ab of abilities) {
+    // Fichas criadas antes da correção guardam o Empenho como +2 fixo em todas as perícias; ele vale só por teste
+    if (system === 'ordem-paranormal' && (ab.name || '').trim().toLowerCase() === 'empenho') continue;
     if (ab.isActive !== false && Array.isArray(ab.modifiers)) {
       activeModifiers.push(...ab.modifiers);
     }

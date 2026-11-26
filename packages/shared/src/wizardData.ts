@@ -1,4 +1,5 @@
 import { OrdemAttributes, T20Attributes, RuleModifier, CharacterAbility, CompendiumEntryData } from './index';
+import { SAH_SURVIVOR_CLASS_DEF } from './sahSurvivor';
 
 // ============================================================================
 // 1. ORDEM PARANORMAL RPG v1.3 — METADADOS DAS 28 PERÍCIAS (TABELA 2.1, p. 41)
@@ -639,7 +640,7 @@ export function buildOrdemOriginCompendiumEntries(): CompendiumEntryData[] {
 // 3. ORDEM PARANORMAL RPG v1.3 — AS 4 CLASSES OFICIAIS (p. 24-35, 171-172)
 // ============================================================================
 export interface OrdemClassDefinition {
-  id: 'combatente' | 'especialista' | 'ocultista' | 'mundano';
+  id: 'combatente' | 'especialista' | 'ocultista' | 'mundano' | 'sobrevivente';
   name: string;
   sourceId?: string;
   subtitle: string;
@@ -784,10 +785,12 @@ export const ORDEM_CLASSES: OrdemClassDefinition[] = [
         cost: 1,
         description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
         isActive: false,
-        modifiers: [{ id: 'cls-mund-emp', targetType: 'skill_bonus', targetKey: 'all', value: 2 }],
+        // +2 vale para um único teste (botão na lista de perícias), não como bônus fixo na ficha
+        modifiers: [],
       },
     ],
   },
+  SAH_SURVIVOR_CLASS_DEF,
 ];
 
 // ============================================================================

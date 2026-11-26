@@ -27,6 +27,10 @@ import {
   formatOrdemDiceLabel,
   getLerDieSides,
   hasAbsorverConhecimento,
+  getSurvivorTrailDef,
+  hasEntendidoActive,
+  hasEntendidoPeritoDiscount,
+  hasEmpenho,
 } from '@totalrpg/shared';
 
 import { Icon } from '../ui/Icon';
@@ -51,6 +55,9 @@ interface OrdemSheetProps {
   onChange: (updated: OrdemSheetData) => void;
   onSyncTrailAbilities?: (trailId: string, nex: number) => void;
   onOpenNexEvolution?: () => void;
+  onOpenSurvivorStage?: () => void;
+  onOpenSurvivorRecruit?: () => void;
+  onConvertMundanoToSurvivor?: () => void;
   onCheckResource?: (amount: number, powerLabel?: string) => boolean;
   onSpendResource?: (amount: number, extraSceneEffect?: SceneEffect) => boolean;
   onLoseSanity?: (amount: number, reason: string) => void;
@@ -82,6 +89,7 @@ export function OrdemSheet({
   bonuses,
   customSkills,
   abilities = [],
+  allowedSources,
   isInCampaign = false,
   isOverloaded = false,
   isMachucado = false,
@@ -95,6 +103,9 @@ export function OrdemSheet({
   onChange,
   onSyncTrailAbilities,
   onOpenNexEvolution,
+  onOpenSurvivorStage,
+  onOpenSurvivorRecruit,
+  onConvertMundanoToSurvivor,
   onCheckResource,
   onSpendResource,
   onLoseSanity,
@@ -343,8 +354,14 @@ export function OrdemSheet({
   ];
   const activePeritoDice: 6 | 8 | 10 | 12 =
     selectedPeritoTierDice <= maxPeritoTierDice ? selectedPeritoTierDice : maxPeritoTierDice;
-  const peritoCost =
+  const peritoBaseCost =
     peritoTierList.find((t) => t.dice === activePeritoDice)?.cost ?? 2;
+  const peritoCost = Math.max(
+    1,
+    peritoBaseCost - (hasEntendidoPeritoDiscount(abilities) ? 1 : 0)
+  );
+  const hasEntendido = hasEntendidoActive(abilities);
+  const hasEmpenhoPower = hasEmpenho(abilities);
   const ecleticoCost =
     armedEcleticoDegree === 15
       ? 6
@@ -748,17 +765,27 @@ export function OrdemSheet({
               Classe
             </label>
             <p className="text-sm font-semibold text-amber-400 uppercase">
-              {safeData.characterClass}
+              {safeData.characterClass === 'sobrevivente'
+                ? `Sobrevivente (Est. ${safeData.survivorStage || 1}/5)`
+                : safeData.characterClass}
+              {safeData.recruitedFromSurvivorStage && safeData.characterClass !== 'sobrevivente' && (
+                <span className="ml-1.5 text-[10px] font-bold text-zinc-400 normal-case">
+                  (Ex-Sobrev. Est. {safeData.recruitedFromSurvivorStage})
+                </span>
+              )}
             </p>
           </div>
 
-          {/* Trilha (10%+ — Fixa após ser escolhida) */}
+          {/* Trilha (10%+ ou Estágio 2+ no Sobrevivente) */}
           <div>
             <label className="block text-[11px] uppercase tracking-wider text-zinc-500 font-bold mb-1">
-              Trilha (NEX 10%+)
+              {safeData.characterClass === 'sobrevivente' ? 'Trilha (Estágio 2+)' : 'Trilha (NEX 10%+)'}
             </label>
             <p className="text-sm font-semibold text-amber-300">
-              {activeTrailObj
+              {safeData.characterClass === 'sobrevivente'
+                ? getSurvivorTrailDef(safeData.survivorTrail || safeData.trail)?.name ||
+                  ((safeData.survivorStage || 1) >= 2 ? 'Não escolhida' : 'Bloqueada (Est. 1)')
+                : activeTrailObj
                 ? getOrdemTrailDisplayName(activeTrailObj.id, abilities)
                 : safeData.nex >= 10
                 ? 'Não escolhida'
@@ -766,13 +793,17 @@ export function OrdemSheet({
             </p>
           </div>
 
-          {/* NEX (%) + Botão Evoluir NEX */}
+          {/* NEX (%) / Estágio + Botões de Evolução & Recrutamento */}
           <div>
             <label className="block text-[11px] uppercase tracking-wider text-zinc-500 font-bold mb-1">
-              Exposição (NEX)
+              {safeData.characterClass === 'sobrevivente' ? 'Estágio & Exposição' : 'Exposição (NEX)'}
             </label>
             <div className="flex flex-wrap items-center gap-1.5">
-              {allowAttrEdit ? (
+              {safeData.characterClass === 'sobrevivente' ? (
+                <span className="text-sm font-mono font-black text-white">
+                  Est. {safeData.survivorStage || 1} (0%)
+                </span>
+              ) : allowAttrEdit ? (
                 <select
                   value={safeData.nex}
                   onChange={(e) => onChange({ ...safeData, nex: Number(e.target.value) })}
@@ -792,15 +823,59 @@ export function OrdemSheet({
                 </span>
               )}
 
-              {canEditAttributes && safeData.nex < 99 && onOpenNexEvolution && (
-                <button
-                  type="button"
-                  onClick={onOpenNexEvolution}
-                  title="Abrir Assistente Guiado de Evolução de NEX"
-                  className="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-black transition cursor-pointer shadow whitespace-nowrap"
-                >
-                  <Icon name="trending" size={15} /> Evoluir NEX
-                </button>
+              {safeData.characterClass === 'sobrevivente' ? (
+                <>
+                  {canEditAttributes &&
+                    (safeData.survivorStage || 1) < 5 &&
+                    onOpenSurvivorStage && (
+                      <button
+                        type="button"
+                        onClick={onOpenSurvivorStage}
+                        title="Subir para o próximo estágio de Sobrevivente"
+                        className="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-black transition cursor-pointer shadow whitespace-nowrap"
+                      >
+                        <Icon name="trending" size={14} /> +Estágio
+                      </button>
+                    )}
+                  {canEditAttributes && onOpenSurvivorRecruit && (
+                    <button
+                      type="button"
+                      onClick={onOpenSurvivorRecruit}
+                      title="Treinamento Especial: ingressar na Ordo Realitas em NEX 5% (SaH p. 32)"
+                      className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 text-white rounded-lg text-[11px] font-black transition cursor-pointer shadow whitespace-nowrap"
+                    >
+                      <Icon name="award" size={14} /> Recrutar
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  {canEditAttributes && safeData.nex < 99 && onOpenNexEvolution && (
+                    <button
+                      type="button"
+                      onClick={onOpenNexEvolution}
+                      title="Abrir Assistente Guiado de Evolução de NEX"
+                      className="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-black transition cursor-pointer shadow whitespace-nowrap"
+                    >
+                      <Icon name="trending" size={15} /> Evoluir NEX
+                    </button>
+                  )}
+                  {canEditAttributes &&
+                    safeData.characterClass === 'mundano' &&
+                    (!allowedSources ||
+                      allowedSources.length === 0 ||
+                      allowedSources.includes('sobrevivendo-ao-horror')) &&
+                    onConvertMundanoToSurvivor && (
+                      <button
+                        type="button"
+                        onClick={onConvertMundanoToSurvivor}
+                        title="Converter ficha Mundano para Sobrevivente (Estágio 1, Sobrevivendo ao Horror)"
+                        className="px-2 py-1 bg-zinc-800 hover:bg-amber-700 text-amber-200 hover:text-white border border-amber-700/60 rounded-lg text-[10px] font-bold transition cursor-pointer whitespace-nowrap"
+                      >
+                        → Sobrevivente
+                      </button>
+                    )}
+                </>
               )}
             </div>
             {allowAttrEdit && (
@@ -1923,9 +1998,14 @@ export function OrdemSheet({
             const isUntrainedLocked =
               Boolean(meta?.trainedOnly) && effectiveTraining === 0;
             const isPeritoSkill = (safeData.peritoSkills || []).includes(skill.id);
+            const isEntendidoSkill = Boolean(
+              hasEntendido && (safeData.entendidoSkills || []).includes(skill.id)
+            );
 
             function handleExecuteSkillRoll(opts?: {
               forcePerito?: boolean;
+              forceEntendido?: boolean;
+              forceEmpenho?: boolean;
               forceMaosRapidas?: boolean;
               forceIdentificacaoParanormal?: boolean;
             }) {
@@ -1971,13 +2051,27 @@ export function OrdemSheet({
                 suffixParts.push('Identificação Paranormal +10');
               }
 
-              // 3. Perito
+              // 3. Perito / Entendido (Sobrevivente Esperto Estágio 4)
               const usedPerito = Boolean((armPerito || opts?.forcePerito) && isPeritoSkill);
               if (usedPerito) {
                 const peritoDieResult = Math.floor(Math.random() * activePeritoDice) + 1;
                 rollMod += peritoDieResult;
                 peToSpend += peritoCost;
                 suffixParts.push(`Perito +1d${activePeritoDice}: +${peritoDieResult}`);
+              }
+              const usedEntendido = Boolean(opts?.forceEntendido && isEntendidoSkill);
+              if (usedEntendido) {
+                const entResult = Math.floor(Math.random() * 4) + 1;
+                rollMod += entResult;
+                peToSpend += 1;
+                suffixParts.push(`Entendido +1d4: +${entResult}`);
+              }
+              // Empenho (Sobrevivente Estágio 1): 1 PE para +2 neste teste
+              const usedEmpenho = Boolean(opts?.forceEmpenho && hasEmpenhoPower);
+              if (usedEmpenho) {
+                rollMod += 2;
+                peToSpend += 1;
+                suffixParts.push('Empenho +2');
               }
 
               // 4. Primeira Impressão (+2d20 na 1ª vez da cena)
@@ -2132,6 +2226,28 @@ export function OrdemSheet({
                       className="px-2 py-1 bg-blue-950/70 hover:bg-blue-600 text-blue-200 hover:text-white border border-blue-700/70 rounded text-[10px] font-mono font-bold transition cursor-pointer shrink-0"
                     >
                       <Icon name="graduation" /> +1d{activePeritoDice} (-{peritoCost} PE)
+                    </button>
+                  )}
+
+                  {isEntendidoSkill && (
+                    <button
+                      type="button"
+                      onClick={() => handleExecuteSkillRoll({ forceEntendido: true })}
+                      title={`Entendido (Sobrevivente Esperto Est. 4): somar +1d4 em ${skill.name} (-1 PE)`}
+                      className="px-2 py-1 bg-amber-950/70 hover:bg-amber-600 text-amber-200 hover:text-white border border-amber-700/70 rounded text-[10px] font-mono font-bold transition cursor-pointer shrink-0"
+                    >
+                      +1d4 (-1 PE)
+                    </button>
+                  )}
+
+                  {hasEmpenhoPower && (
+                    <button
+                      type="button"
+                      onClick={() => handleExecuteSkillRoll({ forceEmpenho: true })}
+                      title={`Empenho (Sobrevivente): somar +2 neste teste de ${skill.name} (-1 PE)`}
+                      className="px-2 py-1 bg-amber-950/70 hover:bg-amber-600 text-amber-200 hover:text-white border border-amber-700/70 rounded text-[10px] font-mono font-bold transition cursor-pointer shrink-0"
+                    >
+                      +2 (-1 PE)
                     </button>
                   )}
 

@@ -2,6 +2,7 @@ import { useState, useMemo, useRef, useEffect } from 'react';
 import {
   SystemId,
   OrdemAttributes,
+  OrdemElement,
   T20Attributes,
   ORDEM_ORIGINS,
   ORDEM_CLASSES,
@@ -10,6 +11,11 @@ import {
   ORDEM_TRAILS,
   ORDEM_SKILLS_METADATA,
   ORDEM_COMPENDIUM_ENTRIES,
+  SAH_SURVIVOR_STAGES,
+  SAH_SURVIVOR_TRAILS,
+  SurvivorStage,
+  SurvivorTrailId,
+  isZeroNexCivilianClass,
   checkOrdemPowerRequirements,
   isOrdemGeneralPower,
   getContentSourcesForSystem,
@@ -71,6 +77,10 @@ export function CharacterWizardModal({
   const [errorMsg, setErrorMsg] = useState('');
 
   // --- Estados Ordem Paranormal v1.3 ---
+  const isSahAllowedInWizard =
+    !allowedSources ||
+    allowedSources.length === 0 ||
+    allowedSources.includes('sobrevivendo-ao-horror');
   const initialLockedNex = typeof lockedNex === 'number' ? lockedNex : 5;
   const [ordemNex, setOrdemNex] = useState<number>(initialLockedNex);
   const [ordemPatent, setOrdemPatent] = useState<string>(
@@ -78,6 +88,7 @@ export function CharacterWizardModal({
   );
   const [originSearch, setOriginSearch] = useState('');
   const [originSourceFilter, setOriginSourceFilter] = useState<string[]>([]);
+  const [classZeroSourceFilter, setClassZeroSourceFilter] = useState<string[]>([]);
   const [powerSourceFilter, setPowerSourceFilter] = useState<string[]>([]);
   const [trailSourceFilter, setTrailSourceFilter] = useState<string[]>([]);
   const [ritualSourceFilter, setRitualSourceFilter] = useState<string[]>([]);
@@ -95,9 +106,17 @@ export function CharacterWizardModal({
   const [cultistaPowerId, setCultistaPowerId] = useState<string>('ord-para-sang-sangue-ferro');
   const [engenheiroFavItemId, setEngenheiroFavItemId] = useState<string>('ord-item-kit-pericia');
 
+  const defaultZeroNexClass: 'sobrevivente' | 'mundano' = isSahAllowedInWizard
+    ? 'sobrevivente'
+    : 'mundano';
   const [ordemClassId, setOrdemClassId] = useState<
-    'combatente' | 'especialista' | 'ocultista' | 'mundano'
-  >(initialLockedNex === 0 ? 'mundano' : 'combatente');
+    'combatente' | 'especialista' | 'ocultista' | 'mundano' | 'sobrevivente'
+  >(initialLockedNex === 0 ? defaultZeroNexClass : 'combatente');
+  const [survivorStage, setSurvivorStage] = useState<SurvivorStage>(1);
+  const [survivorTrailId, setSurvivorTrailId] = useState<SurvivorTrailId>('durao');
+  const [entendidoSkills, setEntendidoSkills] = useState<string[]>([]);
+  const [iniciadoRitualId, setIniciadoRitualId] = useState<string>('');
+  const [cicatrizadoElement, setCicatrizadoElement] = useState<OrdemElement>('Sangue');
   const [ordemTrailId, setOrdemTrailId] = useState<string>('');
   const [ordemAffinity, setOrdemAffinity] = useState<string>('Sangue');
   // Monstruoso (SaH): elemento do NEX 10% (a afinidade precisa ser o mesmo)
@@ -184,13 +203,22 @@ export function CharacterWizardModal({
     return selectedOrdemOrigin.skills;
   }, [selectedOrdemOrigin, amnesicoSkills, profetizadoSkillId]);
 
-  // Pontos de atributo Ordem: começa tudo em 1 (soma 5) + pontos iniciais da classe + aumentos de atributo por NEX (20%, 50%, 80%, 95%)
+  // Pontos de atributo Ordem: começa tudo em 1 (soma 5) + pontos iniciais da classe + aumentos de atributo por NEX (20%, 50%, 80%, 95%) ou Estágio 3 do Sobrevivente
   const bonusNexAttrPoints =
     ordemClassId === 'mundano'
       ? 0
+      : ordemClassId === 'sobrevivente'
+      ? survivorStage >= 3
+        ? 1
+        : 0
       : [20, 50, 80, 95].filter((n) => ordemNex >= n).length;
+  // Sobrevivente não pode aumentar um atributo além de 3 mesmo no 3º estágio (SaH p. 31)
   const maxOrdemAttrCap =
-    bonusNexAttrPoints > 0 ? Math.min(5, 3 + bonusNexAttrPoints) : 3;
+    ordemClassId === 'sobrevivente'
+      ? 3
+      : bonusNexAttrPoints > 0
+      ? Math.min(5, 3 + bonusNexAttrPoints)
+      : 3;
   const targetOrdemAttrSum =
     5 + selectedOrdemClass.attributePoints + bonusNexAttrPoints;
   const currentOrdemAttrSum =
@@ -228,7 +256,7 @@ export function CharacterWizardModal({
     [allowedClassTrails, activeTrailBook]
   );
   const effectiveTrailId = useMemo(() => {
-    if (ordemNex < 10 || ordemClassId === 'mundano') return '';
+    if (ordemNex < 10 || isZeroNexCivilianClass(ordemClassId)) return '';
     if (availableClassTrails.some((t) => t.id === ordemTrailId)) return ordemTrailId;
     return availableClassTrails[0]?.id || '';
   }, [ordemNex, ordemClassId, availableClassTrails, ordemTrailId]);
@@ -238,12 +266,12 @@ export function CharacterWizardModal({
   );
 
   const classPowerMilestoneCount =
-    ordemClassId === 'mundano'
+    isZeroNexCivilianClass(ordemClassId)
       ? 0
       : [15, 30, 45, 60, 75, 90].filter((n) => ordemNex >= n).length;
   const totalClassPowerSlots =
     classPowerMilestoneCount +
-    (ordemClassId !== 'mundano' && ordemNex >= 50 && versatilityMode === 'class_power'
+    (!isZeroNexCivilianClass(ordemClassId) && ordemNex >= 50 && versatilityMode === 'class_power'
       ? 1
       : 0);
 
@@ -283,11 +311,14 @@ export function CharacterWizardModal({
     return collisions;
   }, [classMandatorySkillIds, originSkillIds]);
 
+  const survivorEspertoBonusSkill =
+    ordemClassId === 'sobrevivente' && survivorStage >= 2 && survivorTrailId === 'esperto' ? 1 : 0;
   const totalOrdemFreeSkillSlots = Math.max(
     1,
     selectedOrdemClass.freeSkillsBase +
       Math.max(0, ordemAttrs.int) +
-      classOriginCollisionBonusSlots
+      classOriginCollisionBonusSlots +
+      survivorEspertoBonusSkill
   );
 
   const lockedOrdemSkillIds = useMemo(
@@ -309,14 +340,21 @@ export function CharacterWizardModal({
       nex: ordemNex,
       originIdOrName: selectedOrdemOrigin.id,
       transcendedCount: transcendedCountPreview,
+      survivorStage: ordemClassId === 'sobrevivente' ? survivorStage : undefined,
     });
     const nexMult = ordemNex === 99 ? 20 : Math.max(1, Math.floor(ordemNex / 5));
+    const duraoExtraPv =
+      ordemClassId === 'sobrevivente' && survivorStage >= 2 && survivorTrailId === 'durao'
+        ? survivorStage >= 3
+          ? 6
+          : 4
+        : 0;
     const extraPv =
-      selectedOrdemOrigin.id === 'desgarrado'
+      (selectedOrdemOrigin.id === 'desgarrado'
         ? nexMult
         : selectedOrdemOrigin.id === 'mergulhador'
         ? 5
-        : 0;
+        : 0) + duraoExtraPv;
     const extraSan = selectedOrdemOrigin.id === 'vitima' ? nexMult : 0;
     return {
       pv: base.pvMax + extraPv,
@@ -325,7 +363,15 @@ export function CharacterWizardModal({
       defense: 10 + ordemAttrs.agi,
       maxSlots: ordemAttrs.for <= 0 ? 2 : ordemAttrs.for * 5,
     };
-  }, [ordemClassId, ordemAttrs, ordemNex, selectedOrdemOrigin, transcendedCountPreview]);
+  }, [
+    ordemClassId,
+    ordemAttrs,
+    ordemNex,
+    selectedOrdemOrigin,
+    transcendedCountPreview,
+    survivorStage,
+    survivorTrailId,
+  ]);
 
   // Listas do Compêndio para o Wizard (respeitando suplementos permitidos na mesa)
   const availableRituals = useMemo(
@@ -707,6 +753,17 @@ export function CharacterWizardModal({
           return;
         }
 
+        if (
+          ordemClassId === 'sobrevivente' &&
+          survivorStage >= 4 &&
+          survivorTrailId === 'esoterico' &&
+          !iniciadoRitualId
+        ) {
+          setErrorMsg('Sobrevivente Esotérico (Estágio 4+): escolha 1 ritual de 1º círculo (Iniciado) no passo Classe.');
+          setIsSaving(false);
+          return;
+        }
+
         const chosenItemsArray = Object.entries(chosenItemQuantities)
           .filter(([, qty]) => qty > 0)
           .map(([id, quantity]) => ({ id, quantity }));
@@ -727,6 +784,21 @@ export function CharacterWizardModal({
           nex: ordemNex,
           patent: ordemPatent,
           trailId: effectiveTrailId || undefined,
+          survivorStage: ordemClassId === 'sobrevivente' ? survivorStage : undefined,
+          survivorTrailId:
+            ordemClassId === 'sobrevivente' && survivorStage >= 2 ? survivorTrailId : undefined,
+          entendidoSkillIds:
+            ordemClassId === 'sobrevivente' && survivorStage >= 4 && survivorTrailId === 'esperto'
+              ? entendidoSkills
+              : undefined,
+          iniciadoRitualId:
+            ordemClassId === 'sobrevivente' && survivorStage >= 4 && survivorTrailId === 'esoterico'
+              ? iniciadoRitualId
+              : undefined,
+          cicatrizadoElement:
+            ordemClassId === 'sobrevivente' && survivorStage >= 5
+              ? cicatrizadoElement
+              : undefined,
           affinity: ordemNex >= 50 ? (isMonstruoso && monstruosoElement ? monstruosoElement : ordemAffinity) : undefined,
           monstruosoElement: isMonstruoso ? monstruosoElement : undefined,
           chosenClassPowerIds: chosenClassPowerIds.slice(0, totalClassPowerSlots),
@@ -978,9 +1050,14 @@ export function CharacterWizardModal({
                         }
                         setOrdemNex(nextN);
                         if (nextN === 0) {
-                          setOrdemClassId('mundano');
+                          const targetZeroClass =
+                            classZeroSourceFilter.length === 1 &&
+                            classZeroSourceFilter[0] === 'ordem-base'
+                              ? 'mundano'
+                              : defaultZeroNexClass;
+                          setOrdemClassId(targetZeroClass);
                           if (!lockedPatent) setOrdemPatent('Mundano');
-                        } else if (ordemClassId === 'mundano') {
+                        } else if (isZeroNexCivilianClass(ordemClassId)) {
                           setOrdemClassId('combatente');
                           if (!lockedPatent && ordemPatent === 'Mundano') setOrdemPatent('Recruta');
                         }
@@ -989,7 +1066,10 @@ export function CharacterWizardModal({
                     >
                       {ORDEM_NEX_PROGRESSION.map((m) => (
                         <option key={m.nex} value={m.nex}>
-                          NEX {m.nex}% — {m.summary}
+                          NEX {m.nex}% —{' '}
+                          {m.nex === 0 && isSahAllowedInWizard
+                            ? 'Sobrevivente (Estágios 1–5) / Mundano'
+                            : m.summary}
                         </option>
                       ))}
                     </select>
@@ -1615,22 +1695,54 @@ export function CharacterWizardModal({
           {step === 3 && system === 'ordem-paranormal' && (
             <div className="space-y-6">
               {ordemNex === 0 && (
-                <p className="rounded-lg border border-zinc-700 bg-zinc-950/60 px-4 py-3 text-sm text-zinc-300 flex gap-2">
-                  <Icon name="info" size={16} className="mt-0.5 shrink-0 text-zinc-400" />
-                  Com NEX 0% o personagem é um mundano: ainda não entrou na Ordem e não tem classe. Para escolher Combatente,
-                  Especialista ou Ocultista, volte à etapa 1 e suba o NEX.
-                </p>
+                <div className="space-y-3">
+                  <p className="rounded-lg border border-zinc-700 bg-zinc-950/60 px-4 py-3 text-sm text-zinc-300 flex gap-2">
+                    <Icon name="info" size={16} className="mt-0.5 shrink-0 text-zinc-400" />
+                    {ordemClassId === 'sobrevivente'
+                      ? 'Com NEX 0% no suplemento Sobrevivendo ao Horror, você joga como Sobrevivente (evoluindo nos Estágios 1 a 5 até poder ser recrutado pela Ordem). Use o filtro de fonte abaixo caso prefira a regra opcional Mundano do Livro Base.'
+                      : 'Com NEX 0% (Livro Base) o personagem é um Mundano antes do treinamento da Ordem. Para escolher Combatente, Especialista ou Ocultista, volte à etapa 1 e suba o NEX.'}
+                  </p>
+                  {isSahAllowedInWizard && (
+                    <ContentSourceFilterBar
+                      system="ordem-paranormal"
+                      allowedSources={allowedSources}
+                      selectedSources={classZeroSourceFilter}
+                      onChange={(next) => {
+                        setClassZeroSourceFilter(next);
+                        const resolvedZeroClass =
+                          next.length === 1 && next[0] === 'ordem-base'
+                            ? 'mundano'
+                            : 'sobrevivente';
+                        if (resolvedZeroClass !== ordemClassId) {
+                          setOrdemClassId(resolvedZeroClass);
+                          setOrdemAttrs({ agi: 1, for: 1, int: 1, pre: 1, vig: 1 });
+                        }
+                      }}
+                      compact
+                    />
+                  )}
+                </div>
               )}
-              <div className={`grid grid-cols-1 gap-3 ${ordemNex === 0 ? 'md:grid-cols-1 max-w-md' : 'md:grid-cols-3'}`}>
-                {/* NEX 0% = Mundano automaticamente; com NEX > 0% só as três classes da Ordem */}
-                {ORDEM_CLASSES.filter((cls) => (ordemNex === 0 ? cls.id === 'mundano' : cls.id !== 'mundano')).map((cls) => {
+              <div className={`grid grid-cols-1 gap-3 ${ordemNex === 0 ? 'md:grid-cols-1 max-w-lg' : 'md:grid-cols-3'}`}>
+                {/* Em NEX 0%: exibe apenas Sobrevivente (ou Mundano ao filtrar só Livro Base), nunca os dois juntos! */}
+                {ORDEM_CLASSES.filter((cls) => {
+                  if (ordemNex === 0) {
+                    const activeZeroId =
+                      !isSahAllowedInWizard ||
+                      (classZeroSourceFilter.length === 1 && classZeroSourceFilter[0] === 'ordem-base')
+                        ? 'mundano'
+                        : 'sobrevivente';
+                    return cls.id === activeZeroId;
+                  }
+                  return !isZeroNexCivilianClass(cls.id);
+                }).map((cls) => {
                   const active = cls.id === ordemClassId;
                   const disabledByLockedNex = false;
                   return (
                     <button
                       key={cls.id}
                       type="button"
-                      disabled={disabledByLockedNex || cls.id === 'mundano'}
+                      disabled={disabledByLockedNex || isZeroNexCivilianClass(cls.id)}
                       onClick={() => {
                         setOrdemClassId(cls.id);
                         setOrdemTrailId('');
@@ -1644,12 +1756,21 @@ export function CharacterWizardModal({
                           : 'bg-zinc-950 border-zinc-800 hover:border-zinc-600 cursor-pointer'
                       }`}
                     >
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="font-black text-white text-base">
-                          {cls.name}
-                        </span>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-black text-white text-base">
+                            {cls.name}
+                          </span>
+                          {cls.sourceId && cls.sourceId !== 'ordem-base' && (
+                            <SourceTagBadge sourceId={cls.sourceId} system="ordem-paranormal" />
+                          )}
+                        </div>
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-zinc-800 text-amber-300">
-                          {cls.id === 'mundano' ? 'NEX 0%' : `NEX ${ordemNex}%`}
+                          {cls.id === 'sobrevivente'
+                            ? `Estágio ${survivorStage} • NEX 0%`
+                            : cls.id === 'mundano'
+                            ? 'NEX 0%'
+                            : `NEX ${ordemNex}%`}
                         </span>
                       </div>
                       <p className="text-[11px] text-amber-200/80 font-semibold mb-2">
@@ -1657,14 +1778,142 @@ export function CharacterWizardModal({
                       </p>
                       <p className="text-xs text-zinc-400 mb-3">{cls.description}</p>
                       <div className="text-[10px] text-zinc-300 space-y-0.5 border-t border-zinc-800 pt-2">
-                        <div><Icon name="heart" /> PV Base: {cls.basePv} + VIG (+{cls.pvPerNex}/NEX)</div>
-                        <div><Icon name="zap" /> PE Base: {cls.basePe} + PRE (+{cls.pePerNex}/NEX)</div>
-                        <div><Icon name="brain" /> SAN Base: {cls.baseSan} (+{cls.sanPerNex}/NEX)</div>
+                        <div>
+                          <Icon name="heart" /> PV Base: {cls.basePv} + VIG{' '}
+                          {cls.id === 'sobrevivente'
+                            ? '(+2 por Estágio)'
+                            : `(+${cls.pvPerNex}/NEX)`}
+                        </div>
+                        <div>
+                          <Icon name="zap" /> PE Base: {cls.basePe} + PRE{' '}
+                          {cls.id === 'sobrevivente'
+                            ? '(+1 por Estágio)'
+                            : `(+${cls.pePerNex}/NEX)`}
+                        </div>
+                        <div>
+                          <Icon name="brain" /> SAN Base: {cls.baseSan}{' '}
+                          {cls.id === 'sobrevivente'
+                            ? '(+2 por Estágio)'
+                            : `(+${cls.sanPerNex}/NEX)`}
+                        </div>
                       </div>
                     </button>
                   );
                 })}
               </div>
+
+              {/* Progressão de Estágios do Sobrevivente (Estágios 1 a 5, SaH p. 30-32) */}
+              {ordemClassId === 'sobrevivente' && (
+                <div className="p-4 rounded-xl bg-zinc-950 border border-amber-500/40 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-semibold text-zinc-100">
+                        <Icon name="trending" /> Estágio Inicial do Sobrevivente
+                      </h4>
+                      <p className="text-xs text-zinc-400">
+                        Sobreviventes começam no Estágio 1 (ou superior em campanhas em andamento). Limite de PE é sempre 1.
+                      </p>
+                    </div>
+                    <select
+                      value={survivorStage}
+                      onChange={(e) => {
+                        const nextSt = Number(e.target.value) as SurvivorStage;
+                        if ((nextSt >= 3) !== (survivorStage >= 3)) {
+                          setOrdemAttrs({ agi: 1, for: 1, int: 1, pre: 1, vig: 1 });
+                        }
+                        setSurvivorStage(nextSt);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-zinc-900 border border-amber-600/60 text-xs font-bold text-white"
+                    >
+                      {SAH_SURVIVOR_STAGES.map((st) => (
+                        <option key={st.stage} value={st.stage}>
+                          Estágio {st.stage} — {st.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {survivorStage >= 2 && (
+                    <div className="space-y-2 pt-2 border-t border-zinc-800">
+                      <span className="block text-xs font-bold text-amber-300">
+                        Trilha de Sobrevivente (Estágio 2+):
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {SAH_SURVIVOR_TRAILS.map((tr) => (
+                          <button
+                            key={tr.id}
+                            type="button"
+                            onClick={() => setSurvivorTrailId(tr.id)}
+                            className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                              survivorTrailId === tr.id
+                                ? 'bg-amber-600/20 border-amber-500'
+                                : 'bg-zinc-900 border-zinc-800 hover:border-zinc-700'
+                            }`}
+                          >
+                            <div className="font-bold text-xs text-white">{tr.name}</div>
+                            <div className="text-[11px] text-zinc-400 mt-0.5">
+                              {tr.id === 'durao' && '+4 PV (+6 PV no Est. 3+) • Est. 4: Pancada Forte'}
+                              {tr.id === 'esperto' && '+1 perícia treinada • Est. 4: Entendido (+1d4)'}
+                              {tr.id === 'esoterico' && 'Sentir energias (1 PE) • Est. 4: Iniciado (1 ritual)'}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {survivorStage >= 4 && survivorTrailId === 'esoterico' && (
+                    <div className="space-y-2 pt-2 border-t border-zinc-800">
+                      <span className="block text-xs font-bold text-purple-300">
+                        Iniciado (Estágio 4): escolha 1 ritual de 1º círculo:
+                      </span>
+                      <select
+                        value={iniciadoRitualId}
+                        onChange={(e) => setIniciadoRitualId(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-purple-700/60 text-xs text-white"
+                      >
+                        <option value="">-- Selecione o ritual de 1º círculo --</option>
+                        {firstCircleRitualsForInventor.map((r) =>
+                          r.id === 'ord-rit-amaldicoar-arma' ? (
+                            (['Sangue', 'Morte', 'Conhecimento', 'Energia'] as const).map((el) => (
+                              <option key={`${r.id}:${el}`} value={`${r.id}:${el}`}>
+                                Amaldiçoar Arma — {el}
+                              </option>
+                            ))
+                          ) : (
+                            <option key={r.id} value={r.id}>
+                              {r.name} ({r.metadata?.element})
+                            </option>
+                          )
+                        )}
+                      </select>
+                    </div>
+                  )}
+
+                  {survivorStage >= 5 && (
+                    <div className="space-y-2 pt-2 border-t border-zinc-800">
+                      <span className="block text-xs font-bold text-red-300">
+                        Cicatrizado (Estágio 5): escolha o elemento do trauma paranormal (-1d20 em resistência):
+                      </span>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {(['Sangue', 'Morte', 'Conhecimento', 'Energia'] as const).map((el) => (
+                          <button
+                            key={el}
+                            type="button"
+                            onClick={() => setCicatrizadoElement(el)}
+                            className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${elementChoiceClasses(
+                              el,
+                              cicatrizadoElement === el
+                            )}`}
+                          >
+                            <Icon name={el.toLowerCase()} size={14} /> {el}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Resumo Matemático Calculado em Tempo Real (Escalonado por NEX) */}
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-zinc-950 p-4 rounded-xl border border-zinc-800">
@@ -1739,7 +1988,7 @@ export function CharacterWizardModal({
               </div>
 
               {/* Trilha de Classe (Desbloqueada em NEX >= 10%) */}
-              {ordemNex >= 10 && ordemClassId !== 'mundano' && availableClassTrails.length > 0 && (
+              {ordemNex >= 10 && !isZeroNexCivilianClass(ordemClassId) && availableClassTrails.length > 0 && (
                 <div className="p-4 rounded-xl bg-zinc-950 border border-indigo-500/40 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -1839,7 +2088,7 @@ export function CharacterWizardModal({
               )}
 
               {/* Afinidade Elemental & Versatilidade (NEX >= 50%) */}
-              {ordemNex >= 50 && ordemClassId !== 'mundano' && (
+              {ordemNex >= 50 && !isZeroNexCivilianClass(ordemClassId) && (
                 <div className="p-4 rounded-xl bg-zinc-950 border border-purple-500/40 space-y-3">
                   <h4 className="text-sm font-semibold text-zinc-100">
                     <Icon name="conhecimento" /> Marcos de NEX 50%: Afinidade Elemental & Versatilidade
@@ -2443,8 +2692,49 @@ export function CharacterWizardModal({
                 </div>
               )}
 
+              {/* Se for Sobrevivente Esperto Estágio 4+: Escolher as 2 perícias de Entendido */}
+              {ordemClassId === 'sobrevivente' &&
+                survivorStage >= 4 &&
+                survivorTrailId === 'esperto' && (
+                  <div className="bg-zinc-950 p-4 rounded-xl border border-amber-500/40 space-y-2">
+                    <h4 className="text-sm font-semibold text-zinc-100">
+                      <Icon name="graduation" /> Habilidade Entendido (Sobrevivente Esperto Est. 4): Escolha 2 perícias treinadas (exceto Luta e Pontaria) ({entendidoSkills.length}/2)
+                    </h4>
+                    <div className="flex flex-wrap gap-2">
+                      {allOrdemTrainedList
+                        .filter((id) => id !== 'luta' && id !== 'pontaria')
+                        .map((id) => {
+                          const meta = ORDEM_SKILLS_METADATA.find((m) => m.id === id);
+                          const active = entendidoSkills.includes(id);
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() =>
+                                setEntendidoSkills((prev) =>
+                                  active
+                                    ? prev.filter((x) => x !== id)
+                                    : prev.length < 2
+                                    ? [...prev, id]
+                                    : prev
+                                )
+                              }
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                                active
+                                  ? 'bg-amber-600 text-white border-amber-400'
+                                  : 'bg-zinc-900 text-zinc-300 border-zinc-700'
+                              }`}
+                            >
+                              {meta?.name || id}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+
               {/* Graus de Treinamento Avançados (NEX >= 35% Veterano +10 / NEX >= 70% Expert +15) */}
-              {ordemNex >= 35 && ordemClassId !== 'mundano' && (
+              {ordemNex >= 35 && !isZeroNexCivilianClass(ordemClassId) && (
                 <div className="bg-zinc-950 p-4 rounded-xl border border-indigo-500/40 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>

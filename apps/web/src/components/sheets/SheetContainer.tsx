@@ -87,6 +87,7 @@ import {
 import { OrdemSheet } from './OrdemSheet';
 import { TormentaSheet } from './TormentaSheet';
 import { SheetExtras } from './SheetExtras';
+import { SahSurvivorRecruitModal, SahSurvivorStageModal } from './SahSurvivorModals';
 import { FLASHBACK_GRANT, type FlashbackChoice } from './SahEspecialistaPowers';
 import { PossessionControl, NexGeneralChoicePicker, type NexProgChoices } from './SahTrilhasPowers';
 import { ImageUploadField } from '../ImageUploadField';
@@ -3240,6 +3241,166 @@ export function SheetContainer({
     }
   }
 
+  const [isSurvivorStageOpen, setIsSurvivorStageOpen] = useState(false);
+  const [isSurvivorRecruitOpen, setIsSurvivorRecruitOpen] = useState(false);
+
+  function handleApplySurvivorTransition(nextSheet: OrdemSheetData, summary: string) {
+    const nextChar = applyLocalCharacterUpdate((prev) => {
+      const prevRaw = (prev.sheetData || {}) as Record<string, any>;
+      const prevAbilities: CharacterAbility[] = Array.isArray(prevRaw.abilities)
+        ? prevRaw.abilities
+        : [];
+      const nextAbilities: CharacterAbility[] = Array.isArray(nextSheet.abilities)
+        ? nextSheet.abilities
+        : prevAbilities;
+      const conds: ActiveCondition[] = Array.isArray(prevRaw.conditions) ? prevRaw.conditions : [];
+      const effects: SceneEffect[] = Array.isArray(prevRaw.sceneEffects) ? prevRaw.sceneEffects : [];
+      const oldBonuses = calculateActiveBonuses(
+        'ordem-paranormal',
+        Number(prevRaw.nex ?? 0),
+        prevAbilities,
+        prev.inventory || [],
+        conds,
+        effects,
+        prevRaw as OrdemSheetData
+      );
+      const newBonuses = calculateActiveBonuses(
+        'ordem-paranormal',
+        Number(nextSheet.nex ?? 0),
+        nextAbilities,
+        prev.inventory || [],
+        conds,
+        effects,
+        nextSheet
+      );
+      const newBaseVitals = calculateOrdemBaseVitals({
+        characterClass: nextSheet.characterClass,
+        attributes: nextSheet.attributes,
+        nex: nextSheet.nex,
+        originIdOrName: nextSheet.origin,
+        transcendedCount: Number(nextSheet.transcendedCount ?? prevRaw.transcendedCount ?? 0),
+        survivorStage: nextSheet.survivorStage,
+        recruitedFromSurvivorStage: nextSheet.recruitedFromSurvivorStage,
+        permanentPvSacrificed: nextSheet.permanentPvSacrificed,
+        permanentPeSacrificed: nextSheet.permanentPeSacrificed,
+      });
+      const updatedVitals = prev.vitals.map((bar) => {
+        const oldEffMax = bar.max + (oldBonuses.vitalMax[bar.id] || 0);
+        if (bar.id === 'pv') {
+          const newEffMax = newBaseVitals.pvMax + (newBonuses.vitalMax.pv || 0);
+          const delta = Math.max(0, newEffMax - oldEffMax);
+          return {
+            ...bar,
+            max: newBaseVitals.pvMax,
+            current: Math.max(0, Math.min(newEffMax, bar.current + delta)),
+          };
+        }
+        if (bar.id === 'pe') {
+          const newEffMax = newBaseVitals.peMax + (newBonuses.vitalMax.pe || 0);
+          const delta = Math.max(0, newEffMax - oldEffMax);
+          return {
+            ...bar,
+            max: newBaseVitals.peMax,
+            current: Math.max(0, Math.min(newEffMax, bar.current + delta)),
+          };
+        }
+        if (bar.id === 'san') {
+          const newEffMax = newBaseVitals.sanMax + (newBonuses.vitalMax.san || 0);
+          const delta = Math.max(0, newEffMax - oldEffMax);
+          return {
+            ...bar,
+            max: newBaseVitals.sanMax,
+            current: Math.max(0, Math.min(newEffMax, bar.current + delta)),
+          };
+        }
+        return bar;
+      });
+      return {
+        ...prev,
+        vitals: updatedVitals,
+        sheetData: {
+          ...prevRaw,
+          ...nextSheet,
+          abilities: nextAbilities,
+        } as any,
+      };
+    }, false);
+    setIsSurvivorStageOpen(false);
+    setIsSurvivorRecruitOpen(false);
+    if (nextChar) handleSaveSheet(nextChar);
+    logSheetActivity({ category: 'progression', summary, tone: 'success' });
+    showHoverToast(summary);
+  }
+
+  function handleConvertMundanoToSurvivor() {
+    if (!character || character.system !== 'ordem-paranormal') return;
+    if (
+      !window.confirm(
+        'Converter este personagem Mundano (NEX 0%) para Sobrevivente Estágio 1 (Sobrevivendo ao Horror)?'
+      )
+    ) {
+      return;
+    }
+    const nextSheet: OrdemSheetData = {
+      ...(rawSheet as OrdemSheetData),
+      characterClass: 'sobrevivente',
+      nex: 0,
+      survivorStage: 1,
+    };
+    handleApplySurvivorTransition(
+      nextSheet,
+      'Convertido de Mundano para Sobrevivente (Estágio 1)!'
+    );
+  }
+
+  function handleSacrificePermanentVital(kind: 'pv' | 'pe', reason: string) {
+    const nextChar = applyLocalCharacterUpdate((prev) => {
+      const prevRaw = (prev.sheetData || {}) as Record<string, any>;
+      const nextPvSac = Number(prevRaw.permanentPvSacrificed || 0) + (kind === 'pv' ? 1 : 0);
+      const nextPeSac = Number(prevRaw.permanentPeSacrificed || 0) + (kind === 'pe' ? 1 : 0);
+      const updatedVitals = prev.vitals.map((bar) => {
+        if (bar.id !== kind) return bar;
+        const nextMax = Math.max(1, bar.max - 1);
+        const effBonus = bonuses.vitalMax[kind] || 0;
+        return {
+          ...bar,
+          max: nextMax,
+          current: Math.min(bar.current, nextMax + effBonus),
+        };
+      });
+      return {
+        ...prev,
+        vitals: updatedVitals,
+        sheetData: {
+          ...prevRaw,
+          permanentPvSacrificed: nextPvSac,
+          permanentPeSacrificed: nextPeSac,
+          cicatrizadoUsedInSession: true,
+        },
+      };
+    }, false);
+    if (nextChar) handleSaveSheet(nextChar);
+    logSheetActivity({
+      category: 'vital',
+      summary: reason,
+      costText: kind === 'pv' ? '-1 PV Máx' : '-1 PE Máx',
+      tone: 'danger',
+    });
+  }
+
+  function handleResetCicatrizadoSession() {
+    applyLocalCharacterUpdate(
+      (prev) => ({
+        ...prev,
+        sheetData: {
+          ...((prev.sheetData || {}) as Record<string, any>),
+          cicatrizadoUsedInSession: false,
+        },
+      }),
+      true
+    );
+  }
+
   function handleOpenNexEvolutionModal() {
     if (!character || character.system !== 'ordem-paranormal') return;
     setEvoSourceFilter([]);
@@ -3831,6 +3992,10 @@ export function SheetContainer({
       nex: nextNex,
       originIdOrName: rawSheet.origin,
       transcendedCount: nextTranscendedCount,
+      survivorStage: rawSheet.survivorStage,
+      recruitedFromSurvivorStage: rawSheet.recruitedFromSurvivorStage,
+      permanentPvSacrificed: rawSheet.permanentPvSacrificed,
+      permanentPeSacrificed: rawSheet.permanentPeSacrificed,
     });
 
     const newBonuses = calculateActiveBonuses(
@@ -6585,6 +6750,9 @@ export function SheetContainer({
           canEditAbilities={canEditAbilities}
           onSyncTrailAbilities={handleSyncOrdemTrailAbilities}
           onOpenNexEvolution={handleOpenNexEvolutionModal}
+          onOpenSurvivorStage={() => setIsSurvivorStageOpen(true)}
+          onOpenSurvivorRecruit={() => setIsSurvivorRecruitOpen(true)}
+          onConvertMundanoToSurvivor={handleConvertMundanoToSurvivor}
           onCheckResource={handleCheckResource}
           onSpendResource={handleSpendResource}
           onHealPv={handleHealPv}
@@ -6616,6 +6784,13 @@ export function SheetContainer({
                   transcendedCount: Number(
                     updatedData.transcendedCount ?? prevRaw.transcendedCount ?? 0
                   ),
+                  survivorStage: updatedData.survivorStage ?? prevRaw.survivorStage,
+                  recruitedFromSurvivorStage:
+                    updatedData.recruitedFromSurvivorStage ?? prevRaw.recruitedFromSurvivorStage,
+                  permanentPvSacrificed:
+                    updatedData.permanentPvSacrificed ?? prevRaw.permanentPvSacrificed,
+                  permanentPeSacrificed:
+                    updatedData.permanentPeSacrificed ?? prevRaw.permanentPeSacrificed,
                 });
                 const prevAbilities: CharacterAbility[] = Array.isArray(prevRaw.abilities)
                   ? prevRaw.abilities
@@ -6918,6 +7093,8 @@ export function SheetContainer({
         onUpdateOriginMeta={handleUpdateOriginMeta}
         onApplyFlashback={handleApplyFlashback}
         onLosePermanentSanity={handleLosePermanentSanity}
+        onSacrificePermanentVital={handleSacrificePermanentVital}
+        onResetCicatrizadoSession={handleResetCicatrizadoSession}
         vislumbresSuccessPending={Boolean(
           vislumbresResult?.passed && !vislumbresResult?.peGranted
         )}
@@ -6952,6 +7129,27 @@ export function SheetContainer({
           );
         }}
       />
+      {character.system === 'ordem-paranormal' && isSurvivorStageOpen && (
+        <SahSurvivorStageModal
+          open={isSurvivorStageOpen}
+          onClose={() => setIsSurvivorStageOpen(false)}
+          sheet={{ ...(rawSheet as OrdemSheetData), abilities: characterAbilities }}
+          compendiumEntries={compendiumEntries}
+          allowedSources={campaignAllowedSources}
+          onConfirm={handleApplySurvivorTransition}
+        />
+      )}
+
+      {character.system === 'ordem-paranormal' && isSurvivorRecruitOpen && (
+        <SahSurvivorRecruitModal
+          open={isSurvivorRecruitOpen}
+          onClose={() => setIsSurvivorRecruitOpen(false)}
+          sheet={{ ...(rawSheet as OrdemSheetData), abilities: characterAbilities }}
+          compendiumEntries={compendiumEntries}
+          allowedSources={campaignAllowedSources}
+          onConfirm={handleApplySurvivorTransition}
+        />
+      )}
     </div>
   );
 }

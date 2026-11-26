@@ -14,6 +14,7 @@ export * from './nexProgression';
 export * from './sahParanormalData';
 export * from './sahRitualsData';
 export * from './sahEquipmentData';
+export * from './sahSurvivor';
 // Sistemas de RPG suportados
 export type SystemId = 'tormenta20' | 'ordem-paranormal' | 'duna';
 
@@ -557,10 +558,18 @@ export interface OrdemOriginMeta {
 
 export interface OrdemSheetData {
   origin: string;
-  characterClass: 'combatente' | 'especialista' | 'ocultista' | 'mundano';
+  characterClass: 'combatente' | 'especialista' | 'ocultista' | 'mundano' | 'sobrevivente';
   nex: number;
   patent: string;
   trail?: string;
+  survivorStage?: 1 | 2 | 3 | 4 | 5;
+  survivorTrail?: 'durao' | 'esperto' | 'esoterico';
+  recruitedFromSurvivorStage?: 1 | 2 | 3 | 4 | 5;
+  entendidoSkills?: string[];
+  cicatrizadoElement?: OrdemElement;
+  cicatrizadoUsedInSession?: boolean;
+  permanentPvSacrificed?: number;
+  permanentPeSacrificed?: number;
   prestigePoints?: number;
   affinity?: string;
   peritoSkills?: string[];

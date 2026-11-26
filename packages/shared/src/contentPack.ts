@@ -15,6 +15,7 @@ import {
   ORDEM_INTERLUDE_DISHES,
 } from './wizardData';
 import { ORDEM_BESTIARY_THREATS } from './ordemBestiaryData';
+import { SAH_CICATRIZADO_ABILITY_DEF, SAH_SURVIVOR_TRAILS } from './sahSurvivor';
 
 export const PLACEHOLDER_RULEBOOK_TEXT =
   'Consulte o Livro de Regras v1.3 para a descrição completa (ou importe um Content Pack local no Painel Admin).';
@@ -287,6 +288,24 @@ export function applyContentPack(pack: TotalRpgContentPack): ContentPackApplySta
           }
         }
       }
+    }
+    for (const sTrail of SAH_SURVIVOR_TRAILS) {
+      const item = pack.trails[sTrail.id];
+      if (!item) continue;
+      if (item.description) {
+        sTrail.description = item.description;
+        stats.trails += 1;
+      }
+      if (item.powers) {
+        for (const pw of sTrail.powers) {
+          const desc = item.powers[String(pw.stage)];
+          if (desc) pw.description = desc;
+        }
+      }
+    }
+    if (pack.classes?.sobrevivente?.initialAbilities?.['Cicatrizado']) {
+      SAH_CICATRIZADO_ABILITY_DEF.description =
+        pack.classes.sobrevivente.initialAbilities['Cicatrizado'];
     }
   }
 
