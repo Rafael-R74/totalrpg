@@ -10,6 +10,13 @@ import {
   getEffectiveAllowedSources,
   getSourceShortName,
   validateCharacterSourcesForCampaign,
+  DEFAULT_ORDEM_SERIES_RULES,
+  ORDEM_SERIES_PRESETS,
+  OrdemSeriesRules,
+  buildSeriesPresetRules,
+  countActiveSeriesRules,
+  detectSeriesPreset,
+  normalizeOrdemSeriesRules,
 } from '@totalrpg/shared';
 import {
   CampaignData,
@@ -21,6 +28,7 @@ import {
   fetchCharacters,
   createCampaign,
   updateCampaignAllowedSources,
+  updateCampaignSeriesRules,
   createCharacter,
   sendCampaignInvite,
   acceptCampaignInvite,
@@ -33,6 +41,7 @@ import {
 import { AdminPanel } from './AdminPanel';
 import { PlatformAdminDashboard } from './PlatformAdminDashboard';
 import { CharacterWizardModal } from './CharacterWizardModal';
+import { SeriesRulesDialog, SeriesRulesSelector } from './dm/SeriesRulesDialog';
 import { UserSettingsPanel } from './UserSettingsPanel';
 import { SYSTEM_META, SystemSigilBadge } from './BrandMark';
 import { Dialog } from './ui/Dialog';
@@ -82,9 +91,15 @@ export function Dashboard({
     'ordem-base',
     'sobrevivendo-ao-horror',
   ]);
+  const [newCampaignSeriesRules, setNewCampaignSeriesRules] = useState<OrdemSeriesRules>(
+    DEFAULT_ORDEM_SERIES_RULES
+  );
+  const [showNewCampSeriesDetails, setShowNewCampSeriesDetails] = useState(false);
   const [isCreatingCampaign, setIsCreatingCampaign] = useState(false);
   const [editingSourcesCampaign, setEditingSourcesCampaign] = useState<CampaignData | null>(null);
   const [editingSourcesList, setEditingSourcesList] = useState<string[]>([]);
+  const [editingSeriesCampaign, setEditingSeriesCampaign] = useState<CampaignData | null>(null);
+  const [isSavingSeriesRules, setIsSavingSeriesRules] = useState(false);
 
   const [isCreatingChar, setIsCreatingChar] = useState(false);
   const [wizardLockedSystem, setWizardLockedSystem] = useState<SystemId | undefined>(undefined);
@@ -166,12 +181,18 @@ export function Dashboard({
             ? newCampaignReqPatent
             : null,
         allowedSources: chosenSources.length > 0 ? chosenSources : null,
+        seriesRules:
+          newCampaignSystem === 'ordem-paranormal'
+            ? normalizeOrdemSeriesRules(newCampaignSeriesRules, chosenSources)
+            : null,
       });
       setNewCampaignName('');
       setNewCampaignDesc('');
       setNewCampaignReqNex('');
       setNewCampaignReqPatent('');
       setNewCampaignAllowedSources(['ordem-base', 'sobrevivendo-ao-horror']);
+      setNewCampaignSeriesRules(DEFAULT_ORDEM_SERIES_RULES);
+      setShowNewCampSeriesDetails(false);
       setIsCreatingCampaign(false);
       loadDashboardData();
     } catch (err: any) {
@@ -710,11 +731,15 @@ export function Dashboard({
                       title={src.isBaseBook ? 'O livro básico é sempre permitido' : undefined}
                       onClick={() => {
                         setNewCampaignAllowedSources((prev) => {
+                          let next: string[];
                           if (prev.includes(src.id)) {
                             if (src.isBaseBook || prev.length <= 1) return prev;
-                            return prev.filter((id) => id !== src.id);
+                            next = prev.filter((id) => id !== src.id);
+                          } else {
+                            next = [...prev, src.id];
                           }
-                          return [...prev, src.id];
+                          setNewCampaignSeriesRules((r) => normalizeOrdemSeriesRules(r, next));
+                          return next;
                         });
                       }}
                       className={`px-3 py-1.5 rounded-full text-xs font-bold border transition inline-flex items-center gap-1 ${src.isBaseBook ? 'cursor-default' : 'cursor-pointer'} ${
@@ -733,8 +758,100 @@ export function Dashboard({
               </div>
             </div>
           )}
+
+          {newCampaignSystem === 'ordem-paranormal' && (
+            <div className="sm:col-span-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="trpg-label mb-0.5">Ficha de Série — Regras Opcionais</span>
+                  <p className="text-xs text-zinc-400">
+                    Escolha um estilo sugerido ou combine livremente as regras do Livro Básico e SaH.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowNewCampSeriesDetails((v) => !v)}
+                  className="text-xs font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
+                >
+                  {showNewCampSeriesDetails
+                    ? 'Ocultar lista individual'
+                    : `Personalizar regras (${countActiveSeriesRules(
+                        newCampaignSeriesRules,
+                        newCampaignAllowedSources
+                      )} ativa(s))`}
+                </button>
+              </div>
+
+              {!showNewCampSeriesDetails ? (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {ORDEM_SERIES_PRESETS.map((preset) => {
+                    const currentPreset = detectSeriesPreset(
+                      newCampaignSeriesRules,
+                      newCampaignAllowedSources
+                    );
+                    const isSelected = currentPreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          setNewCampaignSeriesRules(
+                            buildSeriesPresetRules(preset.id, newCampaignAllowedSources)
+                          )
+                        }
+                        title={preset.subtitle}
+                        className={`p-2 rounded-lg border text-left transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-amber-950/50 border-amber-500 text-white'
+                            : 'bg-zinc-900/70 border-zinc-800 hover:border-zinc-600 text-zinc-300'
+                        }`}
+                      >
+                        <span className="block text-xs font-bold">{preset.label}</span>
+                        <span className="block text-[10px] text-zinc-400 truncate">
+                          {preset.enabledKeys.length === 0
+                            ? 'Sem opcionais'
+                            : `${preset.enabledKeys.length} regras`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="max-h-72 overflow-y-auto pr-1 pt-1 border-t border-zinc-800/80">
+                  <SeriesRulesSelector
+                    value={newCampaignSeriesRules}
+                    allowedSources={newCampaignAllowedSources}
+                    compactHeader
+                    onChange={setNewCampaignSeriesRules}
+                  />
+                </div>
+              )}
+            </div>
+          )}
         </form>
       </Dialog>
+
+      {/* Editar Ficha de Série de campanha existente */}
+      <SeriesRulesDialog
+        open={Boolean(editingSeriesCampaign)}
+        onClose={() => setEditingSeriesCampaign(null)}
+        campaignName={editingSeriesCampaign?.name}
+        initialRules={editingSeriesCampaign?.seriesRules}
+        allowedSources={editingSeriesCampaign?.allowedSources}
+        isSaving={isSavingSeriesRules}
+        onSave={async (nextRules) => {
+          if (!editingSeriesCampaign) return;
+          setIsSavingSeriesRules(true);
+          try {
+            await updateCampaignSeriesRules(editingSeriesCampaign.id, nextRules);
+            loadDashboardData();
+          } catch (err: any) {
+            alert(err.message);
+          } finally {
+            setIsSavingSeriesRules(false);
+          }
+        }}
+      />
 
       {/* Editar suplementos de campanha existente */}
       <Dialog
@@ -944,6 +1061,13 @@ export function Dashboard({
                           Mestre @{inv.campaign.dm.username}
                           {nex !== null && nex !== undefined ? `, exige NEX ${nex}%` : ''}
                           {patent ? `, patente ${patent}` : ''}
+                          {inv.campaign.system === 'ordem-paranormal' &&
+                          countActiveSeriesRules(inv.campaign.seriesRules, inv.campaign.allowedSources) > 0
+                            ? ` • ${countActiveSeriesRules(
+                                inv.campaign.seriesRules,
+                                inv.campaign.allowedSources
+                              )} regra(s) opcional(is)`
+                            : ''}
                         </p>
                       </div>
 
@@ -1009,8 +1133,15 @@ export function Dashboard({
                       <span className="min-w-0 flex-1">
                         <span className="block text-xl trpg-display text-zinc-100 truncate">{myChar?.name || 'Sem ficha'}</span>
                         <span className="block text-sm text-zinc-300 truncate mt-0.5">{camp.name}</span>
-                        <span className="flex items-center gap-2 mt-2 text-xs text-zinc-500">
+                        <span className="flex flex-wrap items-center gap-2 mt-2 text-xs text-zinc-500">
                           <SystemSigilBadge system={camp.system} compact /> Mestre @{camp.dm?.username}
+                          {camp.system === 'ordem-paranormal' &&
+                            countActiveSeriesRules(camp.seriesRules, camp.allowedSources) > 0 && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-950/60 border border-amber-800/70 text-[10px] font-bold text-amber-200">
+                                {countActiveSeriesRules(camp.seriesRules, camp.allowedSources)}{' '}
+                                regra(s) de série
+                              </span>
+                            )}
                         </span>
                       </span>
                       <Icon name="chevron-down" size={18} className="-rotate-90 text-zinc-500 shrink-0" />
@@ -1208,6 +1339,34 @@ export function Dashboard({
                         className="text-xs font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
                       >
                         Editar
+                      </button>
+                    </div>
+                  )}
+
+                  {camp.system === 'ordem-paranormal' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-zinc-950/60 border border-zinc-800/80 px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-zinc-500 mr-1">Ficha de Série:</span>
+                        {(() => {
+                          const pId = detectSeriesPreset(camp.seriesRules, camp.allowedSources);
+                          const cnt = countActiveSeriesRules(camp.seriesRules, camp.allowedSources);
+                          const pLabel =
+                            pId === 'custom'
+                              ? 'Personalizado'
+                              : ORDEM_SERIES_PRESETS.find((p) => p.id === pId)?.label || 'Padrão';
+                          return (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-zinc-900 border-zinc-700 text-amber-200">
+                              {pLabel} ({cnt} ativa{cnt === 1 ? '' : 's'})
+                            </span>
+                          );
+                        })()}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingSeriesCampaign(camp)}
+                        className="text-xs font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
+                      >
+                        Configurar
                       </button>
                     </div>
                   )}

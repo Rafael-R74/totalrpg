@@ -70,6 +70,8 @@ import {
   SessionActivityLogEntry,
   CharacterLivePatch,
   HorrorSceneState,
+  countActiveSeriesRules,
+  normalizeOrdemSeriesRules,
   resolveTempVitalMax,
   applyZeroHpRule,
   currentPvOf,
@@ -95,6 +97,7 @@ import { TormentaSheet } from './TormentaSheet';
 import { SheetExtras } from './SheetExtras';
 import { SahSurvivorRecruitModal, SahSurvivorStageModal } from './SahSurvivorModals';
 import { SahFieldCraftingPanel } from './SahFieldCraftingPanel';
+import { SeriesRulesDialog } from '../dm/SeriesRulesDialog';
 import { FLASHBACK_GRANT, type FlashbackChoice } from './SahEspecialistaPowers';
 import { PossessionControl, NexGeneralChoicePicker, type NexProgChoices } from './SahTrilhasPowers';
 import { ImageUploadField } from '../ImageUploadField';
@@ -427,6 +430,7 @@ export function SheetContainer({
   const [showMasterConditionPicker, setShowMasterConditionPicker] = useState(false);
   const [showInitiativePrompt, setShowInitiativePrompt] = useState(false);
   const [isPortraitZoomOpen, setIsPortraitZoomOpen] = useState(false);
+  const [isSeriesRulesModalOpen, setIsSeriesRulesModalOpen] = useState(false);
 
   // Estados do Modal de Passar Item para Aliado (Etapa 4E)
   const [itemToTradeModal, setItemToTradeModal] = useState<RPGItem | null>(null);
@@ -1053,6 +1057,14 @@ export function SheetContainer({
     | string[]
     | null
     | undefined;
+  const campaignSeriesRules = normalizeOrdemSeriesRules(
+    (campaign as any)?.seriesRules,
+    campaignAllowedSources
+  );
+  const activeSeriesRulesCount =
+    character.system === 'ordem-paranormal' && campaign
+      ? countActiveSeriesRules(campaignSeriesRules, campaignAllowedSources)
+      : 0;
   const isDM = campaign ? campaign.dmId === currentUserId : false;
   const isFreeVault = !campaign;
   const canMasterControl = isDM || viewerIsAdmin;
@@ -4530,6 +4542,16 @@ export function SheetContainer({
                   <span className="text-sm text-zinc-400">
                     {campaign ? campaign.name : 'Livre no cofre'}
                   </span>
+                  {activeSeriesRulesCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setIsSeriesRulesModalOpen(true)}
+                      className="px-2 py-0.5 rounded-full bg-amber-950/60 hover:bg-amber-900/70 border border-amber-700/70 text-[11px] font-bold text-amber-200 cursor-pointer transition"
+                      title="Ver regras opcionais da Ficha de Série ativas nesta campanha"
+                    >
+                      Ficha de Série: {activeSeriesRulesCount} regra(s)
+                    </button>
+                  )}
                   {isLockedByMaster && (
                     <span className="trpg-badge bg-red-950/70! text-red-200!">
                       <Icon name="lock" size={12} /> Travada pelo mestre
@@ -7338,6 +7360,16 @@ export function SheetContainer({
           compendiumEntries={compendiumEntries}
           allowedSources={campaignAllowedSources}
           onConfirm={handleApplySurvivorTransition}
+        />
+      )}
+      {character.system === 'ordem-paranormal' && campaign && (
+        <SeriesRulesDialog
+          open={isSeriesRulesModalOpen}
+          onClose={() => setIsSeriesRulesModalOpen(false)}
+          campaignName={campaign.name}
+          initialRules={campaignSeriesRules}
+          allowedSources={campaignAllowedSources}
+          readOnly
         />
       )}
     </div>

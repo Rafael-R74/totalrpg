@@ -38,12 +38,15 @@ import {
   deathAtOf,
   DYING_TURNS_TO_DIE,
   getDyingTurnsToDie,
+  OrdemSeriesRules,
+  countActiveSeriesRules,
 } from '@totalrpg/shared';
 import {
   DMScreenCampaignData,
   DMScreenCharacter,
   fetchDMScreenData,
   updateCampaignPermissions,
+  updateCampaignSeriesRules,
   updateCampaignDMData,
   updateCharacter,
   fetchCompendium,
@@ -51,6 +54,7 @@ import {
 } from '../services/api';
 import { BestiaryManager } from './dm/BestiaryManager';
 import { HorrorSceneDirector } from './dm/HorrorSceneDirector';
+import { SeriesRulesDialog } from './dm/SeriesRulesDialog';
 import { LootAndMerchantsManager, CampaignStoredItem } from './dm/LootAndMerchantsManager';
 import { NotesAndPostItsManager, FloatingPostItsLayer } from './dm/NotesAndPostItsManager';
 import { MonitorDirectorPanel } from './dm/MonitorPanel';
@@ -278,6 +282,8 @@ export function DMScreen({
   const [initFeedback, setInitFeedback] = useState('');
   const [sceneEndToast, setSceneEndToast] = useState('');
   const [isDMInterludeModalOpen, setIsDMInterludeModalOpen] = useState(false);
+  const [isSeriesRulesModalOpen, setIsSeriesRulesModalOpen] = useState(false);
+  const [isSavingSeriesRules, setIsSavingSeriesRules] = useState(false);
   const [dmInterludeMode, setDmInterludeMode] = useState<'all' | 'individual'>('all');
   const [dmInterludeGlobalComfort, setDmInterludeGlobalComfort] = useState<0.5 | 1 | 2 | 3>(1);
   const [dmInterludePerCharComfort, setDmInterludePerCharComfort] = useState<
@@ -1110,6 +1116,8 @@ async function handleDeliverItemToCharacter(
       allowEditAbilities: campaign.allowEditAbilities,
       allowEditAttributes: campaign.allowEditAttributes,
       allowTrade: campaign.allowTrade,
+      allowedSources: (campaign as any).allowedSources ?? null,
+      seriesRules: campaign.seriesRules ?? null,
       [key]: newValue,
     };
 
@@ -1844,14 +1852,25 @@ async function handleDeliverItemToCharacter(
 
           <div className="flex flex-wrap items-center gap-2">
             {campaign.system === 'ordem-paranormal' && (
-              <button
-                type="button"
-                onClick={handleOpenDMInterludeModal}
-                title="Libera a cena de interlúdio para os jogadores, para todos ou um por um"
-                className="trpg-btn-secondary trpg-btn-sm"
-              >
-                <Icon name="moon" size={15} /> Interlúdio
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setIsSeriesRulesModalOpen(true)}
+                  title="Configurar Ficha de Série e Regras Opcionais desta campanha"
+                  className="trpg-btn-secondary trpg-btn-sm"
+                >
+                  <Icon name="settings" size={15} /> Ficha de Série (
+                  {countActiveSeriesRules(campaign.seriesRules, (campaign as any).allowedSources)})
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenDMInterludeModal}
+                  title="Libera a cena de interlúdio para os jogadores, para todos ou um por um"
+                  className="trpg-btn-secondary trpg-btn-sm"
+                >
+                  <Icon name="moon" size={15} /> Interlúdio
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -3256,6 +3275,49 @@ async function handleDeliverItemToCharacter(
             </div>
           </div>
         </div>
+      )}
+
+      {campaign.system === 'ordem-paranormal' && (
+        <SeriesRulesDialog
+          open={isSeriesRulesModalOpen}
+          onClose={() => setIsSeriesRulesModalOpen(false)}
+          campaignName={campaign.name}
+          initialRules={campaign.seriesRules}
+          allowedSources={(campaign as any).allowedSources}
+          isSaving={isSavingSeriesRules}
+          onSave={async (nextRules) => {
+            setIsSavingSeriesRules(true);
+            try {
+              const updated = await updateCampaignSeriesRules(campaign.id, nextRules);
+              const mergedRules = updated.seriesRules ?? nextRules;
+              setCampaign((prev) => (prev ? { ...prev, seriesRules: mergedRules } : prev));
+              onBroadcastPermissions({
+                lockAllSheets: campaign.lockAllSheets,
+                allowEditVitals: campaign.allowEditVitals,
+                allowEditInventory: campaign.allowEditInventory,
+                allowEditAbilities: campaign.allowEditAbilities,
+                allowEditAttributes: campaign.allowEditAttributes,
+                allowTrade: campaign.allowTrade,
+                allowedSources: (campaign as any).allowedSources ?? null,
+                seriesRules: mergedRules,
+              });
+              onLogActivity?.({
+                characterName: 'Mestre',
+                actorLabel: 'Mestre',
+                category: 'system',
+                summary: `Atualizou a Ficha de Série (${countActiveSeriesRules(
+                  mergedRules,
+                  (campaign as any).allowedSources
+                )} regra(s) ativa(s))`,
+                tone: 'info',
+              });
+            } catch (err: any) {
+              alert(err.message);
+            } finally {
+              setIsSavingSeriesRules(false);
+            }
+          }}
+        />
       )}
     </div>
   );

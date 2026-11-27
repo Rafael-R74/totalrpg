@@ -8,6 +8,7 @@ import {
   TotalRpgContentPack,
   ContentPackApplyStats,
   PublicPlatformStatus,
+  OrdemSeriesRules,
 } from '@totalrpg/shared';
 import { API_URL } from '../config';
 
@@ -33,6 +34,7 @@ export interface CampaignData {
   requiredNex?: number | null;
   requiredPatent?: string | null;
   allowedSources?: string[] | null;
+  seriesRules?: OrdemSeriesRules | null;
   createdAt: string;
   dm?: { username: string };
   characters?: Array<{
@@ -56,6 +58,7 @@ export interface InviteData {
     requiredNex?: number | null;
     requiredPatent?: string | null;
     allowedSources?: string[] | null;
+    seriesRules?: OrdemSeriesRules | null;
     dm: { username: string };
   };
 }
@@ -72,6 +75,7 @@ export interface CharacterData {
     id: string;
     name: string;
     allowedSources?: string[] | null;
+    seriesRules?: OrdemSeriesRules | null;
   } | null;
 }
 
@@ -176,6 +180,7 @@ export async function createCampaign(
     requiredNex?: number | null;
     requiredPatent?: string | null;
     allowedSources?: string[] | null;
+    seriesRules?: OrdemSeriesRules | null;
   }
 ): Promise<CampaignData> {
   const response = await fetch(`${API_URL}/campaigns`, {
@@ -188,6 +193,7 @@ export async function createCampaign(
       requiredNex: options?.requiredNex ?? null,
       requiredPatent: options?.requiredPatent ?? null,
       allowedSources: options?.allowedSources ?? null,
+      seriesRules: options?.seriesRules ?? null,
     }),
   });
   const data = await response.json();
@@ -206,6 +212,20 @@ export async function updateCampaignAllowedSources(
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Erro ao atualizar suplementos da mesa.');
+  return data;
+}
+
+export async function updateCampaignSeriesRules(
+  campaignId: string,
+  seriesRules: OrdemSeriesRules
+): Promise<CampaignData> {
+  const response = await fetch(`${API_URL}/campaigns/${campaignId}/permissions`, {
+    method: 'PUT',
+    headers: getAuthHeader(),
+    body: JSON.stringify({ seriesRules }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao atualizar Ficha de Série da mesa.');
   return data;
 }
 
@@ -324,6 +344,7 @@ export interface FullCharacterResponse extends FullCharacterPayload {
     name: string;
     dmId: string;
     allowedSources?: string[] | null;
+    seriesRules?: OrdemSeriesRules | null;
   }) | null;
 }
 
@@ -505,6 +526,8 @@ export interface DMScreenCampaignData extends SheetPermissions {
   system: SystemId;
   inviteCode: string;
   dmId: string;
+  allowedSources?: string[] | null;
+  seriesRules?: OrdemSeriesRules | null;
   dmNotes?: string;
   combatState?: any;
   threats?: any[];

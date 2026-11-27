@@ -6,6 +6,7 @@ import {
   SceneEffect,
   getEffectiveAllowedSources,
   isAcceptableImageUrl,
+  normalizeOrdemSeriesRules,
   validateCharacterSourcesForCampaign,
 } from '@totalrpg/shared';
 import {
@@ -51,7 +52,8 @@ campaignsRouter.get('/dm', async (req: AuthenticatedRequest, res) => {
 // ABA DM: CRIAR UMA NOVA AVENTURA
 campaignsRouter.post('/', async (req: AuthenticatedRequest, res) => {
   try {
-    const { name, description, system, requiredNex, requiredPatent, allowedSources } = req.body;
+    const { name, description, system, requiredNex, requiredPatent, allowedSources, seriesRules } =
+      req.body;
 
     if (!name || !system) {
       return res.status(400).json({ error: 'Nome e sistema são obrigatórios.' });
@@ -67,6 +69,10 @@ campaignsRouter.post('/', async (req: AuthenticatedRequest, res) => {
         ? requiredPatent.trim()
         : null;
     const effectiveSources = getEffectiveAllowedSources(allowedSources, system);
+    const effectiveSeriesRules =
+      system === 'ordem-paranormal'
+        ? normalizeOrdemSeriesRules(seriesRules, effectiveSources)
+        : null;
 
     const newCampaign = await prisma.campaign.create({
       data: {
@@ -77,6 +83,9 @@ campaignsRouter.post('/', async (req: AuthenticatedRequest, res) => {
         requiredNex: system === 'ordem-paranormal' ? parsedReqNex : null,
         requiredPatent: system === 'ordem-paranormal' ? parsedReqPatent : null,
         allowedSources: effectiveSources.length > 0 ? (effectiveSources as Prisma.InputJsonValue) : Prisma.JsonNull,
+        seriesRules: effectiveSeriesRules
+          ? (effectiveSeriesRules as unknown as Prisma.InputJsonValue)
+          : Prisma.JsonNull,
         dmId: req.userId!
       } as any
     });
@@ -633,12 +642,23 @@ campaignsRouter.put('/:campaignId/permissions', async (req: AuthenticatedRequest
       allowEditAttributes,
       allowTrade,
       allowedSources,
+      seriesRules,
     } = req.body;
 
     const nextAllowedSources =
       allowedSources !== undefined
         ? (getEffectiveAllowedSources(allowedSources, existing.system as any) as Prisma.InputJsonValue)
         : ((existing as any).allowedSources as Prisma.InputJsonValue | undefined);
+
+    const shouldUpdateSeriesRules =
+      existing.system === 'ordem-paranormal' &&
+      (seriesRules !== undefined || allowedSources !== undefined);
+    const nextSeriesRules = shouldUpdateSeriesRules
+      ? (normalizeOrdemSeriesRules(
+          seriesRules !== undefined ? seriesRules : ((existing as any).seriesRules as any),
+          nextAllowedSources
+        ) as unknown as Prisma.InputJsonValue)
+      : undefined;
 
     const updated = await prisma.campaign.update({
       where: { id: campaignId },
@@ -650,7 +670,19 @@ campaignsRouter.put('/:campaignId/permissions', async (req: AuthenticatedRequest
         allowEditAttributes: allowEditAttributes ?? existing.allowEditAttributes,
         allowTrade: allowTrade ?? existing.allowTrade,
         ...(allowedSources !== undefined ? { allowedSources: nextAllowedSources } : {}),
+        ...(nextSeriesRules !== undefined ? { seriesRules: nextSeriesRules } : {}),
       } as any,
+    });
+
+    req.app.get('io')?.to(campaignId).emit('campaign:permissionsUpdated', {
+      lockAllSheets: updated.lockAllSheets,
+      allowEditVitals: updated.allowEditVitals,
+      allowEditInventory: updated.allowEditInventory,
+      allowEditAbilities: updated.allowEditAbilities,
+      allowEditAttributes: updated.allowEditAttributes,
+      allowTrade: updated.allowTrade,
+      allowedSources: ((updated as any).allowedSources as string[] | null) ?? null,
+      seriesRules: ((updated as any).seriesRules as any) ?? null,
     });
 
     return res.json(updated);

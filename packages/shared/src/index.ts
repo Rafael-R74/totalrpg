@@ -18,6 +18,7 @@ export * from './sahSurvivor';
 export * from './sahBestiaryData';
 export * from './sahSceneTables';
 export * from './sahFieldCrafting';
+export * from './seriesRules';
 // Sistemas de RPG suportados
 export type SystemId = 'tormenta20' | 'ordem-paranormal' | 'duna';
 
@@ -492,6 +493,8 @@ export interface SheetPermissions {
   allowEditAbilities: boolean;
   allowEditAttributes: boolean;
   allowTrade: boolean;
+  allowedSources?: string[] | null;
+  seriesRules?: import('./seriesRules').OrdemSeriesRules | null;
 }
 
 // Estrutura específica de ficha: Ordem Paranormal

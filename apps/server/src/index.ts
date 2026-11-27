@@ -175,7 +175,16 @@ io.on('connection', (socket) => {
   });
 
   socket.on('campaign:syncPermissions', ({ campaignId, permissions }) => {
-    socket.to(campaignId).emit('campaign:permissionsUpdated', permissions);
+    if (!campaignId) return;
+    const emit = () => socket.to(campaignId).emit('campaign:permissionsUpdated', permissions);
+    const known = isKnownCampaignDm(socket, campaignId);
+    if (known === true) return emit();
+    if (known === false) return;
+    resolveCampaignDm(campaignId)
+      .then((dmId) => {
+        if (dmId && dmId === getSocketUserId(socket)) emit();
+      })
+      .catch(() => {});
   });
 
   // Mestre solicita Teste de Iniciativa para todos os jogadores da campanha
