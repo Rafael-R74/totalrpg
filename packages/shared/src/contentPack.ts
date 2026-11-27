@@ -16,6 +16,7 @@ import {
 } from './wizardData';
 import { ORDEM_BESTIARY_THREATS } from './ordemBestiaryData';
 import { SAH_CICATRIZADO_ABILITY_DEF, SAH_SURVIVOR_TRAILS } from './sahSurvivor';
+import { ALL_SAH_SCENE_TABLE_ENTRIES } from './sahSceneTables';
 
 export const PLACEHOLDER_RULEBOOK_TEXT =
   'Consulte o Livro de Regras v1.3 para a descrição completa (ou importe um Content Pack local no Painel Admin).';
@@ -52,6 +53,7 @@ export interface TotalRpgContentPack {
       abilities?: Record<string, string>;
     }
   >;
+  sceneTables?: Record<string, { title?: string; description: string }>;
 }
 
 export interface ContentPackApplyStats {
@@ -65,6 +67,7 @@ export interface ContentPackApplyStats {
   insanityEffects: number;
   interludeDishes: number;
   bestiary: number;
+  sceneTables: number;
   totalApplied: number;
 }
 
@@ -94,6 +97,7 @@ export function mergeContentPacks(packs: TotalRpgContentPack[]): TotalRpgContent
     insanityEffects: [],
     interludeDishes: {},
     bestiary: {},
+    sceneTables: {},
   };
 
   for (const p of packs) {
@@ -152,6 +156,9 @@ export function mergeContentPacks(packs: TotalRpgContentPack[]): TotalRpgContent
         };
       }
     }
+    if (p.sceneTables) {
+      Object.assign(merged.sceneTables!, p.sceneTables);
+    }
   }
 
   return merged;
@@ -169,6 +176,7 @@ export function applyContentPack(pack: TotalRpgContentPack): ContentPackApplySta
     insanityEffects: 0,
     interludeDishes: 0,
     bestiary: 0,
+    sceneTables: 0,
     totalApplied: 0,
   };
 
@@ -369,6 +377,19 @@ export function applyContentPack(pack: TotalRpgContentPack): ContentPackApplySta
     }
   }
 
+  // 10. Tabelas de Cenas de Horror (SaH Cap. 2)
+  if (pack.sceneTables) {
+    for (const row of ALL_SAH_SCENE_TABLE_ENTRIES) {
+      const item = pack.sceneTables[row.id];
+      if (!item) continue;
+      if (item.title) row.title = item.title;
+      if (item.description) {
+        row.description = item.description;
+        stats.sceneTables += 1;
+      }
+    }
+  }
+
   stats.totalApplied =
     stats.rituals +
     stats.compendium +
@@ -379,7 +400,8 @@ export function applyContentPack(pack: TotalRpgContentPack): ContentPackApplySta
     stats.trails +
     stats.insanityEffects +
     stats.interludeDishes +
-    stats.bestiary;
+    stats.bestiary +
+    stats.sceneTables;
 
   if (stats.totalApplied > 0) {
     loadedPackCount += 1;

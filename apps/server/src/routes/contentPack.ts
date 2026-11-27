@@ -43,8 +43,10 @@ const VALID_PACK_SECTIONS: Array<keyof TotalRpgContentPack> = [
   'classes',
   'trails',
   'insanityEffects',
+  'nexProgression',
   'interludeDishes',
   'bestiary',
+  'sceneTables',
 ];
 
 function isValidContentPackBody(body: unknown): body is TotalRpgContentPack {

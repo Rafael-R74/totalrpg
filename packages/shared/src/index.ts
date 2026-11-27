@@ -16,6 +16,7 @@ export * from './sahRitualsData';
 export * from './sahEquipmentData';
 export * from './sahSurvivor';
 export * from './sahBestiaryData';
+export * from './sahSceneTables';
 // Sistemas de RPG suportados
 export type SystemId = 'tormenta20' | 'ordem-paranormal' | 'duna';
 
@@ -522,6 +523,8 @@ export interface SceneEffect {
   recurringAction?: string;
   isSustainedRitual?: boolean;
   ritualId?: string;
+  /** Cenas de Horror: rodadas restantes (o "Próxima rodada" do Diretor desconta e remove em 0) */
+  roundsLeft?: number;
   usesOcultismoManeuver?: boolean;
 }
 
@@ -761,6 +764,12 @@ export interface ActiveCondition {
   name: string;
   description: string;
   modifiers: RuleModifier[];
+  /** Cenas de Horror: rodadas restantes (o "Próxima rodada" do Diretor desconta e remove em 0) */
+  roundsLeft?: number;
+  /** Condição aplicada quando as rodadas terminam (ex.: Paralisado → Abalado) */
+  thenConditionName?: string;
+  /** Sai junto com o "Encerrar cena" (condições vindas das tabelas de Cenas de Horror) */
+  endsWithScene?: boolean;
 }
 
 // 16. Estruturas de Ameaças da Mesa, Mercadores e Post-its Flutuantes
@@ -869,6 +878,47 @@ export interface MonitorProjection {
   imageUrl?: string;
 }
 
+export type HorrorSceneMode = 'none' | 'investigation' | 'chase' | 'stealth' | 'fear';
+
+export interface HorrorChaseScore {
+  successes: number;
+  failures: number;
+}
+
+export interface HorrorStealthScore {
+  visibility: number;
+  advances: number;
+}
+
+export interface HorrorSceneState {
+  activeMode: HorrorSceneMode;
+  showOnMonitor: boolean;
+  /** Opção manual do mestre: vincula intensidade da vinheta às falhas/visibilidade (desligada por padrão) */
+  linkVignetteToTension: boolean;
+  investigation: {
+    label: string;
+    roundsRemaining: number;
+    roundsTotal: number;
+  };
+  chase: {
+    label: string;
+    role: 'prey' | 'hunter';
+    trackingMode: 'group' | 'individual';
+    targetSuccesses: number;
+    maxFailures: number;
+    groupScore: HorrorChaseScore;
+    perCharacter: Record<string, HorrorChaseScore>;
+  };
+  stealth: {
+    label: string;
+    trackingMode: 'group' | 'individual';
+    groupThreshold: number;
+    targetAdvances: number;
+    groupScore: HorrorStealthScore;
+    perCharacter: Record<string, HorrorStealthScore>;
+  };
+}
+
 export interface MonitorDirectorState {
   showCombatTracker: boolean;
   enemyHpVisibility: 'narrative' | 'exact' | 'hidden';
@@ -888,6 +938,8 @@ export interface MonitorDirectorState {
   scenePalette?: string | null;
   /** Efeitos animados sobre a TV (névoa, chuva, vinheta...); null/ausente = nenhum */
   atmosphere?: MonitorAtmosphere | null;
+  /** Estado ativo do Diretor de Cenas de Horror (Investigação, Perseguição, Furtividade) */
+  horrorScene?: HorrorSceneState | null;
 }
 
 export type MonitorFogTint = 'gray' | 'green' | 'red' | 'purple';

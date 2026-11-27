@@ -65,6 +65,7 @@ import {
   SessionActivityCategory,
   SessionActivityLogEntry,
   CharacterLivePatch,
+  HorrorSceneState,
   resolveTempVitalMax,
   applyZeroHpRule,
   currentPvOf,
@@ -82,6 +83,7 @@ import {
   updateCharacter,
   fetchCompendium,
   fetchCampaignTradeTargets,
+  fetchCampaignHorrorScene,
   transferItemBetweenCharacters,
 } from '../../services/api';
 import { OrdemSheet } from './OrdemSheet';
@@ -190,6 +192,7 @@ interface SheetContainerProps {
     currentTurnIndex: number;
     roundNumber: number;
   } | null;
+  externalHorrorScene?: HorrorSceneState | null;
 }
 
 export function SheetContainer({
@@ -207,6 +210,7 @@ export function SheetContainer({
   initiativeRequestSignal,
   initiativeRequestTargets,
   externalCombatState,
+  externalHorrorScene,
 }: SheetContainerProps) {
   const { setActiveSystem } = useTheme();
   const [character, setCharacter] = useState<FullCharacterResponse | null>(null);
@@ -231,6 +235,7 @@ export function SheetContainer({
     currentTurnIndex: number;
     roundNumber: number;
   } | null>(null);
+  const [liveHorrorScene, setLiveHorrorScene] = useState<HorrorSceneState | null>(null);
   const [peSpentThisTurn, setPeSpentThisTurn] = useState<number>(0);
   const [turnResetSignal, setTurnResetSignal] = useState<number>(0);
   const lastTurnKeyRef = useRef<string>('');
@@ -697,6 +702,13 @@ export function SheetContainer({
         } else {
           setLiveCombatState(null);
         }
+        if (charData.campaignId) {
+          fetchCampaignHorrorScene(charData.campaignId)
+            .then((res) => setLiveHorrorScene(res.horrorScene ?? null))
+            .catch(() => {});
+        } else {
+          setLiveHorrorScene(null);
+        }
 
         const compData = (await fetchCompendium(charData.system)) as any;
         const syncedEntries = ((compData.entries || []) as CompendiumEntryData[])
@@ -743,6 +755,12 @@ export function SheetContainer({
       setLiveCombatState(externalCombatState);
     }
   }, [externalCombatState]);
+
+  useEffect(() => {
+    if (externalHorrorScene !== undefined) {
+      setLiveHorrorScene(externalHorrorScene);
+    }
+  }, [externalHorrorScene]);
 
   useEffect(() => {
     if (!externalPermissions) return;
@@ -4733,6 +4751,92 @@ export function SheetContainer({
               );
             })}
           </div>
+
+          {/* PLACAR INDIVIDUAL DE CENA DE HORROR (PERSEGUIÇÃO / FURTIVIDADE — SOMENTE LEITURA) */}
+          {character.campaignId &&
+            liveHorrorScene &&
+            liveHorrorScene.activeMode === 'chase' &&
+            liveHorrorScene.chase.trackingMode === 'individual' &&
+            (() => {
+              const sc = liveHorrorScene.chase.perCharacter?.[character.id] || {
+                successes: 0,
+                failures: 0,
+              };
+              const targetSucc = liveHorrorScene.chase.targetSuccesses;
+              const maxFail = liveHorrorScene.chase.maxFailures;
+              return (
+                <div
+                  role="status"
+                  className="bg-zinc-950 border border-amber-700/60 px-4 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold text-amber-200">
+                    <Icon name="footprints" size={15} className="text-amber-400" />
+                    <span>
+                      {liveHorrorScene.chase.label || 'Perseguição'} (
+                      {liveHorrorScene.chase.role === 'prey' ? 'Fuga' : 'Caçada'} — Individual)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono font-bold">
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-950/70 border border-emerald-700/60 text-emerald-300">
+                      Sucessos: {sc.successes}/{targetSucc}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-red-950/70 border border-red-800/70 text-red-300">
+                      Falhas: {sc.failures}/{maxFail}
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
+
+          {character.campaignId &&
+            liveHorrorScene &&
+            liveHorrorScene.activeMode === 'stealth' &&
+            liveHorrorScene.stealth.trackingMode === 'individual' &&
+            (() => {
+              const st = liveHorrorScene.stealth.perCharacter?.[character.id] || {
+                visibility: 0,
+                advances: 0,
+              };
+              const threshold = 3;
+              const vis = st.visibility;
+              const statusText =
+                vis <= 0
+                  ? 'Escondido'
+                  : vis >= threshold
+                  ? 'Descoberto!'
+                  : vis === threshold - 1
+                  ? 'Quase Visto'
+                  : 'Atenção';
+              const badgeCls =
+                vis <= 0
+                  ? 'bg-emerald-950/70 border-emerald-700/60 text-emerald-300'
+                  : vis >= threshold
+                  ? 'bg-red-950/80 border-red-700 text-red-200'
+                  : 'bg-amber-950/70 border-amber-700/60 text-amber-300';
+              return (
+                <div
+                  role="status"
+                  className="bg-zinc-950 border border-zinc-800 px-4 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold text-zinc-200">
+                    <Icon name="eye-off" size={15} className="text-amber-400" />
+                    <span>
+                      {liveHorrorScene.stealth.label || 'Furtividade'} (Visibilidade Individual)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono font-bold">
+                    <span className={`px-2.5 py-1 rounded-lg border ${badgeCls}`}>
+                      Visibilidade: {vis}/{threshold} ({statusText})
+                    </span>
+                    {liveHorrorScene.stealth.targetAdvances > 0 && (
+                      <span className="px-2.5 py-1 rounded-lg bg-indigo-950/70 border border-indigo-700/60 text-indigo-200">
+                        Avanços: {st.advances}/{liveHorrorScene.stealth.targetAdvances}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
           {/* PAINEL DE EFEITOS ATIVOS NA CENA & CONTROLE DE CENA */}
           {(activeSceneEffects.length > 0 || tempHp > 0 || canMasterControl) && (

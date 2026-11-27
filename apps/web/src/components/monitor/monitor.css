@@ -184,6 +184,128 @@
   color: color-mix(in oklab, var(--mon-on-turn) 72%, transparent);
 }
 
+/* Faixa compacta de Cenas de Horror no cabeçalho da TV */
+.mon-horror-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55em 0.9em;
+  padding: 0.42em 0.75em;
+  border-radius: var(--trpg-r-lg);
+  background: color-mix(in oklab, var(--trpg-surface) 88%, rgb(0 0 0));
+  border: 1px solid var(--mon-line);
+  font-size: 0.88em;
+}
+.mon-horror-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--trpg-ink);
+}
+.mon-horror-metrics,
+.mon-horror-chips {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  min-width: 0;
+}
+.mon-horror-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  padding: 0.22em 0.65em;
+  border-radius: 999px;
+  font-size: 0.9em;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--mon-line);
+  background: var(--trpg-bg);
+}
+.mon-horror-pill.is-ok {
+  border-color: rgb(16 185 129 / 0.55);
+  color: rgb(167 243 208);
+}
+.mon-horror-pill.is-amber,
+.mon-horror-pill.is-warn {
+  border-color: rgb(245 158 11 / 0.6);
+  color: rgb(253 230 138);
+}
+.mon-horror-pill.is-danger {
+  border-color: rgb(239 68 68 / 0.75);
+  background: rgb(69 10 10 / 0.65);
+  color: rgb(254 202 202);
+}
+.mon-horror-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28em;
+}
+.mon-horror-dot {
+  width: 0.62em;
+  height: 0.62em;
+  border-radius: 999px;
+  border: 1px solid rgb(245 158 11 / 0.6);
+}
+.mon-horror-dot.is-on {
+  background: rgb(245 158 11);
+}
+.mon-horror-dot.is-spent {
+  background: transparent;
+  opacity: 0.35;
+}
+.mon-horror-char {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  padding: 0.22em 0.6em 0.22em 0.3em;
+  border-radius: var(--trpg-r-md);
+  background: var(--trpg-bg);
+  border: 1px solid var(--mon-line);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.mon-horror-char.is-ok {
+  border-color: rgb(16 185 129 / 0.6);
+}
+.mon-horror-char.is-warn {
+  border-color: rgb(245 158 11 / 0.65);
+}
+.mon-horror-char.is-danger {
+  border-color: rgb(239 68 68 / 0.75);
+  background: rgb(69 10 10 / 0.5);
+}
+.mon-horror-avatar {
+  width: 1.55em;
+  height: 1.55em;
+  border-radius: 999px;
+  object-fit: cover;
+}
+.mon-horror-name {
+  font-weight: 650;
+  max-width: 8.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mon-horror-score {
+  font-size: 0.85em;
+  font-weight: 700;
+  padding: 0.08em 0.42em;
+  border-radius: var(--trpg-r-sm);
+}
+.mon-horror-score.is-ok {
+  color: rgb(110 231 183);
+}
+.mon-horror-score.is-amber,
+.mon-horror-score.is-warn {
+  color: rgb(252 211 77);
+}
+.mon-horror-score.is-danger {
+  color: rgb(252 165 165);
+}
+
 /* Palco */
 .mon-stage {
   display: grid;

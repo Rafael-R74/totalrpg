@@ -298,6 +298,15 @@ export function clearAdminEvents(): void {
   notifyAdminWatchers('clear');
 }
 
+export function getSocketUserId(socket: Socket): string | undefined {
+  const cached = liveConnections.get(socket.id)?.userId;
+  if (cached) return cached;
+  const authToken =
+    typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : null;
+  const identity = verifyTokenIdentity(authToken);
+  return identity?.userId;
+}
+
 export function registerSocketConnected(socket: Socket): LiveConnectionInfo {
   const ip = extractCleanIpFromSocket(socket);
   const device = summarizeUserAgent(socket.handshake.headers['user-agent']);

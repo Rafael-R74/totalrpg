@@ -42,6 +42,7 @@ import {
   applyContentPack,
   SessionActivityLogEntry,
   CharacterLivePatch,
+  HorrorSceneState,
   PresenceViewId,
   PublicPlatformStatus,
 } from '@totalrpg/shared';
@@ -174,6 +175,7 @@ export default function App() {
     currentTurnIndex: number;
     roundNumber: number;
   } | null>(null);
+  const [liveHorrorScene, setLiveHorrorScene] = useState<HorrorSceneState | null>(null);
   const [lastUpdatedCharSignal, setLastUpdatedCharSignal] = useState<{
     characterId: string;
     timestamp: number;
@@ -396,10 +398,17 @@ export default function App() {
       });
     });
 
-    socket.on('monitor:updated', ({ combatState }) => {
+    socket.on('monitor:updated', ({ director, combatState }) => {
       if (combatState) {
         setLiveCombatState(combatState);
       }
+      if (director !== undefined) {
+        setLiveHorrorScene(director?.horrorScene ?? null);
+      }
+    });
+
+    socket.on('monitor:reset', () => {
+      setLiveHorrorScene(null);
     });
 
     socket.on('activity:logged', (entry) => {
@@ -422,6 +431,7 @@ export default function App() {
       socket.off('item:received');
       socket.off('scene:ended');
       socket.off('monitor:updated');
+      socket.off('monitor:reset');
       socket.off('activity:logged');
     };
   }, [currentUser, activeRoomId, currentCampaignSession, openedCharacter]);
@@ -1010,6 +1020,7 @@ export default function App() {
           }}
           externalPermissions={livePermissions}
           externalCombatState={liveCombatState}
+          externalHorrorScene={liveHorrorScene}
           externalReloadSignal={lastUpdatedCharSignal}
           initiativeRequestSignal={initiativeRequestSignal}
           initiativeRequestTargets={initiativeRequestTargets}

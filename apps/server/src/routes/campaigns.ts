@@ -472,6 +472,82 @@ campaignsRouter.delete('/invites/:inviteId', async (req: AuthenticatedRequest, r
   }
 });
 
+// Leitura leve e segura do placar público/individual de Cena de Horror para a ficha do jogador
+campaignsRouter.get('/:campaignId/horror-scene', async (req: AuthenticatedRequest, res) => {
+  try {
+    const { campaignId } = req.params;
+    if (!campaignId || typeof campaignId !== 'string') {
+      return res.status(400).json({ error: 'ID da campanha inválido.' });
+    }
+
+    const campaign = await prisma.campaign.findUnique({
+      where: { id: campaignId },
+      select: {
+        id: true,
+        dmId: true,
+        combatState: true,
+        characters: {
+          where: { ownerId: req.userId },
+          select: { id: true },
+        },
+      },
+    });
+
+    if (!campaign) {
+      return res.status(404).json({ error: 'Campanha não encontrada.' });
+    }
+
+    const isDm = campaign.dmId === req.userId;
+    const ownedCharIds = new Set(campaign.characters.map((c) => c.id));
+    if (!isDm && ownedCharIds.size === 0) {
+      return res.status(403).json({ error: 'Sem acesso a esta campanha.' });
+    }
+
+    const rawCombat =
+      campaign.combatState && typeof campaign.combatState === 'object'
+        ? (campaign.combatState as Record<string, any>)
+        : {};
+    const rawScene = rawCombat?.director?.horrorScene;
+    if (!rawScene || typeof rawScene !== 'object' || rawScene.activeMode === 'none') {
+      return res.json({ horrorScene: null });
+    }
+
+    if (isDm) {
+      return res.json({ horrorScene: rawScene });
+    }
+
+    const filterPerChar = <T,>(rec: Record<string, T> | undefined): Record<string, T> => {
+      if (!rec || typeof rec !== 'object') return {};
+      const out: Record<string, T> = {};
+      for (const [charId, val] of Object.entries(rec)) {
+        if (ownedCharIds.has(charId)) out[charId] = val;
+      }
+      return out;
+    };
+
+    const safeScene = {
+      ...rawScene,
+      chase: rawScene.chase
+        ? {
+            ...rawScene.chase,
+            perCharacter: filterPerChar(rawScene.chase.perCharacter),
+          }
+        : undefined,
+      stealth: rawScene.stealth
+        ? {
+            ...rawScene.stealth,
+            perCharacter: filterPerChar(rawScene.stealth.perCharacter),
+          }
+        : undefined,
+    };
+
+    return res.json({ horrorScene: safeScene });
+  } catch (error) {
+    console.error('Erro ao buscar cena de horror ativa:', error);
+    return res.status(500).json({ error: 'Erro ao carregar placar da cena.' });
+  }
+});
+
 // Carregar todos os dados da campanha e fichas completas para o Escudo do Mestre
 campaignsRouter.get('/:campaignId/dm-screen', async (req: AuthenticatedRequest, res) => {
   try {

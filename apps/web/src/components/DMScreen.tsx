@@ -5,6 +5,16 @@ import {
   DiceRollResult,
   CompendiumEntryData,
   ActiveCondition,
+  SceneEffect,
+  OrdemAttributes,
+  SceneTableApplyPreset,
+  buildOrdemAttributeSkillBonusModifiers,
+  matchesContentSourceFilter,
+  rollPresetRounds,
+  tickHorrorRound,
+  removeSceneEndingConditions,
+  hasHorrorRoundTimers,
+  TRAUMA_ATTRIBUTE_BY_D6,
   CharacterAbility,
   RPGItem,
   VitalBar,
@@ -40,6 +50,7 @@ import {
   removeCharacterFromCampaign
 } from '../services/api';
 import { BestiaryManager } from './dm/BestiaryManager';
+import { HorrorSceneDirector } from './dm/HorrorSceneDirector';
 import { LootAndMerchantsManager, CampaignStoredItem } from './dm/LootAndMerchantsManager';
 import { NotesAndPostItsManager, FloatingPostItsLayer } from './dm/NotesAndPostItsManager';
 import { MonitorDirectorPanel } from './dm/MonitorPanel';
@@ -253,7 +264,9 @@ export function DMScreen({
   const recentBatchPatchAtRef = useRef<number>(0);
   const reloadDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [activeDMTab, setActiveDMTab] = useState<'table' | 'bestiary' | 'loot' | 'notes' | 'monitor' | 'activity'>('table');
+  const [activeDMTab, setActiveDMTab] = useState<
+    'table' | 'bestiary' | 'horror' | 'loot' | 'notes' | 'monitor' | 'activity'
+  >('table');
   const [sessionActivityLog, setSessionActivityLog] = useState<SessionActivityLogEntry[]>([]);
   const [rightPanelFeedTab, setRightPanelFeedTab] = useState<'activity' | 'rolls'>('activity');
   const [quickActivityFilter, setQuickActivityFilter] = useState<'all' | 'vital' | 'ability' | 'items'>('all');
@@ -328,7 +341,8 @@ export function DMScreen({
       // (com fallback inteligente para migrar dados que estavam no localStorage anteriormente)
       if (!silent || !isHydratedRef.current) {
         const dbCombat =
-          data.combatState && Array.isArray(data.combatState.combatants)
+          data.combatState &&
+          (Array.isArray(data.combatState.combatants) || Boolean(data.combatState.director))
             ? data.combatState
             : JSON.parse(localStorage.getItem(`totalrpg_combat_${campaignId}`) || '{}');
 
@@ -525,6 +539,7 @@ export function DMScreen({
       backgroundUrl: '',
       scenePalette: null,
       atmosphere: null,
+      horrorScene: prev.horrorScene ? { ...prev.horrorScene, activeMode: 'none' } : null,
     }));
     setPostIts((prev) =>
       prev.some((p) => p.sharedOnMonitor) ? prev.map((p) => ({ ...p, sharedOnMonitor: false })) : prev
@@ -1266,6 +1281,8 @@ async function handleDeliverItemToCharacter(
         ...char,
         sheetData: {
           ...rawSheet,
+          // Condições vindas das tabelas de Cenas de Horror terminam com a cena
+          conditions: removeSceneEndingConditions(rawSheet.conditions),
           tempHp: 0,
           tempHpMax: 0,
           tempPe: 0,
@@ -1294,6 +1311,7 @@ async function handleDeliverItemToCharacter(
         tempPe: 0,
         tempPeMax: 0,
         sceneEffects: [],
+        conditions: (c.sheetData as Record<string, any>).conditions,
         dyingTurns: 0,
       }))
     );
@@ -1468,6 +1486,190 @@ async function handleDeliverItemToCharacter(
       alert(err.message);
     }
   }
+
+  function makeCompendiumCondition(name: string, fallbackDescription = ''): ActiveCondition {
+    const matched = compendiumEntries.find(
+      (e) => e.category === 'condition' && e.name.trim().toLowerCase() === name.trim().toLowerCase()
+    );
+    return {
+      id: `horror-cond-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: matched?.name || name,
+      description: matched?.description || fallbackDescription,
+      modifiers: matched?.modifiers || [],
+    };
+  }
+
+  async function persistHorrorSheetChanges(
+    changed: Array<{ id: string; name: string; sheetData: Record<string, any> }>,
+    patches: Array<Omit<CharacterLivePatch, 'campaignId' | 'patchTimestamp'>>
+  ) {
+    const base = latestCampaignRef.current;
+    if (!base || changed.length === 0) return;
+    const byId = new Map(changed.map((c) => [c.id, c.sheetData]));
+    const nextCampaign: DMScreenCampaignData = {
+      ...base,
+      characters: base.characters.map((c) => (byId.has(c.id) ? { ...c, sheetData: byId.get(c.id)! } : c)),
+    };
+    latestCampaignRef.current = nextCampaign;
+    setCampaign(nextCampaign);
+    onBroadcastBatchCharacterPatch?.(patches);
+    await Promise.all(changed.map((c) => updateCharacter(c.id, { sheetData: c.sheetData })));
+    for (const c of changed) onBroadcastCharacterSync(c.id);
+  }
+
+  async function handleApplyHorrorPresetToChars(
+    targetCharacterIds: string[],
+    preset: SceneTableApplyPreset,
+    chosenAttribute?: keyof OrdemAttributes
+  ) {
+    const base = latestCampaignRef.current;
+    if (!base || targetCharacterIds.length === 0) return;
+    const targetSet = new Set(targetCharacterIds);
+    const targets = base.characters.filter((c) => targetSet.has(c.id));
+
+    const resolvedModifiers =
+      preset.requiresAttributeChoice && chosenAttribute
+        ? buildOrdemAttributeSkillBonusModifiers(chosenAttribute, preset.attributeSkillBonusPenalty ?? -2)
+        : preset.modifiers || [];
+
+    const patches: Array<Omit<CharacterLivePatch, 'campaignId' | 'patchTimestamp'>> = [];
+    const changed: Array<{ id: string; name: string; sheetData: Record<string, any> }> = [];
+    const notes: string[] = [];
+
+    for (const char of targets) {
+      const rawSheet = (char.sheetData || {}) as Record<string, any>;
+      let nextSheet: Record<string, any> = rawSheet;
+      const patch: Omit<CharacterLivePatch, 'campaignId' | 'patchTimestamp'> = { characterId: char.id };
+      const rounds = rollPresetRounds(preset);
+      const roundsNote = rounds ? ` (${rounds} rodada${rounds > 1 ? 's' : ''})` : '';
+
+      if (preset.conditionName) {
+        const currentConditions: ActiveCondition[] = Array.isArray(rawSheet.conditions) ? rawSheet.conditions : [];
+        const base = makeCompendiumCondition(preset.conditionName, preset.summary);
+        const newCond: ActiveCondition = {
+          ...base,
+          modifiers: base.modifiers.length > 0 ? base.modifiers : resolvedModifiers,
+          ...(rounds ? { roundsLeft: rounds } : {}),
+          ...(preset.thenConditionName ? { thenConditionName: preset.thenConditionName } : {}),
+          ...(preset.keepsAfterScene ? {} : { endsWithScene: true }),
+        };
+        const nextConditions = [...currentConditions, newCond];
+        nextSheet = { ...nextSheet, conditions: nextConditions };
+        patch.conditions = nextConditions;
+      } else if (!preset.setsHpToZero) {
+        const currentEffects: SceneEffect[] = Array.isArray(rawSheet.sceneEffects) ? rawSheet.sceneEffects : [];
+        const attrSuffix = chosenAttribute ? ` (${chosenAttribute.toUpperCase()})` : '';
+        const newEffect: SceneEffect = {
+          id: `horror-eff-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: `${preset.effectName}${attrSuffix}`,
+          source: rounds ? `${rounds} rodada${rounds > 1 ? 's' : ''}` : preset.duration === 'manual' ? 'Até ser removido' : 'Cena',
+          description: preset.summary,
+          modifiers: resolvedModifiers,
+          ...(rounds ? { roundsLeft: rounds } : {}),
+        };
+        const nextEffects = [...currentEffects, newEffect];
+        nextSheet = { ...nextSheet, sceneEffects: nextEffects };
+        patch.sceneEffects = nextEffects;
+      }
+
+      // Trauma: 1d6 → perde 1 ponto permanente (1 AGI, 2 FOR, 3 INT, 4 PRE, 5 VIG; 6 nada)
+      if (preset.traumaAttributeRoll) {
+        const d6 = 1 + Math.floor(Math.random() * 6);
+        const attr = TRAUMA_ATTRIBUTE_BY_D6[d6];
+        if (attr) {
+          const attrs = { ...(nextSheet.attributes || {}) };
+          attrs[attr] = Number(attrs[attr] ?? 0) - 1;
+          nextSheet = { ...nextSheet, attributes: attrs };
+          notes.push(`${char.name}: Trauma 1d6=${d6}, perdeu 1 ponto permanente de ${attr.toUpperCase()}`);
+        } else {
+          notes.push(`${char.name}: Trauma 1d6=6, nenhum atributo perdido`);
+        }
+      }
+
+      if (nextSheet !== rawSheet) {
+        changed.push({ id: char.id, name: char.name, sheetData: nextSheet });
+        if (patch.conditions || patch.sceneEffects) patches.push(patch);
+      }
+      if (roundsNote && targets.length === 1) notes.push(`${preset.effectName}${roundsNote}`);
+    }
+
+    try {
+      await persistHorrorSheetChanges(changed, patches);
+
+      // Vitais passam pelo mesmo caminho dos botões do Escudo (temporários, 0 PV → morrendo, salvamento).
+      for (const char of targets) {
+        const latest = latestCampaignRef.current?.characters.find((c) => c.id === char.id) || char;
+        const raw = (latest.sheetData || {}) as Record<string, any>;
+        if (preset.setsHpToZero) {
+          const pv = currentPvOf(latest.vitals);
+          const temp = Number(raw.tempHp || 0);
+          if (pv + temp > 0) handleQuickVitalChange(latest, 'pv', -(pv + temp));
+        }
+        if (preset.recoversSanPer5Nex) {
+          const amount = Math.max(0, Math.floor(Number(raw.nex ?? 0) / 5));
+          if (amount > 0) {
+            handleQuickVitalChange(latest, 'san', amount);
+            notes.push(`${latest.name}: recuperou ${amount} SAN`);
+          }
+        }
+      }
+
+      onLogActivity?.({
+        characterName: targets.length === 1 ? targets[0].name : `Grupo (${targets.length})`,
+        category: 'condition',
+        summary: `Cena de Horror: ${preset.effectName}${
+          chosenAttribute ? ` (${chosenAttribute.toUpperCase()})` : ''
+        } — ${preset.summary}${notes.length ? ` • ${notes.join(' • ')}` : ''}`,
+        tone: 'warning',
+      });
+      return notes;
+    } catch (err: any) {
+      alert(err.message);
+      return [];
+    }
+  }
+
+  /** "Próxima rodada" do Diretor: desconta efeitos de rodadas e remove os que terminaram. */
+  async function handleHorrorNextRound(): Promise<string[]> {
+    const base = latestCampaignRef.current;
+    if (!base) return [];
+    const patches: Array<Omit<CharacterLivePatch, 'campaignId' | 'patchTimestamp'>> = [];
+    const changed: Array<{ id: string; name: string; sheetData: Record<string, any> }> = [];
+    const notes: string[] = [];
+
+    for (const char of base.characters) {
+      const raw = (char.sheetData || {}) as Record<string, any>;
+      const tick = tickHorrorRound(raw.conditions, raw.sceneEffects, (name) =>
+        makeCompendiumCondition(name)
+      );
+      if (!tick.changed) continue;
+      const nextSheet = { ...raw, conditions: tick.conditions, sceneEffects: tick.sceneEffects };
+      changed.push({ id: char.id, name: char.name, sheetData: nextSheet });
+      patches.push({ characterId: char.id, conditions: tick.conditions, sceneEffects: tick.sceneEffects });
+      if (tick.expired.length) notes.push(`${char.name}: terminou ${tick.expired.join(', ')}`);
+      if (tick.followUps.length) notes.push(`${char.name}: agora ${tick.followUps.join(', ')}`);
+    }
+
+    try {
+      await persistHorrorSheetChanges(changed, patches);
+      if (notes.length) {
+        onLogActivity?.({
+          characterName: 'Mesa',
+          category: 'condition',
+          summary: `Próxima rodada (Cena de Horror) • ${notes.join(' • ')}`,
+          tone: 'info',
+        });
+      }
+    } catch (err: any) {
+      alert(err.message);
+    }
+    return notes;
+  }
+
+  const horrorTimedEffectsCount = (campaign?.characters || []).reduce((sum, c) => {
+    const raw = (c.sheetData || {}) as Record<string, any>;
+    return sum + (hasHorrorRoundTimers(raw.conditions, raw.sceneEffects) ? 1 : 0);
+  }, 0);
 
   async function handleRemoveConditionFromChar(char: DMScreenCharacter, condId: string) {
     const rawSheet = (char.sheetData || {}) as Record<string, any>;
@@ -1734,6 +1936,26 @@ async function handleDeliverItemToCharacter(
             [
               { id: 'table', icon: 'swords', label: 'Mesa', count: undefined },
               { id: 'bestiary', icon: 'ghost', label: 'Ameaças', count: threats.length },
+              ...(campaign.system === 'ordem-paranormal' &&
+              matchesContentSourceFilter(
+                'sobrevivendo-ao-horror',
+                [],
+                (campaign as any).allowedSources,
+                'ordem-paranormal'
+              )
+                ? ([
+                    {
+                      id: 'horror',
+                      icon: 'eye',
+                      label: 'Cenas de Horror',
+                      count:
+                        monitorDirector.horrorScene?.activeMode &&
+                        monitorDirector.horrorScene.activeMode !== 'none'
+                          ? 1
+                          : undefined,
+                    },
+                  ] as const)
+                : ([] as const)),
               { id: 'loot', icon: 'backpack', label: 'Itens e lojas', count: campaignItems.length + merchants.length },
               { id: 'notes', icon: 'note', label: 'Anotações', count: postIts.length },
               { id: 'monitor', icon: 'tv', label: 'Tela da TV', count: undefined },
@@ -2444,6 +2666,22 @@ async function handleDeliverItemToCharacter(
               onRollDice={onRollDice}
               onSendThreatToCombatManual={handleSendThreatToCombatManual}
               onSendThreatBatchToCombat={handleSendThreatBatchToCombat}
+            />
+          )}
+
+          {activeDMTab === 'horror' && campaign.system === 'ordem-paranormal' && (
+            <HorrorSceneDirector
+              scene={monitorDirector.horrorScene}
+              characters={campaign.characters}
+              onChangeScene={(nextHorrorScene) =>
+                setMonitorDirector((prev) => ({
+                  ...prev,
+                  horrorScene: nextHorrorScene,
+                }))
+              }
+              onApplyPresetToCharacters={handleApplyHorrorPresetToChars}
+              onNextRound={handleHorrorNextRound}
+              timedEffectsCount={horrorTimedEffectsCount}
             />
           )}
 

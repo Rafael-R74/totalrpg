@@ -10,6 +10,7 @@ import {
   SceneEffect,
   CharacterLivePatch,
   calculateActiveBonuses,
+  computeHorrorTensionVignetteIntensity,
   hasDyingCondition,
   getDyingTurnsToDie,
   isDyingCondition,
@@ -735,6 +736,24 @@ export function SecondMonitorScreen({ campaignId, preview = false }: SecondMonit
   const systemName =
     campaign.system === 'ordem-paranormal' ? 'Ordem Paranormal' : campaign.system === 'tormenta20' ? 'Tormenta 20' : 'Duna';
   const sceneTitle = director.sceneTitle || campaign.name;
+  const horrorScene = director.horrorScene ?? null;
+  const tensionVignetteIntensity = computeHorrorTensionVignetteIntensity(horrorScene);
+  const effectiveAtmosphere =
+    tensionVignetteIntensity !== null
+      ? {
+          ...(director.atmosphere || {}),
+          vignette: {
+            intensity: Math.max(director.atmosphere?.vignette?.intensity || 0, tensionVignetteIntensity),
+            tint: director.atmosphere?.vignette?.tint || 'red',
+            pulse: true,
+          },
+        }
+      : director.atmosphere;
+  const showHorrorBar =
+    Boolean(horrorScene?.showOnMonitor) &&
+    horrorScene?.activeMode !== undefined &&
+    horrorScene.activeMode !== 'none' &&
+    horrorScene.activeMode !== 'fear';
 
   return (
     <div
@@ -747,7 +766,7 @@ export function SecondMonitorScreen({ campaignId, preview = false }: SecondMonit
           : undefined
       }
     >
-      <MonitorAtmosphereLayer atmosphere={director.atmosphere} />
+      <MonitorAtmosphereLayer atmosphere={effectiveAtmosphere} />
 
       {!preview && fullscreenLost && !isFullscreen && (
         <div
@@ -886,6 +905,170 @@ export function SecondMonitorScreen({ campaignId, preview = false }: SecondMonit
             <Icon name={isFullscreen ? 'x' : 'tv'} />
           </button>
         </div>
+
+        {showHorrorBar && horrorScene && (
+          <div className="mon-horror-bar" aria-label="Placar da cena de horror">
+            {horrorScene.activeMode === 'investigation' && (
+              <>
+                <span className="mon-horror-tag is-investigation">
+                  <Icon name="search" size={14} />
+                  {horrorScene.investigation.label || 'Investigação com Urgência'}
+                </span>
+                <div className="mon-horror-metrics">
+                  <span
+                    className={`mon-horror-pill ${
+                      horrorScene.investigation.roundsRemaining <= 1 ? 'is-danger' : 'is-amber'
+                    }`}
+                  >
+                    Rodadas disponíveis:{' '}
+                    <strong>
+                      {horrorScene.investigation.roundsRemaining} / {horrorScene.investigation.roundsTotal}
+                    </strong>
+                  </span>
+                  <div className="mon-horror-dots" aria-hidden>
+                    {Array.from({ length: Math.min(12, Math.max(1, horrorScene.investigation.roundsTotal)) }).map(
+                      (_, idx) => (
+                        <span
+                          key={idx}
+                          className={`mon-horror-dot ${
+                            idx < horrorScene.investigation.roundsRemaining ? 'is-on' : 'is-spent'
+                          }`}
+                        />
+                      )
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {horrorScene.activeMode === 'chase' && (
+              <>
+                <span className="mon-horror-tag is-chase">
+                  <Icon name="footprints" size={14} />
+                  {horrorScene.chase.label || 'Perseguição'} (
+                  {horrorScene.chase.role === 'prey' ? 'Fuga' : 'Caçada'})
+                </span>
+                {horrorScene.chase.trackingMode === 'group' ? (
+                  <div className="mon-horror-metrics">
+                    <span className="mon-horror-pill is-ok">
+                      Sucessos:{' '}
+                      <strong>
+                        {horrorScene.chase.groupScore.successes}/{horrorScene.chase.targetSuccesses}
+                      </strong>
+                    </span>
+                    <span
+                      className={`mon-horror-pill ${
+                        horrorScene.chase.groupScore.failures >= horrorScene.chase.maxFailures - 1
+                          ? 'is-danger'
+                          : 'is-warn'
+                      }`}
+                    >
+                      Falhas:{' '}
+                      <strong>
+                        {horrorScene.chase.groupScore.failures}/{horrorScene.chase.maxFailures}
+                      </strong>
+                    </span>
+                  </div>
+                ) : (
+                  <div className="mon-horror-chips mon-scroll-x">
+                    {campaign.characters.map((ch) => {
+                      const sc = horrorScene.chase.perCharacter[ch.id] || { successes: 0, failures: 0 };
+                      const escaped = sc.successes >= horrorScene.chase.targetSuccesses;
+                      const caught = sc.failures >= horrorScene.chase.maxFailures;
+                      return (
+                        <span
+                          key={ch.id}
+                          className={`mon-horror-char ${escaped ? 'is-ok' : caught ? 'is-danger' : ''}`}
+                        >
+                          {ch.portraitUrl && <img src={ch.portraitUrl} alt="" className="mon-horror-avatar" />}
+                          <span className="mon-horror-name">{ch.name}</span>
+                          <span className="mon-horror-score is-ok">
+                            ✓{sc.successes}/{horrorScene.chase.targetSuccesses}
+                          </span>
+                          <span className="mon-horror-score is-danger">
+                            ✕{sc.failures}/{horrorScene.chase.maxFailures}
+                          </span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+
+            {horrorScene.activeMode === 'stealth' && (
+              <>
+                <span className="mon-horror-tag is-stealth">
+                  <Icon name="eye-off" size={14} />
+                  {horrorScene.stealth.label || 'Furtividade'}
+                </span>
+                {horrorScene.stealth.trackingMode === 'group' ? (() => {
+                  const summedVis = campaign.characters.reduce(
+                    (sum, ch) => sum + (horrorScene.stealth.perCharacter[ch.id]?.visibility || 0),
+                    0
+                  );
+                  const groupVis = Math.max(horrorScene.stealth.groupScore.visibility, summedVis);
+                  return (
+                    <div className="mon-horror-metrics">
+                      <span
+                        className={`mon-horror-pill ${
+                          groupVis >= horrorScene.stealth.groupThreshold
+                            ? 'is-danger'
+                            : groupVis >= Math.max(1, horrorScene.stealth.groupThreshold - 1)
+                            ? 'is-warn'
+                            : 'is-ok'
+                        }`}
+                      >
+                        Visibilidade do Grupo:{' '}
+                        <strong>
+                          {groupVis} / {horrorScene.stealth.groupThreshold}
+                        </strong>
+                      </span>
+                      {horrorScene.stealth.targetAdvances > 0 && (
+                        <span className="mon-horror-pill is-amber">
+                          Avanços:{' '}
+                          <strong>
+                            {horrorScene.stealth.groupScore.advances}/{horrorScene.stealth.targetAdvances}
+                          </strong>
+                        </span>
+                      )}
+                    </div>
+                  );
+                })() : (
+                  <div className="mon-horror-chips mon-scroll-x">
+                    {campaign.characters.map((ch) => {
+                      const st = horrorScene.stealth.perCharacter[ch.id] || { visibility: 0, advances: 0 };
+                      const spotted = st.visibility >= 3;
+                      return (
+                        <span
+                          key={ch.id}
+                          className={`mon-horror-char ${
+                            spotted ? 'is-danger' : st.visibility >= 2 ? 'is-warn' : ''
+                          }`}
+                        >
+                          {ch.portraitUrl && <img src={ch.portraitUrl} alt="" className="mon-horror-avatar" />}
+                          <span className="mon-horror-name">{ch.name}</span>
+                          <span
+                            className={`mon-horror-score ${
+                              spotted ? 'is-danger' : st.visibility >= 1 ? 'is-warn' : 'is-ok'
+                            }`}
+                          >
+                            Vis. {st.visibility}/3
+                          </span>
+                          {horrorScene.stealth.targetAdvances > 0 && (
+                            <span className="mon-horror-score is-amber">
+                              Av. {st.advances}/{horrorScene.stealth.targetAdvances}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
 
         {showTurnRail && (
           <div className="mon-rail" aria-label="Ordem de turnos">

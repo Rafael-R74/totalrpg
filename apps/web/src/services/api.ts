@@ -530,6 +530,17 @@ export async function fetchDMScreenData(campaignId: string): Promise<DMScreenCam
   return data;
 }
 
+export async function fetchCampaignHorrorScene(
+  campaignId: string
+): Promise<{ horrorScene: import('@totalrpg/shared').HorrorSceneState | null }> {
+  const response = await fetch(`${API_URL}/campaigns/${campaignId}/horror-scene`, {
+    headers: getAuthHeader(),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao buscar estado da cena.');
+  return data;
+}
+
 export async function updateCampaignPermissions(
   campaignId: string,
   permissions: Partial<SheetPermissions>

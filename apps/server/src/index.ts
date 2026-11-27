@@ -24,6 +24,7 @@ import {
 import {
   attachAdminTelemetryIo,
   flushAdminTelemetry,
+  getSocketUserId,
   recordAdminEvent,
   registerSocketConnected,
   touchUserTelemetry,
@@ -95,6 +96,27 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
 
 app.set('io', io);
 attachAdminTelemetryIo(io);
+
+// Mestre de cada campanha, em memória: só ele pode mandar estado para a TV (monitor:sync/reset).
+// O dono de uma campanha não muda, então o valor não precisa expirar.
+const campaignDmCache = new Map<string, string>();
+
+async function resolveCampaignDm(campaignId: string): Promise<string | null> {
+  const cached = campaignDmCache.get(campaignId);
+  if (cached) return cached;
+  const camp = await prisma.campaign.findUnique({ where: { id: campaignId }, select: { dmId: true } });
+  if (!camp) return null;
+  campaignDmCache.set(campaignId, camp.dmId);
+  return camp.dmId;
+}
+
+/** true = é o mestre, false = não é, null = ainda não sabemos (consultar o banco). */
+function isKnownCampaignDm(socket: { id: string; handshake: any }, campaignId: string): boolean | null {
+  const dmId = campaignDmCache.get(campaignId);
+  if (!dmId) return null;
+  const userId = getSocketUserId(socket as any);
+  return Boolean(userId) && userId === dmId;
+}
 
 io.on('connection', (socket) => {
   console.log(`🔌 Cliente conectado: ${socket.id}`);
@@ -182,17 +204,37 @@ io.on('connection', (socket) => {
 
   // Mestre atualiza a cena, turno de combate, mercador ativo ou pista projetada no 2º Monitor
   socket.on('monitor:sync', ({ campaignId, director, combatState, merchants, postIts }) => {
-    socket.to(campaignId).emit('monitor:updated', {
-      director,
-      combatState,
-      merchants,
-      postIts,
-    });
+    if (!campaignId) return;
+    const emit = () =>
+      socket.to(campaignId).emit('monitor:updated', {
+        director,
+        combatState,
+        merchants,
+        postIts,
+      });
+    // Com o mestre já conhecido, repassa na hora (mantém a ordem ao arrastar controles da TV).
+    const known = isKnownCampaignDm(socket, campaignId);
+    if (known === true) return emit();
+    if (known === false) return;
+    resolveCampaignDm(campaignId)
+      .then((dmId) => {
+        if (dmId && dmId === getSocketUserId(socket)) emit();
+      })
+      .catch(() => {});
   });
 
   // Mestre reinicia o 2º monitor (a TV limpa rolagens, destaques e janelas abertas)
   socket.on('monitor:reset', ({ campaignId }) => {
-    if (campaignId) socket.to(campaignId).emit('monitor:reset', { campaignId });
+    if (!campaignId) return;
+    const emit = () => socket.to(campaignId).emit('monitor:reset', { campaignId });
+    const known = isKnownCampaignDm(socket, campaignId);
+    if (known === true) return emit();
+    if (known === false) return;
+    resolveCampaignDm(campaignId)
+      .then((dmId) => {
+        if (dmId && dmId === getSocketUserId(socket)) emit();
+      })
+      .catch(() => {});
   });
 
   // Tamanho da janela da TV → espelho do mestre; e o pedido do espelho → TV
