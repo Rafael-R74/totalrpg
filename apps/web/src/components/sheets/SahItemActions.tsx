@@ -118,7 +118,7 @@ function resolveSahItemKey(name: string): SahItemKey | null {
 }
 
 export function isSahGeneralActionItem(item: RPGItem): boolean {
-  return resolveSahItemKey(item.name) !== null;
+  return Boolean(item.isImprovised) || resolveSahItemKey(item.name) !== null;
 }
 
 const rollDie = (sides: number) => Math.floor(Math.random() * sides) + 1;
@@ -126,9 +126,25 @@ const rollDie = (sides: number) => Math.floor(Math.random() * sides) + 1;
 export function SahItemActions(p: SahItemActionsProps) {
   const k = resolveSahItemKey(p.item.name);
   const [planted, setPlanted] = useState(false);
-  if (!k) return null;
+  if (!k && !p.item.isImprovised) return null;
 
   const { item, ordemSheetData, bonuses, abilities } = p;
+
+  const improvisedBanner = item.isImprovised ? (
+    <button
+      type="button"
+      className={AMBER}
+      title="Item improvisado (Fabricação em Campo, SaH p. 94): quebra após 1 cena de uso."
+      onClick={() => {
+        p.onConsumeUnit(item.id);
+        p.onFeedback(`${item.name} quebrou após a cena de uso e foi descartado.`);
+      }}
+    >
+      <Icon name="warning" /> Quebrou (Fim da cena)
+    </button>
+  ) : null;
+
+  if (!k) return improvisedBanner;
   const peLimit = getOrdemPeLimit(ordemSheetData.nex, ordemSheetData.origin, abilities);
   const effAgi = (ordemSheetData.attributes.agi || 0) + (bonuses.attributes.agi || 0);
   const effInt = (ordemSheetData.attributes.int || 0) + (bonuses.attributes.int || 0);
@@ -179,7 +195,8 @@ export function SahItemActions(p: SahItemActionsProps) {
     p.onRoll(label, dice, 20, mod, false, cursePricePrompt ? { cursePricePrompt } : undefined);
   };
 
-  switch (k) {
+  const renderSpecific = () => {
+    switch (k) {
     // -------------------- EXPLOSIVOS (p. 41) --------------------
     case 'dinamite':
       return (
@@ -857,5 +874,13 @@ export function SahItemActions(p: SahItemActionsProps) {
 
     default:
       return null;
-  }
+    }
+  };
+
+  return (
+    <>
+      {improvisedBanner}
+      {renderSpecific()}
+    </>
+  );
 }

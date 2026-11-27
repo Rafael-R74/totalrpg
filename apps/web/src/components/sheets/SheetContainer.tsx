@@ -41,6 +41,10 @@ import {
   describeSahRitualCast,
   getMissingNexGeneralChoices,
   ORDEM_COMPENDIUM_ENTRIES,
+  DEFAULT_FIELD_CRAFT_SELECTION,
+  SahFieldCraftSelection,
+  SahPendingCraftProject,
+  resolveFieldCraftingStep,
   ORDEM_INSANITY_EFFECTS,
   ORDEM_INTERLUDE_DISHES,
   calculateOrdemBaseVitals,
@@ -90,6 +94,7 @@ import { OrdemSheet } from './OrdemSheet';
 import { TormentaSheet } from './TormentaSheet';
 import { SheetExtras } from './SheetExtras';
 import { SahSurvivorRecruitModal, SahSurvivorStageModal } from './SahSurvivorModals';
+import { SahFieldCraftingPanel } from './SahFieldCraftingPanel';
 import { FLASHBACK_GRANT, type FlashbackChoice } from './SahEspecialistaPowers';
 import { PossessionControl, NexGeneralChoicePicker, type NexProgChoices } from './SahTrilhasPowers';
 import { ImageUploadField } from '../ImageUploadField';
@@ -441,7 +446,13 @@ export function SheetContainer({
   const [interludeExerciseCount, setInterludeExerciseCount] = useState<0 | 1 | 2>(0);
   const [interludeReadCount, setInterludeReadCount] = useState<0 | 1 | 2>(0);
   const [interludeMaintenance, setInterludeMaintenance] = useState(false);
-  const [interludeMaintenanceMode, setInterludeMaintenanceMode] = useState<'repair' | 'ammo' | 'seal'>('repair');
+  const [interludeMaintenanceMode, setInterludeMaintenanceMode] = useState<'repair' | 'ammo' | 'seal' | 'craft'>('repair');
+  // Fabricação em Campo (SaH p. 94): escolha feita no painel deste interlúdio
+  const [craftSel, setCraftSel] = useState<SahFieldCraftSelection>(DEFAULT_FIELD_CRAFT_SELECTION);
+  // Sobrevivente (SaH): modais de estágio e recrutamento. Ficam aqui, antes de qualquer return,
+  // para a ordem dos hooks não mudar quando a ficha termina de carregar.
+  const [isSurvivorStageOpen, setIsSurvivorStageOpen] = useState(false);
+  const [isSurvivorRecruitOpen, setIsSurvivorRecruitOpen] = useState(false);
   const [interludeMaintenanceItemId, setInterludeMaintenanceItemId] = useState<string>('');
   const [interludeMaintenanceAmmoKey, setInterludeMaintenanceAmmoKey] = useState<string>('balas_curtas');
   const [interludeMaintenanceSealRitualId, setInterludeMaintenanceSealRitualId] = useState<string>('');
@@ -865,6 +876,9 @@ export function SheetContainer({
   }, [externalReloadSignal, characterId]);
 
   useEffect(() => {
+    // Durante o carregamento a ficha ainda não montou os dados que o interlúdio usa:
+    // abrir o modal agora quebraria a ficha. Ele abre assim que o carregamento termina.
+    if (isLoading) return;
     if (!character || character.system !== 'ordem-paranormal') return;
     const pending = (character.sheetData as OrdemSheetData | undefined)?.pendingInterlude;
     if (pending && pending.id) {
@@ -877,7 +891,7 @@ export function SheetContainer({
       lastAutoOpenedInterludeIdRef.current = null;
       setIsInterludeModalOpen(false);
     }
-  }, [(character?.sheetData as OrdemSheetData | undefined)?.pendingInterlude?.id]);
+  }, [(character?.sheetData as OrdemSheetData | undefined)?.pendingInterlude?.id, isLoading]);
 
   // Regra Geral de Turno na Iniciativa: Quando chega o turno deste personagem novamente na ordem de iniciativa,
   // reseta automaticamente os PE gastos no turno, o Segurar o Gatilho e desativa o Combate Defensivo ("até o seu próximo turno").
@@ -2907,7 +2921,15 @@ export function SheetContainer({
     setInterludeExerciseCount(0);
     setInterludeReadCount(0);
     setInterludeMaintenance(false);
-    setInterludeMaintenanceMode('repair');
+    const pendingCraft = rawSheet.pendingCraftProject as SahPendingCraftProject | null | undefined;
+    setInterludeMaintenanceMode(pendingCraft ? 'craft' : 'repair');
+    setCraftSel({
+      ...DEFAULT_FIELD_CRAFT_SELECTION,
+      entryId: pendingCraft?.entryId || '',
+      profession: pendingCraft?.profession || 'armeiro',
+      isImprovised: Boolean(pendingCraft?.isImprovised),
+      element: pendingCraft?.chosenElement || 'Sangue',
+    });
     setInterludeMaintenanceItemId(inv[0]?.id || '');
     setInterludeMaintenanceAmmoKey('balas_curtas');
     setInterludeMaintenanceSealRitualId(rituals[0]?.id || '');
@@ -3002,6 +3024,8 @@ export function SheetContainer({
       }
     }
 
+    let craftStep: ReturnType<typeof resolveFieldCraftingStep> | null = null;
+
     const nextChar = applyLocalCharacterUpdate((base) => {
       const baseRaw = (base.sheetData || {}) as Record<string, any>;
       const prevBonusDice = baseRaw.interludeBonusDice || { physical: 0, mental: 0 };
@@ -3012,7 +3036,19 @@ export function SheetContainer({
 
       let nextInventory: RPGItem[] = [...(base.inventory || [])];
       if (interludeMaintenance) {
-        if (interludeMaintenanceMode === 'repair') {
+        if (interludeMaintenanceMode === 'craft') {
+          craftStep = resolveFieldCraftingStep({
+            selection: craftSel,
+            sheetData: baseRaw as Partial<OrdemSheetData>,
+            abilities: baseRaw.abilities,
+            inventory: nextInventory,
+            catalog: compendiumEntries.length > 0 ? compendiumEntries : ORDEM_COMPENDIUM_ENTRIES,
+            allowedSources: campaignAllowedSources,
+            bonuses,
+          });
+          if (craftStep.item) nextInventory.push(craftStep.item);
+          if (craftStep.summary) summaryParts.push(craftStep.summary);
+        } else if (interludeMaintenanceMode === 'repair') {
           const targetItem = nextInventory.find((it) => it.id === interludeMaintenanceItemId);
           if (targetItem) {
             const isParaInvention = Boolean(
@@ -3192,13 +3228,18 @@ export function SheetContainer({
         return bar;
       });
 
+      const craftAttack = craftStep?.attack;
       return {
         ...base,
         vitals: nextVitals,
         inventory: nextInventory,
+        attacks: craftAttack ? [...(base.attacks || []), craftAttack] : base.attacks,
         sheetData: {
           ...baseRaw,
           nex: nextNexAfterDish,
+          ...(craftStep && craftStep.nextPending !== undefined
+            ? { pendingCraftProject: craftStep.nextPending }
+            : {}),
           sceneEffects: nextSceneEffectsList,
           interludeBonusDice: nextBonusDice,
           pendingInterlude: null,
@@ -3216,6 +3257,11 @@ export function SheetContainer({
         },
       };
     }, false);
+
+    const craftRoll = (craftStep as ReturnType<typeof resolveFieldCraftingStep> | null)?.roll;
+    if (craftRoll) {
+      triggerCharacterRoll(craftRoll.label, craftRoll.diceCount, 20, craftRoll.mod, false, false, craftRoll.rolls);
+    }
 
     if (interludeReviewCase) {
       const skillsList: OrdemSkill[] = Array.isArray(rawSheet.skills) ? rawSheet.skills : [];
@@ -3258,9 +3304,6 @@ export function SheetContainer({
       showHoverToast(`Interlúdio aplicado: ${summaryParts.join(' • ')}`);
     }
   }
-
-  const [isSurvivorStageOpen, setIsSurvivorStageOpen] = useState(false);
-  const [isSurvivorRecruitOpen, setIsSurvivorRecruitOpen] = useState(false);
 
   function handleApplySurvivorTransition(nextSheet: OrdemSheetData, summary: string) {
     const nextChar = applyLocalCharacterUpdate((prev) => {
@@ -5138,8 +5181,18 @@ export function SheetContainer({
           (interludeDish || interludeParanormalDish ? 1 : 0) +
           interludeExerciseCount +
           interludeReadCount +
-          (interludeMaintenance ? 1 : 0) +
+          (interludeMaintenance
+            ? interludeMaintenanceMode === 'craft'
+              ? Math.max(1, craftSel.actionsToSpend)
+              : 1
+            : 0) +
           (interludeReviewCase ? 1 : 0);
+        const sahAllowedInInterlude = matchesContentSourceFilter(
+          'sobrevivendo-ao-horror',
+          [],
+          campaignAllowedSources,
+          'ordem-paranormal'
+        );
 
         const currentBonusDice = rawSheet.interludeBonusDice || { physical: 0, mental: 0 };
 
@@ -5445,17 +5498,18 @@ export function SheetContainer({
 
                 {interludeMaintenance && (
                   <div className="space-y-2.5 pt-2 border-t border-zinc-800/80">
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className={`grid gap-2 ${sahAllowedInInterlude ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
                       {[
                         { id: 'repair', label: 'Consertar / Cargas' },
                         { id: 'ammo', label: 'Fabricar Munição' },
                         { id: 'seal', label: 'Criar Selo' },
+                        ...(sahAllowedInInterlude ? [{ id: 'craft', label: 'Fabricação em Campo' }] : []),
                       ].map((m) => (
                         <button
                           key={m.id}
                           type="button"
                           onClick={() =>
-                            setInterludeMaintenanceMode(m.id as 'repair' | 'ammo' | 'seal')
+                            setInterludeMaintenanceMode(m.id as 'repair' | 'ammo' | 'seal' | 'craft')
                           }
                           className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border cursor-pointer ${
                             interludeMaintenanceMode === m.id
@@ -5467,6 +5521,33 @@ export function SheetContainer({
                         </button>
                       ))}
                     </div>
+
+                    {interludeMaintenanceMode === 'craft' && sahAllowedInInterlude && (
+                      <SahFieldCraftingPanel
+                        sheetData={{
+                          ...(rawSheet as OrdemSheetData),
+                          abilities: characterAbilities,
+                          pendingCraftProject: craftSel.abandonPending
+                            ? null
+                            : (rawSheet.pendingCraftProject as SahPendingCraftProject | null | undefined),
+                        }}
+                        inventory={character.inventory || []}
+                        bonuses={bonuses}
+                        compendiumEntries={compendiumEntries}
+                        allowedSources={campaignAllowedSources}
+                        actionsRemaining={Math.max(1, 2 - (totalActionsCount - Math.max(1, craftSel.actionsToSpend)))}
+                        selection={craftSel}
+                        onChangeSelection={(patch) => setCraftSel((prev) => ({ ...prev, ...patch }))}
+                        onToggleSpecialty={(prof) =>
+                          applyLocalCharacterUpdate((base) => {
+                            const bRaw = (base.sheetData || {}) as Record<string, any>;
+                            const cur: string[] = Array.isArray(bRaw.craftSpecialties) ? bRaw.craftSpecialties : [];
+                            const next = cur.includes(prof) ? cur.filter((x) => x !== prof) : [...cur, prof];
+                            return { ...base, sheetData: { ...bRaw, craftSpecialties: next } };
+                          })
+                        }
+                      />
+                    )}
 
                     {interludeMaintenanceMode === 'repair' && (
                       <select
@@ -6972,6 +7053,11 @@ export function SheetContainer({
                   originMeta: updatedData.originMeta ?? prevRaw.originMeta,
                   useSeparateNexAndLevel:
                     updatedData.useSeparateNexAndLevel ?? prevRaw.useSeparateNexAndLevel,
+                  craftSpecialties: updatedData.craftSpecialties ?? prevRaw.craftSpecialties,
+                  pendingCraftProject:
+                    updatedData.pendingCraftProject !== undefined
+                      ? updatedData.pendingCraftProject
+                      : prevRaw.pendingCraftProject,
                   interludeBonusDice: updatedData.interludeBonusDice ?? prevRaw.interludeBonusDice,
                   pendingInterlude:
                     updatedData.pendingInterlude !== undefined

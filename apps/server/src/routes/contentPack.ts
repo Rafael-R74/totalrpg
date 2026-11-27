@@ -47,6 +47,7 @@ const VALID_PACK_SECTIONS: Array<keyof TotalRpgContentPack> = [
   'interludeDishes',
   'bestiary',
   'sceneTables',
+  'fieldCraftingRules',
 ];
 
 function isValidContentPackBody(body: unknown): body is TotalRpgContentPack {

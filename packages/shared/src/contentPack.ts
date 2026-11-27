@@ -17,6 +17,7 @@ import {
 import { ORDEM_BESTIARY_THREATS } from './ordemBestiaryData';
 import { SAH_CICATRIZADO_ABILITY_DEF, SAH_SURVIVOR_TRAILS } from './sahSurvivor';
 import { ALL_SAH_SCENE_TABLE_ENTRIES } from './sahSceneTables';
+import { SAH_FIELD_CRAFTING_TEXTS } from './sahFieldCrafting';
 
 export const PLACEHOLDER_RULEBOOK_TEXT =
   'Consulte o Livro de Regras v1.3 para a descrição completa (ou importe um Content Pack local no Painel Admin).';
@@ -54,6 +55,7 @@ export interface TotalRpgContentPack {
     }
   >;
   sceneTables?: Record<string, { title?: string; description: string }>;
+  fieldCraftingRules?: Record<string, { title?: string; description: string }>;
 }
 
 export interface ContentPackApplyStats {
@@ -68,6 +70,7 @@ export interface ContentPackApplyStats {
   interludeDishes: number;
   bestiary: number;
   sceneTables: number;
+  fieldCraftingRules: number;
   totalApplied: number;
 }
 
@@ -98,6 +101,7 @@ export function mergeContentPacks(packs: TotalRpgContentPack[]): TotalRpgContent
     interludeDishes: {},
     bestiary: {},
     sceneTables: {},
+    fieldCraftingRules: {},
   };
 
   for (const p of packs) {
@@ -159,6 +163,9 @@ export function mergeContentPacks(packs: TotalRpgContentPack[]): TotalRpgContent
     if (p.sceneTables) {
       Object.assign(merged.sceneTables!, p.sceneTables);
     }
+    if (p.fieldCraftingRules) {
+      Object.assign(merged.fieldCraftingRules!, p.fieldCraftingRules);
+    }
   }
 
   return merged;
@@ -177,6 +184,7 @@ export function applyContentPack(pack: TotalRpgContentPack): ContentPackApplySta
     interludeDishes: 0,
     bestiary: 0,
     sceneTables: 0,
+    fieldCraftingRules: 0,
     totalApplied: 0,
   };
 
@@ -390,6 +398,19 @@ export function applyContentPack(pack: TotalRpgContentPack): ContentPackApplySta
     }
   }
 
+  // 11. Regra de Fabricação em Campo (SaH p. 94)
+  if (pack.fieldCraftingRules) {
+    for (const [key, item] of Object.entries(pack.fieldCraftingRules)) {
+      const target = SAH_FIELD_CRAFTING_TEXTS[key];
+      if (!target || !item) continue;
+      if (item.title) target.title = item.title;
+      if (item.description) {
+        target.description = item.description;
+        stats.fieldCraftingRules += 1;
+      }
+    }
+  }
+
   stats.totalApplied =
     stats.rituals +
     stats.compendium +
@@ -401,7 +422,8 @@ export function applyContentPack(pack: TotalRpgContentPack): ContentPackApplySta
     stats.insanityEffects +
     stats.interludeDishes +
     stats.bestiary +
-    stats.sceneTables;
+    stats.sceneTables +
+    stats.fieldCraftingRules;
 
   if (stats.totalApplied > 0) {
     loadedPackCount += 1;

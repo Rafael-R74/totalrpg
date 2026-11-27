@@ -17,6 +17,7 @@ export * from './sahEquipmentData';
 export * from './sahSurvivor';
 export * from './sahBestiaryData';
 export * from './sahSceneTables';
+export * from './sahFieldCrafting';
 // Sistemas de RPG suportados
 export type SystemId = 'tormenta20' | 'ordem-paranormal' | 'duna';
 
@@ -121,6 +122,7 @@ export interface RPGItem {
   sourceId?: string;               // Livro/suplemento de origem do item
   isParanormalInvention?: boolean; // Inventor Paranormal — Invento Paranormal (Cat. 0, 1 espaço)
   jammed?: boolean;                // Invento Paranormal enguiçado até manutenção no interlúdio
+  isImprovised?: boolean;          // Fabricação em Campo (SaH, p. 94) — dura apenas 1 cena
   modifiers?: RuleModifier[];
 }
 
@@ -584,6 +586,8 @@ export interface OrdemSheetData {
   useSeparateNexAndLevel?: boolean;
   possessionPoints?: number;        // Possuído (SaH): Pontos de Possessão atuais
   monstruosoElement?: string;       // Monstruoso (SaH): elemento escolhido no NEX 10%
+  craftSpecialties?: import('./sahFieldCrafting').SahCraftProfession[];
+  pendingCraftProject?: import('./sahFieldCrafting').SahPendingCraftProject | null;
   originMeta?: OrdemOriginMeta;
   tempHp?: number;
   tempHpMax?: number;
