@@ -31,6 +31,9 @@ import {
   matchesContentSourceFilter,
   resolveEntrySourceId,
   formatOrdemDiceLabel,
+  OrdemSeriesRules,
+  experienceLevelToEquivalentNex,
+  nexToExperienceLevel,
 } from '@totalrpg/shared';
 import { CharacterData, createCharacter } from '../services/api';
 import { ImageUploadField } from './ImageUploadField';
@@ -43,6 +46,7 @@ interface CharacterWizardModalProps {
   lockedNex?: number | null;
   lockedPatent?: string | null;
   allowedSources?: string[] | null;
+  seriesRules?: Partial<OrdemSeriesRules> | null;
   onClose: () => void;
   onCreated: (created: CharacterData) => void;
 }
@@ -61,6 +65,7 @@ export function CharacterWizardModal({
   lockedNex,
   lockedPatent,
   allowedSources,
+  seriesRules,
   onClose,
   onCreated,
 }: CharacterWizardModalProps) {
@@ -82,6 +87,12 @@ export function CharacterWizardModal({
     allowedSources.length === 0 ||
     allowedSources.includes('sobrevivendo-ao-horror');
   const initialLockedNex = typeof lockedNex === 'number' ? lockedNex : 5;
+  const campaignLocksSeparateNex = Boolean(seriesRules?.separateNexAndLevel);
+  const [useSeparateNexLevel, setUseSeparateNexLevel] = useState<boolean>(campaignLocksSeparateNex);
+  const [ordemLevel, setOrdemLevel] = useState<number>(
+    initialLockedNex > 0 ? nexToExperienceLevel(initialLockedNex) : 1
+  );
+  const [ordemInitialExposureNex, setOrdemInitialExposureNex] = useState<number>(0);
   const [ordemNex, setOrdemNex] = useState<number>(initialLockedNex);
   const [ordemPatent, setOrdemPatent] = useState<string>(
     lockedPatent || (initialLockedNex === 0 ? 'Mundano' : 'Recruta')
@@ -768,6 +779,20 @@ export function CharacterWizardModal({
           .filter(([, qty]) => qty > 0)
           .map(([id, quantity]) => ({ id, quantity }));
 
+        const learnedRitualCirclesSum =
+          ordemClassId === 'ocultista'
+            ? chosenRitualIds.reduce((sum, rawRid) => {
+                const [rBaseId] = rawRid.split(':');
+                const rEntry = ORDEM_COMPENDIUM_ENTRIES.find((e) => e.id === rBaseId);
+                return sum + Number(rEntry?.metadata?.circle || 1);
+              }, 0)
+            : 0;
+        const separateActiveForBuild =
+          useSeparateNexLevel && !isZeroNexCivilianClass(ordemClassId);
+        const finalNexForBuild = separateActiveForBuild
+          ? Math.min(99, ordemInitialExposureNex + learnedRitualCirclesSum)
+          : ordemNex;
+
         const built = buildOrdemCharacter({
           originId: selectedOrdemOrigin.id,
           characterClass: ordemClassId,
@@ -781,7 +806,9 @@ export function CharacterWizardModal({
           chosenItems: chosenItemsArray,
           favoriteToolItemId:
             selectedOrdemOrigin.id === 'engenheiro' ? engenheiroFavItemId : undefined,
-          nex: ordemNex,
+          nex: finalNexForBuild,
+          level: separateActiveForBuild ? ordemLevel : undefined,
+          useSeparateNexAndLevel: separateActiveForBuild,
           patent: ordemPatent,
           trailId: effectiveTrailId || undefined,
           survivorStage: ordemClassId === 'sobrevivente' ? survivorStage : undefined,
@@ -799,7 +826,12 @@ export function CharacterWizardModal({
             ordemClassId === 'sobrevivente' && survivorStage >= 5
               ? cicatrizadoElement
               : undefined,
-          affinity: ordemNex >= 50 ? (isMonstruoso && monstruosoElement ? monstruosoElement : ordemAffinity) : undefined,
+          affinity:
+            finalNexForBuild >= 50
+              ? isMonstruoso && monstruosoElement
+                ? monstruosoElement
+                : ordemAffinity
+              : undefined,
           monstruosoElement: isMonstruoso ? monstruosoElement : undefined,
           chosenClassPowerIds: chosenClassPowerIds.slice(0, totalClassPowerSlots),
           versatilityTrailId:
@@ -1034,68 +1066,145 @@ export function CharacterWizardModal({
               </div>
 
               {system === 'ordem-paranormal' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-zinc-950/60 p-4 rounded-xl border border-indigo-500/30">
-                  <div>
-                    <label className="block text-xs font-bold uppercase text-indigo-300 mb-1">
-                      <Icon name="zap" /> NEX Inicial {typeof lockedNex === 'number' ? '(Definido pelo Mestre)' : ''}
+                <div className="space-y-3 bg-zinc-950/60 p-4 rounded-xl border border-indigo-500/30">
+                  {(!seriesRules && isSahAllowedInWizard) && (
+                    <label className="flex items-center gap-2 text-xs text-amber-200 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={useSeparateNexLevel}
+                        onChange={(e) => {
+                          const on = e.target.checked;
+                          setUseSeparateNexLevel(on);
+                          if (on && ordemNex > 0) {
+                            const lv = nexToExperienceLevel(ordemNex);
+                            setOrdemLevel(lv);
+                            setOrdemNex(experienceLevelToEquivalentNex(lv));
+                          }
+                        }}
+                        className="accent-amber-500"
+                      />
+                      Usar regra opcional NEX &amp; Experiência separados (SaH, p. 98)
                     </label>
-                    <select
-                      value={ordemNex}
-                      disabled={typeof lockedNex === 'number'}
-                      onChange={(e) => {
-                        const nextN = Number(e.target.value);
-                        if (nextN !== ordemNex) {
-                          // Pontos e teto de atributo dependem do NEX: recomeça a distribuição.
-                          setOrdemAttrs({ agi: 1, for: 1, int: 1, pre: 1, vig: 1 });
-                        }
-                        setOrdemNex(nextN);
-                        if (nextN === 0) {
-                          const targetZeroClass =
-                            classZeroSourceFilter.length === 1 &&
-                            classZeroSourceFilter[0] === 'ordem-base'
-                              ? 'mundano'
-                              : defaultZeroNexClass;
-                          setOrdemClassId(targetZeroClass);
-                          if (!lockedPatent) setOrdemPatent('Mundano');
-                        } else if (isZeroNexCivilianClass(ordemClassId)) {
-                          setOrdemClassId('combatente');
-                          if (!lockedPatent && ordemPatent === 'Mundano') setOrdemPatent('Recruta');
-                        }
-                      }}
-                      className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-white text-sm disabled:opacity-60"
-                    >
-                      {ORDEM_NEX_PROGRESSION.map((m) => (
-                        <option key={m.nex} value={m.nex}>
-                          NEX {m.nex}% —{' '}
-                          {m.nex === 0 && isSahAllowedInWizard
-                            ? 'Sobrevivente (Estágios 1–5) / Mundano'
-                            : m.summary}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {useSeparateNexLevel && ordemNex > 0 ? (
+                      <div className="space-y-2">
+                        <div>
+                          <label className="block text-xs font-bold uppercase text-amber-300 mb-1">
+                            <Icon name="zap" /> Nível de Experiência Inicial{' '}
+                            {typeof lockedNex === 'number' ? '(Definido pelo Mestre)' : ''}
+                          </label>
+                          <select
+                            value={ordemLevel}
+                            disabled={typeof lockedNex === 'number'}
+                            onChange={(e) => {
+                              const nextLv = Number(e.target.value);
+                              const nextEqNex = experienceLevelToEquivalentNex(nextLv);
+                              if (nextEqNex !== ordemNex) {
+                                setOrdemAttrs({ agi: 1, for: 1, int: 1, pre: 1, vig: 1 });
+                              }
+                              setOrdemLevel(nextLv);
+                              setOrdemNex(nextEqNex);
+                              if (isZeroNexCivilianClass(ordemClassId)) {
+                                setOrdemClassId('combatente');
+                                if (!lockedPatent && ordemPatent === 'Mundano') setOrdemPatent('Recruta');
+                              }
+                            }}
+                            className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-white text-sm disabled:opacity-60"
+                          >
+                            {Array.from({ length: 20 }, (_, i) => i + 1).map((lv) => (
+                              <option key={lv} value={lv}>
+                                Nível {lv} (equiv. NEX {experienceLevelToEquivalentNex(lv)}%)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <label className="text-[11px] font-bold text-purple-300 whitespace-nowrap">
+                            Exposição Base (NEX %):
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={99}
+                            value={ordemInitialExposureNex}
+                            onChange={(e) =>
+                              setOrdemInitialExposureNex(
+                                Math.max(0, Math.min(99, Math.trunc(Number(e.target.value) || 0)))
+                              )
+                            }
+                            className="w-20 px-2 py-1 rounded bg-zinc-900 border border-purple-700/60 text-xs font-mono text-purple-200"
+                          />
+                          <span className="text-[10px] text-zinc-400">
+                            (+1%/círculo por ritual de Ocultista)
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block text-xs font-bold uppercase text-indigo-300 mb-1">
+                          <Icon name="zap" /> NEX Inicial {typeof lockedNex === 'number' ? '(Definido pelo Mestre)' : ''}
+                        </label>
+                        <select
+                          value={ordemNex}
+                          disabled={typeof lockedNex === 'number'}
+                          onChange={(e) => {
+                            const nextN = Number(e.target.value);
+                            if (nextN !== ordemNex) {
+                              // Pontos e teto de atributo dependem do NEX: recomeça a distribuição.
+                              setOrdemAttrs({ agi: 1, for: 1, int: 1, pre: 1, vig: 1 });
+                            }
+                            setOrdemNex(nextN);
+                            if (nextN > 0) setOrdemLevel(nexToExperienceLevel(nextN));
+                            if (nextN === 0) {
+                              const targetZeroClass =
+                                classZeroSourceFilter.length === 1 &&
+                                classZeroSourceFilter[0] === 'ordem-base'
+                                  ? 'mundano'
+                                  : defaultZeroNexClass;
+                              setOrdemClassId(targetZeroClass);
+                              if (!lockedPatent) setOrdemPatent('Mundano');
+                            } else if (isZeroNexCivilianClass(ordemClassId)) {
+                              setOrdemClassId('combatente');
+                              if (!lockedPatent && ordemPatent === 'Mundano') setOrdemPatent('Recruta');
+                            }
+                          }}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-white text-sm disabled:opacity-60"
+                        >
+                          {ORDEM_NEX_PROGRESSION.map((m) => (
+                            <option key={m.nex} value={m.nex}>
+                              NEX {m.nex}% —{' '}
+                              {m.nex === 0 && isSahAllowedInWizard
+                                ? 'Sobrevivente (Estágios 1–5) / Mundano'
+                                : m.summary}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
 
-                  <div>
-                    <label className="block text-xs font-bold uppercase text-emerald-300 mb-1">
-                      <Icon name="award" /> Patente Inicial {lockedPatent ? '(Definida pelo Mestre)' : ''}
-                    </label>
-                    <select
-                      value={ordemPatent}
-                      disabled={Boolean(lockedPatent)}
-                      onChange={(e) => {
-                        setOrdemPatent(e.target.value);
-                        setChosenItemQuantities({});
-                        setItemCategoryFilter('ALL');
-                      }}
-                      className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-white text-sm disabled:opacity-60"
-                    >
-                      <option value="Mundano">Mundano (1 item Cat. I)</option>
-                      {ORDEM_PATENTS.map((p) => (
-                        <option key={p.id} value={p.name}>
-                          {p.name} (Cat I:{p.categoryLimits[1]} II:{p.categoryLimits[2]} III:{p.categoryLimits[3]} IV:{p.categoryLimits[4]} • Créd. {p.creditLimit})
-                        </option>
-                      ))}
-                    </select>
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-emerald-300 mb-1">
+                        <Icon name="award" /> Patente Inicial {lockedPatent ? '(Definida pelo Mestre)' : ''}
+                      </label>
+                      <select
+                        value={ordemPatent}
+                        disabled={Boolean(lockedPatent)}
+                        onChange={(e) => {
+                          setOrdemPatent(e.target.value);
+                          setChosenItemQuantities({});
+                          setItemCategoryFilter('ALL');
+                        }}
+                        className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-white text-sm disabled:opacity-60"
+                      >
+                        <option value="Mundano">Mundano (1 item Cat. I)</option>
+                        {ORDEM_PATENTS.map((p) => (
+                          <option key={p.id} value={p.name}>
+                            {p.name} (Cat I:{p.categoryLimits[1]} II:{p.categoryLimits[2]} III:{p.categoryLimits[3]} IV:{p.categoryLimits[4]} • Créd. {p.creditLimit})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 </div>
               )}
@@ -2087,13 +2196,17 @@ export function CharacterWizardModal({
                 </div>
               )}
 
-              {/* Afinidade Elemental & Versatilidade (NEX >= 50%) */}
+              {/* Afinidade Elemental & Versatilidade (NEX >= 50% / Nível 10) */}
               {ordemNex >= 50 && !isZeroNexCivilianClass(ordemClassId) && (
                 <div className="p-4 rounded-xl bg-zinc-950 border border-purple-500/40 space-y-3">
                   <h4 className="text-sm font-semibold text-zinc-100">
-                    <Icon name="conhecimento" /> Marcos de NEX 50%: Afinidade Elemental & Versatilidade
+                    <Icon name="conhecimento" />{' '}
+                    {useSeparateNexLevel
+                      ? 'Marco de Nível 10: Versatilidade'
+                      : 'Marcos de NEX 50%: Afinidade Elemental & Versatilidade'}
                   </h4>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {(!useSeparateNexLevel || ordemInitialExposureNex >= 50) && (
                     <div>
                       <label className="block text-[11px] font-bold text-zinc-300 mb-1">
                         Elemento de Afinidade Elemental
@@ -2115,6 +2228,7 @@ export function CharacterWizardModal({
                         ))}
                       </div>
                     </div>
+                    )}
                     <div>
                       <label className="block text-[11px] font-bold text-zinc-300 mb-1">
                         Versatilidade (50% NEX)
@@ -2209,10 +2323,12 @@ export function CharacterWizardModal({
                     )
                       .filter(
                         ([id]) =>
-                          (possuidoOnlyTranscend
+                          possuidoOnlyTranscend
                             ? id === 'paranormal'
+                            : useSeparateNexLevel && id === 'paranormal'
+                            ? false
                             : id === 'class' ||
-                              selectableClassAndParanormalPowers.some((pw) => powerTabOf(pw) === id))
+                              selectableClassAndParanormalPowers.some((pw) => powerTabOf(pw) === id)
                       )
                       .map(([id, label]) => {
                         const picked = chosenClassPowerIds.filter((pid) => {

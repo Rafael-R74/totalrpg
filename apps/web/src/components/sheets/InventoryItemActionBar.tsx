@@ -4,6 +4,7 @@ import {
   CompendiumEntryData,
   ComputedBonuses,
   CursePricePrompt,
+  OrdemSeriesRules,
   OrdemSheetData,
   RPGItem,
   SceneEffect,
@@ -13,9 +14,16 @@ import {
 import { Icon } from '../ui/Icon';
 import { SahCursedItemActions, isSahCursedActionItem } from './SahCursedItemActions';
 import { SahItemActions, isSahGeneralActionItem } from './SahItemActions';
+import {
+  AmmoPackageCounterBadge,
+  ElectricBatteryControl,
+  WeaponAmmoCounterBar,
+} from './SahSeriesRulesControls';
 interface InventoryItemActionBarProps {
   item: RPGItem;
   inventory?: RPGItem[];
+  onUpdateInventory?: (nextInv: RPGItem[]) => void;
+  seriesRules?: Partial<OrdemSeriesRules> | null;
   ordemSheetData: OrdemSheetData;
   bonuses: ComputedBonuses;
   abilities: CharacterAbility[];
@@ -46,6 +54,7 @@ interface InventoryItemActionBarProps {
       explodingDieSide?: number;
       extraDice?: Array<{ count: number; sides: number; label: string }>;
       cursePricePrompt?: CursePricePrompt;
+      fixedRolls?: number[];
     }
   ) => void;
 }
@@ -81,6 +90,8 @@ function getSkillRollParams(
 export function InventoryItemActionBar({
   item,
   inventory = [],
+  onUpdateInventory,
+  seriesRules,
   ordemSheetData,
   bonuses,
   abilities,
@@ -1264,6 +1275,36 @@ export function InventoryItemActionBar({
         onAdjustVital={onAdjustVital}
         onFeedback={onFeedback}
         onRoll={(label, count, sides, modifier) => onRoll(label, count, sides, modifier, sides !== 20)}
+      />
+    );
+  }
+
+  // Regras Opcionais (Fase E1): Contagem de Munição & Duração de Baterias
+  if (seriesRules?.ammoCounting && onUpdateInventory) {
+    buttons.push(
+      <WeaponAmmoCounterBar
+        key="ammo-counting"
+        weaponItem={item}
+        inventory={inventory}
+        abilities={abilities}
+        onUpdateInventory={onUpdateInventory}
+        onFeedback={onFeedback}
+      />,
+      <AmmoPackageCounterBadge key="ammo-pkg" item={item} />
+    );
+  }
+  if (seriesRules?.batteryDie) {
+    buttons.push(
+      <ElectricBatteryControl
+        key="battery-die"
+        item={item}
+        onUpdateItem={onUpdateItem}
+        onFeedback={onFeedback}
+        onRollBatteryDie={(label, dieSides, rolledValue) =>
+          onRoll(label, 1, dieSides, 0, true, undefined, undefined, {
+            fixedRolls: [rolledValue],
+          })
+        }
       />
     );
   }

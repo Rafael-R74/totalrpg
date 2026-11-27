@@ -81,6 +81,13 @@ import {
   hasApegoAngustiado,
   DYING_TURNS_TO_DIE,
   getDyingTurnsToDie,
+  experienceLevelToEquivalentNex,
+  getEffectiveClassProgressionNex,
+  getEffectiveExperienceLevel,
+  isOrdemElectricItem,
+  isSeparateNexAndLevelActive,
+  nexToExperienceLevel,
+  rechargeBatteryItem,
 } from '@totalrpg/shared';
 import {
   FullCharacterResponse,
@@ -1105,9 +1112,29 @@ export function SheetContainer({
   const tempHp = Number(rawSheet.tempHp || 0);
   const tempPe = Number(rawSheet.tempPe || 0);
 
+  const separateNexActive =
+    character.system === 'ordem-paranormal'
+      ? isSeparateNexAndLevelActive(
+          rawSheet as Partial<OrdemSheetData>,
+          campaignSeriesRules,
+          Boolean(campaign)
+        )
+      : false;
+  const effectiveExpLevel =
+    character.system === 'ordem-paranormal'
+      ? getEffectiveExperienceLevel(
+          rawSheet as Partial<OrdemSheetData>,
+          campaignSeriesRules,
+          Boolean(campaign)
+        )
+      : Number(rawSheet.level ?? 1);
   const levelOrNex =
     character.system === 'ordem-paranormal'
-      ? Number(rawSheet.nex ?? 5)
+      ? getEffectiveClassProgressionNex(
+          rawSheet as Partial<OrdemSheetData>,
+          campaignSeriesRules,
+          Boolean(campaign)
+        )
       : Number(rawSheet.level ?? 1);
 
   const bonuses = calculateActiveBonuses(
@@ -1117,7 +1144,9 @@ export function SheetContainer({
     character.inventory || [],
     activeConditions,
     activeSceneEffects,
-    character.system === 'ordem-paranormal' ? (rawSheet as Partial<OrdemSheetData>) : undefined
+    character.system === 'ordem-paranormal' ? (rawSheet as Partial<OrdemSheetData>) : undefined,
+    character.system === 'ordem-paranormal' && campaign ? campaignSeriesRules : undefined,
+    Boolean(campaign)
   );
   // Possuído (SaH): Pontos de Possessão
   const possessionInfo = getPossessionInfo(
@@ -1203,6 +1232,7 @@ export function SheetContainer({
       extraDice?: Array<{ count: number; sides: number; label: string }>;
       cursePricePrompt?: CursePricePrompt;
       mapaCelestePayload?: DiceRollResult['mapaCelestePayload'];
+      fixedRolls?: number[];
     },
     ritualEffectPayload?: RitualEffectRollPayload
   ) {
@@ -1217,7 +1247,7 @@ export function SheetContainer({
       isSecret,
       isInitiativeRoll,
       character.id,
-      fixedRolls,
+      fixedRolls ?? extraRollOpts?.fixedRolls,
       hasAfortunado,
       attackDamagePayload,
       forcaOpressoraPayload,
@@ -3068,19 +3098,43 @@ export function SheetContainer({
                 targetItem.name.toLowerCase().startsWith('invento paranormal')
             );
             const maxC = getItemDefaultMaxCharges(targetItem);
+            const canRechargeBattery =
+              Boolean(campaignSeriesRules.batteryDie) && isOrdemElectricItem(targetItem);
             if (isParaInvention) {
               nextInventory = nextInventory.map((it) =>
-                it.id === targetItem.id ? { ...it, jammed: false, dailyUses: 0 } : it
+                it.id === targetItem.id
+                  ? {
+                      ...(canRechargeBattery ? rechargeBatteryItem(it) : it),
+                      jammed: false,
+                      dailyUses: 0,
+                    }
+                  : it
               );
               summaryParts.push(
-                `${targetItem.name} consertado (enguiço removido e DT resetada para 15)`
+                `${targetItem.name} consertado (enguiço removido e DT resetada para 15)${
+                  canRechargeBattery ? ' + bateria d12' : ''
+                }`
               );
             } else if (maxC || typeof targetItem.remainingCharges === 'number') {
               const restored = maxC ?? Math.max(2, targetItem.remainingCharges || 0);
               nextInventory = nextInventory.map((it) =>
-                it.id === targetItem.id ? { ...it, remainingCharges: restored } : it
+                it.id === targetItem.id
+                  ? {
+                      ...(canRechargeBattery ? rechargeBatteryItem(it) : it),
+                      remainingCharges: restored,
+                    }
+                  : it
               );
-              summaryParts.push(`${targetItem.name} recarregado/consertado (${restored} cargas)`);
+              summaryParts.push(
+                `${targetItem.name} recarregado/consertado (${restored} cargas${
+                  canRechargeBattery ? ', bateria d12' : ''
+                })`
+              );
+            } else if (canRechargeBattery) {
+              nextInventory = nextInventory.map((it) =>
+                it.id === targetItem.id ? rechargeBatteryItem(it) : it
+              );
+              summaryParts.push(`Bateria de ${targetItem.name} recarregada (d12)`);
             } else {
               summaryParts.push(`Manutenção realizada em ${targetItem.name}`);
             }
@@ -3205,8 +3259,7 @@ export function SheetContainer({
               },
         ];
 
-        const gainedOptionalNex =
-          Boolean(baseRaw.useSeparateNexAndLevel) && interludeParanormalNewPart;
+        const gainedOptionalNex = separateNexActive && interludeParanormalNewPart;
         if (gainedOptionalNex) {
           nextNexAfterDish = Math.min(99, nextNexAfterDish + 3);
         }
@@ -3508,8 +3561,12 @@ export function SheetContainer({
   ): string[] {
     if (!character || character.system !== 'ordem-paranormal') return [];
     const missing: string[] = [];
-    if (currentNexVal >= 99) {
-      missing.push('Agente já atingiu o limite máximo de 99% de NEX');
+    if (separateNexActive ? effectiveExpLevel >= 20 : currentNexVal >= 99) {
+      missing.push(
+        separateNexActive
+          ? 'Agente já atingiu o Nível máximo 20'
+          : 'Agente já atingiu o limite máximo de 99% de NEX'
+      );
       return missing;
     }
 
@@ -3525,9 +3582,15 @@ export function SheetContainer({
     ) {
       missing.push('Escolher o elemento do Monstruoso');
     }
-    if (activeTrail === 'monstruoso' && nextNexVal >= 25) {
+    const nexForAlterationsCheck = separateNexActive ? Number(rawSheet.nex ?? 0) : nextNexVal;
+    if (activeTrail === 'monstruoso' && nexForAlterationsCheck >= 25) {
       const stored = characterAbilities.find((a) => a.id === 'trail-monstruoso-10')?.nexProgChoices;
-      if (getMissingNexGeneralChoices(nextNexVal, { ...stored, ...evoNexProgChoices }).length > 0) {
+      if (
+        getMissingNexGeneralChoices(nexForAlterationsCheck, {
+          ...stored,
+          ...evoNexProgChoices,
+        }).length > 0
+      ) {
         missing.push('Escolher as alterações da Progressão de NEX (25%/35%)');
       }
     }
@@ -3595,7 +3658,11 @@ export function SheetContainer({
       }
     }
 
-    if (milestoneObj?.grantsAffinity && (!evoAffinity || evoAffinity === 'Nenhuma')) {
+    if (
+      milestoneObj?.grantsAffinity &&
+      (!separateNexActive || Number(rawSheet.nex ?? 0) >= 50) &&
+      (!evoAffinity || evoAffinity === 'Nenhuma')
+    ) {
       missing.push('Escolher sua Afinidade Elemental (NEX 50%)');
     }
 
@@ -3626,8 +3693,19 @@ export function SheetContainer({
 
   function handleConfirmNexEvolution() {
     if (!character || character.system !== 'ordem-paranormal') return;
-    const currentNex = Number(rawSheet.nex ?? 5);
-    const nextNex = currentNex === 0 ? 5 : currentNex === 95 ? 99 : Math.min(99, currentNex + 5);
+    const currentActualNex = Number(rawSheet.nex ?? 5);
+    const currentLevel = effectiveExpLevel;
+    const nextLevel = Math.min(20, currentLevel + 1);
+    const currentNex = separateNexActive
+      ? experienceLevelToEquivalentNex(currentLevel)
+      : currentActualNex;
+    const nextNex = separateNexActive
+      ? experienceLevelToEquivalentNex(nextLevel)
+      : currentActualNex === 0
+      ? 5
+      : currentActualNex === 95
+      ? 99
+      : Math.min(99, currentActualNex + 5);
     const milestone = ORDEM_NEX_PROGRESSION.find((m) => m.nex === nextNex);
 
     const missingSteps = getNexEvolutionMissingSteps(currentNex, nextNex, milestone);
@@ -3649,10 +3727,13 @@ export function SheetContainer({
     }
 
     const didTranscend =
+      !separateNexActive &&
       Boolean(milestone?.grantsClassPower || milestone?.grantsVersatility) &&
       evoChoiceMode === 'transcend';
     const nextTranscendedCount =
       Number(rawSheet.transcendedCount ?? 0) + (didTranscend ? 1 : 0);
+
+    let learnedRitualCirclesSum = 0;
 
     const chosenTrailId = evoTrailId || rawSheet.trail || undefined;
     let nextAbilities = [...characterAbilities];
@@ -3779,6 +3860,7 @@ export function SheetContainer({
             isActive: false,
             modifiers: [],
           });
+          learnedRitualCirclesSum += 1;
         }
         if (
           trail.id === 'graduado' &&
@@ -3831,6 +3913,7 @@ export function SheetContainer({
                 isActive: false,
                 modifiers: rEntry99.modifiers || [],
               });
+              learnedRitualCirclesSum += Number(rEntry99.metadata?.circle || 4);
             }
           }
         }
@@ -3868,9 +3951,13 @@ export function SheetContainer({
           compendiumEntries.find((e) => e.id === evoSelectedPowerId) ||
           ORDEM_COMPENDIUM_ENTRIES.find((e) => e.id === evoSelectedPowerId);
         if (pEntry) {
+          const reqCheckNex =
+            pEntry.category === 'paranormal_power' && separateNexActive
+              ? currentActualNex
+              : nextNex;
           const reqValidation = checkOrdemPowerRequirements(
             pEntry,
-            { ...(rawSheet as OrdemSheetData), nex: nextNex, attributes: nextAttributes },
+            { ...(rawSheet as OrdemSheetData), nex: reqCheckNex, attributes: nextAttributes },
             characterAbilities
           );
           if (!reqValidation.met) {
@@ -3967,6 +4054,7 @@ export function SheetContainer({
                   isActive: false,
                   modifiers: rExtra.modifiers || [],
                 });
+                learnedRitualCirclesSum += Number(rExtra.metadata?.circle || 1);
               }
             }
             // Expansão de Conhecimento: adiciona também o poder de outra classe escolhido
@@ -4026,6 +4114,7 @@ export function SheetContainer({
           isActive: false,
           modifiers: rEntry.modifiers || [],
         });
+        learnedRitualCirclesSum += Number(rEntry.metadata?.circle || 1);
       }
     }
 
@@ -4058,13 +4147,19 @@ export function SheetContainer({
     nextAbilities.splice(0, nextAbilities.length, ...evoGrants.abilities);
     nextSkills.splice(0, nextSkills.length, ...evoGrants.skills);
 
-    // Recalcular PV, PE e SAN máximos oficiais para o novo NEX
+    const nextActualNex = separateNexActive
+      ? Math.min(99, currentActualNex + learnedRitualCirclesSum)
+      : nextNex;
+    const grantAffinityOnEvo =
+      Boolean(milestone?.grantsAffinity) && (!separateNexActive || currentActualNex >= 50);
+
+    // Recalcular PV, PE e SAN máximos oficiais para o novo NEX/Nível
     const newBaseVitals = calculateOrdemBaseVitals({
       characterClass: rawSheet.characterClass || 'combatente',
       attributes: nextAttributes,
       nex: nextNex,
       originIdOrName: rawSheet.origin,
-      transcendedCount: nextTranscendedCount,
+      transcendedCount: separateNexActive ? 0 : nextTranscendedCount,
       survivorStage: rawSheet.survivorStage,
       recruitedFromSurvivorStage: rawSheet.recruitedFromSurvivorStage,
       permanentPvSacrificed: rawSheet.permanentPvSacrificed,
@@ -4076,7 +4171,19 @@ export function SheetContainer({
       nextNex,
       nextAbilities,
       nextInventory,
-      activeConditions
+      activeConditions,
+      activeSceneEffects,
+      {
+        ...(rawSheet as Partial<OrdemSheetData>),
+        nex: nextActualNex,
+        ...(separateNexActive ? { level: nextLevel } : {}),
+        trail: chosenTrailId,
+        affinity: grantAffinityOnEvo ? evoAffinity : rawSheet.affinity,
+        attributes: nextAttributes,
+        skills: nextSkills,
+      },
+      campaign ? campaignSeriesRules : undefined,
+      Boolean(campaign)
     );
 
     const updatedVitals = character.vitals.map((bar) => {
@@ -4119,9 +4226,10 @@ export function SheetContainer({
         inventory: nextInventory,
         sheetData: {
           ...((base.sheetData || {}) as Record<string, any>),
-          nex: nextNex,
+          nex: nextActualNex,
+          ...(separateNexActive ? { level: nextLevel } : {}),
           trail: chosenTrailId,
-          affinity: milestone?.grantsAffinity ? evoAffinity : rawSheet.affinity,
+          affinity: grantAffinityOnEvo ? evoAffinity : rawSheet.affinity,
           transcendedCount: nextTranscendedCount,
           proficiencies: nextProficiencies,
           attributes: nextAttributes,
@@ -5417,7 +5525,7 @@ export function SheetContainer({
                         <p className="text-[11px] text-zinc-400">
                           Rola Profissão secreta (DT 15 + 1d20 oculto): concede RD 10 ou vulnerabilidade ao elemento na próxima cena e consome 1 Ingrediente Paranormal (se houver na mochila).
                         </p>
-                        {rawSheet.useSeparateNexAndLevel ? (
+                        {separateNexActive ? (
                           <label className="flex items-center gap-2 text-[11px] text-amber-300 font-semibold cursor-pointer">
                             <input
                               type="checkbox"
@@ -5582,12 +5690,17 @@ export function SheetContainer({
                         ) : (
                           (character.inventory || []).map((it) => {
                             const maxC = getItemDefaultMaxCharges(it);
+                            const battLabel =
+                              campaignSeriesRules.batteryDie && isOrdemElectricItem(it)
+                                ? ` • Bateria ${it.batteryDie === 0 ? 'Esgotada' : `d${it.batteryDie ?? 12}`}`
+                                : '';
                             return (
                               <option key={it.id} value={it.id}>
                                 {it.name}
                                 {maxC || typeof it.remainingCharges === 'number'
                                   ? ` (${it.remainingCharges ?? maxC ?? 2}/${maxC ?? Math.max(2, it.remainingCharges || 0)} cargas)`
                                   : ''}
+                                {battLabel}
                               </option>
                             );
                           })
@@ -5718,8 +5831,18 @@ export function SheetContainer({
 
       {/* MODAL DE EVOLUÇÃO GUIADA DE NEX (LEVEL-UP DE ORDEM PARANORMAL v1.3) */}
       {isNexEvolutionOpen && character.system === 'ordem-paranormal' && (() => {
-        const currentNex = Number(rawSheet.nex ?? 5);
-        const nextNex = currentNex === 0 ? 5 : currentNex === 95 ? 99 : Math.min(99, currentNex + 5);
+        const currentActualNex = Number(rawSheet.nex ?? 5);
+        const currentNex = separateNexActive
+          ? experienceLevelToEquivalentNex(effectiveExpLevel)
+          : currentActualNex;
+        const nextLevel = Math.min(20, effectiveExpLevel + 1);
+        const nextNex = separateNexActive
+          ? experienceLevelToEquivalentNex(nextLevel)
+          : currentActualNex === 0
+          ? 5
+          : currentActualNex === 95
+          ? 99
+          : Math.min(99, currentActualNex + 5);
         const milestone = ORDEM_NEX_PROGRESSION.find((m) => m.nex === nextNex);
         // Trilhas permitidas pela mesa; na escolha, separadas em abas por livro (Livro Básico / suplementos)
         const classTrails = ORDEM_TRAILS.filter(
@@ -5929,10 +6052,12 @@ export function SheetContainer({
               <div className="px-6 py-4 bg-zinc-950 border-b border-zinc-800 flex items-center justify-between">
                 <div>
                   <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">
-                    Evolução de NEX
+                    {separateNexActive ? 'Evolução de Nível de Experiência' : 'Evolução de NEX'}
                   </span>
                   <h3 className="text-xl font-black text-white">
-                    Avançar Exposição ({clsObj.name}): NEX {currentNex}% → NEX {nextNex}%
+                    {separateNexActive
+                      ? `Avançar Experiência (${clsObj.name}): Nível ${effectiveExpLevel} → Nível ${nextLevel}`
+                      : `Avançar Exposição (${clsObj.name}): NEX ${currentNex}% → NEX ${nextNex}%`}
                   </h3>
                 </div>
                 <button
@@ -6071,7 +6196,8 @@ export function SheetContainer({
                 {activeTrailId === 'monstruoso' &&
                   (() => {
                     const stored = characterAbilities.find((a) => a.id === 'trail-monstruoso-10')?.nexProgChoices;
-                    const keys = getMissingNexGeneralChoices(nextNex, stored);
+                    const nexForAlt = separateNexActive ? currentActualNex : nextNex;
+                    const keys = getMissingNexGeneralChoices(nexForAlt, stored);
                     if (keys.length === 0) return null;
                     return (
                       <div className="p-3 rounded-xl border border-purple-700/60 bg-purple-950/20 space-y-2">
@@ -6141,21 +6267,27 @@ export function SheetContainer({
                         <Icon name="swords" /> Poder de {clsObj.name} (+SAN normal)
                       </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEvoChoiceMode('transcend');
-                          setEvoSelectedPowerId('');
-                          setEvoSkillTrainingPowerIds([]);
-                        }}
-                        className={`py-2 px-2 rounded-lg text-xs font-bold border cursor-pointer ${
-                          evoChoiceMode === 'transcend'
-                            ? 'bg-purple-600 text-white border-purple-400'
-                            : 'bg-zinc-900 text-zinc-400 border-zinc-700'
-                        }`}
-                      >
-                        <Icon name="conhecimento" /> Transcender (Poder Paranormal)
-                      </button>
+                      {(!separateNexActive || activeTrailId === 'possuido') ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEvoChoiceMode('transcend');
+                            setEvoSelectedPowerId('');
+                            setEvoSkillTrainingPowerIds([]);
+                          }}
+                          className={`py-2 px-2 rounded-lg text-xs font-bold border cursor-pointer ${
+                            evoChoiceMode === 'transcend'
+                              ? 'bg-purple-600 text-white border-purple-400'
+                              : 'bg-zinc-900 text-zinc-400 border-zinc-700'
+                          }`}
+                        >
+                          <Icon name="conhecimento" /> Transcender (Poder Paranormal)
+                        </button>
+                      ) : (
+                        <p className="py-2 px-2.5 rounded-lg text-[11px] border border-purple-800/50 bg-purple-950/20 text-purple-200 self-center">
+                          <Icon name="route" /> Transcender ocorre nos marcos de NEX (25%, 35%, 50%, 60%, 75%, 90%) no painel de Exposição.
+                        </p>
+                      )}
                       {milestone?.grantsVersatility && classTrails.length > 1 && (
                         <button
                           type="button"
@@ -6655,7 +6787,7 @@ export function SheetContainer({
                 )}
 
                 {/* Afinidade Elemental em NEX 50% */}
-                {milestone?.grantsAffinity && (
+                {milestone?.grantsAffinity && (!separateNexActive || currentActualNex >= 50) && (
                   <div className="space-y-2 bg-zinc-950 p-4 rounded-xl border border-purple-500/40">
                     <label className="block text-xs font-black uppercase text-purple-300">
                       <Icon name="conhecimento" /> Afinidade com Elemento Paranormal (NEX 50%)
@@ -6948,7 +7080,9 @@ export function SheetContainer({
           bonuses={bonuses}
           customSkills={customSkills}
           abilities={characterAbilities}
+          compendiumEntries={compendiumEntries}
           allowedSources={campaignAllowedSources}
+          seriesRules={campaign ? campaignSeriesRules : undefined}
           isInCampaign={Boolean(character.campaignId)}
           isOverloaded={isCharacterOverloaded}
           isMachucado={isCharacterMachucado}
@@ -6956,6 +7090,115 @@ export function SheetContainer({
           canEditAttributes={canEditAttributes}
           canEditAbilities={canEditAbilities}
           onSyncTrailAbilities={handleSyncOrdemTrailAbilities}
+          onUpdateAbilities={(newAbilities) =>
+            applyLocalCharacterUpdate((base) => {
+              const baseRaw = (base.sheetData || {}) as Record<string, any>;
+              if (Array.isArray(baseRaw.skills)) {
+                const grants = applyGeneralPowerSkillGrants(
+                  Array.isArray(baseRaw.abilities) ? baseRaw.abilities : [],
+                  newAbilities,
+                  baseRaw.skills
+                );
+                if (grants.changed) {
+                  return {
+                    ...base,
+                    sheetData: { ...baseRaw, abilities: grants.abilities, skills: grants.skills },
+                  };
+                }
+              }
+              return { ...base, sheetData: { ...baseRaw, abilities: newAbilities } };
+            })
+          }
+          onUpdateSceneEffects={(newEffects) => {
+            const base = latestCharacterRef.current;
+            if (!base) return;
+            const baseRaw = (base.sheetData || {}) as Record<string, any>;
+            const nextChar: FullCharacterResponse = {
+              ...base,
+              sheetData: { ...baseRaw, sceneEffects: newEffects },
+            };
+            latestCharacterRef.current = nextChar;
+            setCharacter(nextChar);
+            if (!isEditMode) scheduleGameModeSave();
+          }}
+          onTranscendAtMilestone={(milestone, power, affinityEl) => {
+            applyLocalCharacterUpdate((base) => {
+              const baseRaw = (base.sheetData || {}) as Record<string, any>;
+              const prevMilestones: number[] = Array.isArray(baseRaw.nexTranscendedMilestones)
+                ? baseRaw.nexTranscendedMilestones
+                : [];
+              if (prevMilestones.includes(milestone)) return base;
+              const prevAbilities: CharacterAbility[] = Array.isArray(baseRaw.abilities)
+                ? baseRaw.abilities
+                : [];
+              const nextAbilities = [...prevAbilities, power];
+              const progNex = getEffectiveClassProgressionNex(
+                baseRaw as Partial<OrdemSheetData>,
+                campaignSeriesRules,
+                Boolean(campaign)
+              );
+              const nextSheet = {
+                ...baseRaw,
+                ...(affinityEl ? { affinity: affinityEl, nexProgElement: baseRaw.nexProgElement || affinityEl } : {}),
+                abilities: nextAbilities,
+                transcendedCount: Number(baseRaw.transcendedCount || 0) + 1,
+                nexTranscendedMilestones: [...prevMilestones, milestone],
+              };
+              const nextBaseVitals = calculateOrdemBaseVitals({
+                characterClass: baseRaw.characterClass || 'combatente',
+                attributes: baseRaw.attributes,
+                nex: progNex,
+                originIdOrName: baseRaw.origin,
+                transcendedCount: 0,
+                survivorStage: baseRaw.survivorStage,
+                recruitedFromSurvivorStage: baseRaw.recruitedFromSurvivorStage,
+                permanentPvSacrificed: baseRaw.permanentPvSacrificed,
+                permanentPeSacrificed: baseRaw.permanentPeSacrificed,
+              });
+              const oldB = calculateActiveBonuses(
+                'ordem-paranormal',
+                progNex,
+                prevAbilities,
+                base.inventory || [],
+                baseRaw.conditions || [],
+                baseRaw.sceneEffects || [],
+                baseRaw as Partial<OrdemSheetData>,
+                campaign ? campaignSeriesRules : undefined,
+                Boolean(campaign)
+              );
+              const newB = calculateActiveBonuses(
+                'ordem-paranormal',
+                progNex,
+                nextAbilities,
+                base.inventory || [],
+                baseRaw.conditions || [],
+                baseRaw.sceneEffects || [],
+                nextSheet as Partial<OrdemSheetData>,
+                campaign ? campaignSeriesRules : undefined,
+                Boolean(campaign)
+              );
+              const nextVitals = base.vitals.map((bar) => {
+                if (bar.id !== 'pv' && bar.id !== 'pe') return bar;
+                const baseMax = bar.id === 'pv' ? nextBaseVitals.pvMax : nextBaseVitals.peMax;
+                const oldEff = bar.max + (oldB.vitalMax[bar.id] || 0);
+                const newEff = baseMax + (newB.vitalMax[bar.id] || 0);
+                const delta = Math.max(0, newEff - oldEff);
+                return {
+                  ...bar,
+                  max: baseMax,
+                  current: Math.max(0, Math.min(newEff, bar.current + delta)),
+                };
+              });
+              return { ...base, vitals: nextVitals, sheetData: nextSheet };
+            });
+            showHoverToast(`Ritual de Conexão (NEX ${milestone}%): ${power.name} adicionado!`);
+            logSheetActivity({
+              category: 'ability',
+              summary: `Transcendeu (NEX ${milestone}%): ${power.name}`,
+              tone: 'purple',
+            });
+          }}
+          onFeedback={showHoverToast}
           onOpenNexEvolution={handleOpenNexEvolutionModal}
           onOpenSurvivorStage={() => setIsSurvivorStageOpen(true)}
           onOpenSurvivorRecruit={() => setIsSurvivorRecruitOpen(true)}
@@ -6970,27 +7213,44 @@ export function SheetContainer({
           onChange={(updatedData) =>
             applyLocalCharacterUpdate((prev) => {
               const prevRaw = (prev.sheetData || {}) as Record<string, any>;
-              const prevNex = Number(prevRaw.nex ?? 5);
-              const nextNexVal = Number(updatedData.nex ?? prevNex);
+              const prevActualNex = Number(prevRaw.nex ?? 5);
+              const nextActualNex = Number(updatedData.nex ?? prevActualNex);
+              const prevProgNex = getEffectiveClassProgressionNex(
+                prevRaw as Partial<OrdemSheetData>,
+                campaignSeriesRules,
+                Boolean(campaign)
+              );
+              const nextProgNex = getEffectiveClassProgressionNex(
+                updatedData,
+                campaignSeriesRules,
+                Boolean(campaign)
+              );
               const prevVig = Number(prevRaw.attributes?.vig ?? 1);
               const nextVig = Number(updatedData.attributes?.vig ?? prevVig);
               const prevPre = Number(prevRaw.attributes?.pre ?? 1);
               const nextPre = Number(updatedData.attributes?.pre ?? prevPre);
+              const nextSeparateNow = isSeparateNexAndLevelActive(
+                updatedData,
+                campaignSeriesRules,
+                Boolean(campaign)
+              );
 
               let nextVitals = prev.vitals;
               if (
-                nextNexVal !== prevNex ||
+                nextProgNex !== prevProgNex ||
+                nextActualNex !== prevActualNex ||
                 nextVig !== prevVig ||
-                nextPre !== prevPre
+                nextPre !== prevPre ||
+                updatedData.nexProgChoices !== prevRaw.nexProgChoices
               ) {
                 const newBaseVitals = calculateOrdemBaseVitals({
                   characterClass: updatedData.characterClass || 'combatente',
                   attributes: updatedData.attributes,
-                  nex: nextNexVal,
+                  nex: nextProgNex,
                   originIdOrName: updatedData.origin,
-                  transcendedCount: Number(
-                    updatedData.transcendedCount ?? prevRaw.transcendedCount ?? 0
-                  ),
+                  transcendedCount: nextSeparateNow
+                    ? 0
+                    : Number(updatedData.transcendedCount ?? prevRaw.transcendedCount ?? 0),
                   survivorStage: updatedData.survivorStage ?? prevRaw.survivorStage,
                   recruitedFromSurvivorStage:
                     updatedData.recruitedFromSurvivorStage ?? prevRaw.recruitedFromSurvivorStage,
@@ -7010,19 +7270,25 @@ export function SheetContainer({
                   : [];
                 const oldBonuses = calculateActiveBonuses(
                   'ordem-paranormal',
-                  prevNex,
+                  prevProgNex,
                   prevAbilities,
                   prev.inventory || [],
                   prevConds,
-                  prevEffects
+                  prevEffects,
+                  prevRaw as Partial<OrdemSheetData>,
+                  campaign ? campaignSeriesRules : undefined,
+                  Boolean(campaign)
                 );
                 const newBonuses = calculateActiveBonuses(
                   'ordem-paranormal',
-                  nextNexVal,
+                  nextProgNex,
                   prevAbilities,
                   prev.inventory || [],
                   prevConds,
-                  prevEffects
+                  prevEffects,
+                  updatedData,
+                  campaign ? campaignSeriesRules : undefined,
+                  Boolean(campaign)
                 );
 
                 nextVitals = prev.vitals.map((bar) => {
@@ -7075,6 +7341,11 @@ export function SheetContainer({
                   originMeta: updatedData.originMeta ?? prevRaw.originMeta,
                   useSeparateNexAndLevel:
                     updatedData.useSeparateNexAndLevel ?? prevRaw.useSeparateNexAndLevel,
+                  level: updatedData.level ?? prevRaw.level,
+                  nexProgElement: updatedData.nexProgElement ?? prevRaw.nexProgElement,
+                  nexProgChoices: updatedData.nexProgChoices ?? prevRaw.nexProgChoices,
+                  nexTranscendedMilestones:
+                    updatedData.nexTranscendedMilestones ?? prevRaw.nexTranscendedMilestones,
                   craftSpecialties: updatedData.craftSpecialties ?? prevRaw.craftSpecialties,
                   pendingCraftProject:
                     updatedData.pendingCraftProject !== undefined
@@ -7206,6 +7477,7 @@ export function SheetContainer({
           return pv ? Math.max(0, pv.max - pv.current) : 0;
         })()}
         allowedSources={campaignAllowedSources}
+        seriesRules={campaign ? campaignSeriesRules : undefined}
         ordemSheetData={
           character.system === 'ordem-paranormal'
             ? (character.sheetData as OrdemSheetData)

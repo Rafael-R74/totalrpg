@@ -19,6 +19,7 @@ export * from './sahBestiaryData';
 export * from './sahSceneTables';
 export * from './sahFieldCrafting';
 export * from './seriesRules';
+export * from './sahSeriesRulesMechanics';
 // Sistemas de RPG suportados
 export type SystemId = 'tormenta20' | 'ordem-paranormal' | 'duna';
 
@@ -124,6 +125,10 @@ export interface RPGItem {
   isParanormalInvention?: boolean; // Inventor Paranormal — Invento Paranormal (Cat. 0, 1 espaço)
   jammed?: boolean;                // Invento Paranormal enguiçado até manutenção no interlúdio
   isImprovised?: boolean;          // Fabricação em Campo (SaH, p. 94) — dura apenas 1 cena
+  currentAmmo?: number;            // Contagem de Munição (OPRPG p. 174): balas na arma ou no pacote aberto (1..20)
+  fastLoaderCharges?: number;      // Carregador Rápido em bestas/balestras (até 5 recargas livres)
+  batteryDie?: 12 | 10 | 8 | 6 | 4 | 0; // Duração de Baterias (SaH p. 39): d12..d4 ou 0 (esgotada)
+  batteryPotenteHalfStep?: boolean;     // Bateria Potente (SaH p. 39): desce o dado a cada 2 cenas de uso
   modifiers?: RuleModifier[];
 }
 
@@ -157,6 +162,9 @@ export interface SegurarGatilhoPayload {
   aeMult: number;
   peTurnLimit: number;
   maximizeCritDamage?: boolean;
+  linkedItemId?: string;
+  ammoCountingActive?: boolean;
+  remainingAmmoAfterShot?: number;
   tecnicaSecretaCost?: number;
   tecnicaSecretaAttackSuffix?: string;
   tecnicaSecretaDamageSuffix?: string;
@@ -587,6 +595,10 @@ export interface OrdemSheetData {
   workToolWeaponName?: string;
   sangueFerventeAttr?: 'for' | 'agi';
   useSeparateNexAndLevel?: boolean;
+  level?: number;                   // Nível de Experiência (1–20) sob NEX & Experiência (SaH p. 98)
+  nexProgElement?: import('./nexProgression').NexProgressionElement; // Elemento de Progressão de NEX (50%+)
+  nexProgChoices?: { pen25?: string; attr35?: string; pen35?: string }; // Escolhas gerais (25%/35%)
+  nexTranscendedMilestones?: number[]; // Marcos de NEX (25,35,50,60,75,90) nos quais realizou Transcender
   possessionPoints?: number;        // Possuído (SaH): Pontos de Possessão atuais
   monstruosoElement?: string;       // Monstruoso (SaH): elemento escolhido no NEX 10%
   craftSpecialties?: import('./sahFieldCrafting').SahCraftProfession[];
@@ -753,6 +765,7 @@ export interface CompendiumEntryData {
     requiresElementChoice?: boolean; // Item escolhe o elemento ao ser adicionado (ex.: Catalisador Ritualístico)
     isGeneralPower?: boolean;        // Poder geral (SaH p. 33): disponível para todas as classes
     grantsSkillTraining?: string;    // Poder geral: treina a perícia ou dá +2 se já for treinado
+    ammoCapacity?: number;           // Capacidade de munição sob Contagem de Munição (OPRPG p. 174)
   };
 }
 

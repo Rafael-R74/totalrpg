@@ -12,6 +12,7 @@ import {
   computeOrdemInventoryDerivedEffects,
   OrdemCursePriceByAttr,
 } from './ordemEquipmentData';
+import type { OrdemSeriesRules } from './seriesRules';
 
 export interface ComputedBonuses {
   attributes: Record<string, number>;
@@ -38,6 +39,10 @@ export interface ComputedBonuses {
   totalCursesCarried: number;
   maxVestimentas: number;
   vestimentaLimitExceeded: boolean;
+  equippedWornCount: number;
+  maxWornItems: number | null;
+  wornLimitExceeded: boolean;
+  suppressedWornItemIds: string[];
   hasFearCurse: boolean;
   effectiveProficiencies: string[];
   nonProficientProtections: Array<{ itemId: string; itemName: string; requiredLabel: string }>;
@@ -51,11 +56,19 @@ export function calculateActiveBonuses(
   inventory: RPGItem[],
   conditions: ActiveCondition[],
   sceneEffects: SceneEffect[] = [],
-  ordemSheetData?: Partial<OrdemSheetData>
+  ordemSheetData?: Partial<OrdemSheetData>,
+  seriesRules?: Partial<OrdemSeriesRules> | null,
+  isInCampaign = false
 ): ComputedBonuses {
   const derived =
     system === 'ordem-paranormal'
-      ? computeOrdemInventoryDerivedEffects(inventory, abilities, ordemSheetData)
+      ? computeOrdemInventoryDerivedEffects(
+          inventory,
+          abilities,
+          ordemSheetData,
+          seriesRules,
+          isInCampaign
+        )
       : null;
 
   const result: ComputedBonuses = {
@@ -89,6 +102,10 @@ export function calculateActiveBonuses(
     totalCursesCarried: derived?.totalCursesCarried || 0,
     maxVestimentas: derived?.maxVestimentas ?? 2,
     vestimentaLimitExceeded: derived?.vestimentaLimitExceeded || false,
+    equippedWornCount: derived?.equippedWornCount || 0,
+    maxWornItems: derived?.maxWornItems ?? null,
+    wornLimitExceeded: derived?.wornLimitExceeded || false,
+    suppressedWornItemIds: derived?.suppressedWornItemIds || [],
     hasFearCurse: derived?.hasFearCurse || false,
     effectiveProficiencies: derived?.effectiveProficiencies || [],
     nonProficientProtections: derived?.nonProficientProtections || [],
@@ -108,7 +125,11 @@ export function calculateActiveBonuses(
 
   for (const item of inventory) {
     if (item.isEquipped && Array.isArray(item.modifiers)) {
+      const isSuppressedWorn = Boolean(derived?.suppressedWornItemIds.includes(item.id));
       for (const mod of item.modifiers) {
+        if (isSuppressedWorn && mod.value > 0) {
+          continue;
+        }
         // Maldição Sombria: ignora penalidade de carga (ex.: -5 de Proteção Pesada em Furtividade)
         if (
           mod.targetType === 'skill_bonus' &&
@@ -266,6 +287,7 @@ export function calculateActiveBonuses(
   const hasHeavyArmorEquipped = inventory.some(
     (it) =>
       it.isEquipped &&
+      !derived?.suppressedWornItemIds.includes(it.id) &&
       (it.name.toLowerCase().includes('proteção pesada') ||
         it.name.toLowerCase().includes('protecao pesada'))
   );

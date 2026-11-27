@@ -31,17 +31,26 @@ import {
   hasEntendidoActive,
   hasEntendidoPeritoDiscount,
   hasEmpenho,
+  CompendiumEntryData,
+  OrdemSeriesRules,
+  getEffectiveClassProgressionNex,
+  getEffectiveExperienceLevel,
+  isSeparateNexAndLevelActive,
+  nexToExperienceLevel,
 } from '@totalrpg/shared';
 
 import { Icon } from '../ui/Icon';
 import { ElementBadge, elementChoiceClasses } from '../ui/ElementBadge';
 import { SourceTagBadge } from '../ui/ContentSourceFilterBar';
+import { SahNexExperiencePanel } from './SahNexExperiencePanel';
 interface OrdemSheetProps {
   data: OrdemSheetData;
   bonuses: ComputedBonuses;
   customSkills: SystemSkillDefinition[];
   abilities?: CharacterAbility[];
+  compendiumEntries?: CompendiumEntryData[];
   allowedSources?: string[] | null;
+  seriesRules?: Partial<OrdemSeriesRules> | null;
   isInCampaign?: boolean;
   isOverloaded?: boolean;
   isMachucado?: boolean;
@@ -54,6 +63,14 @@ interface OrdemSheetProps {
   canEditAbilities: boolean;
   onChange: (updated: OrdemSheetData) => void;
   onSyncTrailAbilities?: (trailId: string, nex: number) => void;
+  onUpdateAbilities?: (nextAbilities: CharacterAbility[]) => void;
+  onUpdateSceneEffects?: (nextEffects: SceneEffect[]) => void;
+  onTranscendAtMilestone?: (
+    milestone: number,
+    power: CharacterAbility,
+    affinityElement?: string
+  ) => void;
+  onFeedback?: (msg: string) => void;
   onOpenNexEvolution?: () => void;
   onOpenSurvivorStage?: () => void;
   onOpenSurvivorRecruit?: () => void;
@@ -89,7 +106,9 @@ export function OrdemSheet({
   bonuses,
   customSkills,
   abilities = [],
+  compendiumEntries = [],
   allowedSources,
+  seriesRules,
   isInCampaign = false,
   isOverloaded = false,
   isMachucado = false,
@@ -102,6 +121,10 @@ export function OrdemSheet({
   canEditAbilities,
   onChange,
   onSyncTrailAbilities,
+  onUpdateAbilities,
+  onUpdateSceneEffects,
+  onTranscendAtMilestone,
+  onFeedback,
   onOpenNexEvolution,
   onOpenSurvivorStage,
   onOpenSurvivorRecruit,
@@ -146,6 +169,9 @@ export function OrdemSheet({
 
   const allowAttrEdit = isEditMode && canEditAttributes;
   const allowSkillEdit = isEditMode && canEditAbilities;
+  const separateNexActive = isSeparateNexAndLevelActive(safeData, seriesRules, isInCampaign);
+  const effectiveLevel = getEffectiveExperienceLevel(safeData, seriesRules, isInCampaign);
+  const classProgNex = getEffectiveClassProgressionNex(safeData, seriesRules, isInCampaign);
 
   const effectiveFor = safeData.attributes.for + (bonuses.attributes['for'] || 0);
   const effectiveAgi = safeData.attributes.agi + (bonuses.attributes['agi'] || 0);
@@ -281,7 +307,7 @@ export function OrdemSheet({
         a.name.toLowerCase().includes('identificacao paranormal'))
   );
   const hasInabalavel =
-    (safeData.trail === 'intuitivo' && safeData.nex >= 65) ||
+    (safeData.trail === 'intuitivo' && classProgNex >= 65) ||
     abilities.some(
       (a) =>
         a.id === 'trail-intuitivo-65' ||
@@ -339,7 +365,7 @@ export function OrdemSheet({
 
   const [armedEcleticoDegree, setArmedEcleticoDegree] = useState<0 | 5 | 10 | 15>(0);
   const maxPeritoTierDice: 6 | 8 | 10 | 12 =
-    safeData.nex >= 85 ? 12 : safeData.nex >= 55 ? 10 : safeData.nex >= 25 ? 8 : 6;
+    classProgNex >= 85 ? 12 : classProgNex >= 55 ? 10 : classProgNex >= 25 ? 8 : 6;
   const [selectedPeritoTierDice, setSelectedPeritoTierDice] = useState<6 | 8 | 10 | 12>(
     maxPeritoTierDice
   );
@@ -430,9 +456,9 @@ export function OrdemSheet({
   });
 
   // Limite de PE/turno e DT de Rituais automáticos (v1.3)
-  const peLimitPerTurn = getOrdemPeLimit(safeData.nex, safeData.origin, abilities);
+  const peLimitPerTurn = getOrdemPeLimit(classProgNex, safeData.origin, abilities);
   const ritualPeLimit = getOrdemRitualPeLimit(
-    safeData.nex,
+    classProgNex,
     safeData.origin,
     abilities,
     effectivePre,
@@ -440,7 +466,7 @@ export function OrdemSheet({
   );
   const ritualDT =
     getOrdemRitualDT(
-      safeData.nex,
+      classProgNex,
       effectivePre,
       safeData.trail,
       abilities,
@@ -787,22 +813,69 @@ export function OrdemSheet({
                   ((safeData.survivorStage || 1) >= 2 ? 'Não escolhida' : 'Bloqueada (Est. 1)')
                 : activeTrailObj
                 ? getOrdemTrailDisplayName(activeTrailObj.id, abilities)
-                : safeData.nex >= 10
+                : classProgNex >= 10
                 ? 'Não escolhida'
+                : separateNexActive
+                ? 'Bloqueada (Nível 1)'
                 : 'Bloqueada (<10%)'}
             </p>
           </div>
 
-          {/* NEX (%) / Estágio + Botões de Evolução & Recrutamento */}
+          {/* NEX (%) / Nível de Experiência / Estágio + Botões de Evolução & Recrutamento */}
           <div>
             <label className="block text-[11px] uppercase tracking-wider text-zinc-500 font-bold mb-1">
-              {safeData.characterClass === 'sobrevivente' ? 'Estágio & Exposição' : 'Exposição (NEX)'}
+              {safeData.characterClass === 'sobrevivente'
+                ? 'Estágio & Exposição'
+                : separateNexActive
+                ? 'Nível & Exposição (NEX)'
+                : 'Exposição (NEX)'}
             </label>
             <div className="flex flex-wrap items-center gap-1.5">
               {safeData.characterClass === 'sobrevivente' ? (
                 <span className="text-sm font-mono font-black text-white">
                   Est. {safeData.survivorStage || 1} (0%)
                 </span>
+              ) : separateNexActive ? (
+                <>
+                  {allowAttrEdit ? (
+                    <select
+                      value={effectiveLevel}
+                      onChange={(e) => onChange({ ...safeData, level: Number(e.target.value) })}
+                      aria-label="Nível de Experiência"
+                      className="bg-zinc-950 border border-amber-600/70 rounded px-2 py-1.5 text-xs text-amber-200 font-mono font-bold"
+                    >
+                      {Array.from({ length: 20 }, (_, i) => i + 1).map((lv) => (
+                        <option key={lv} value={lv}>
+                          Nív. {lv}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="text-base font-mono font-black text-amber-300">
+                      Nív. {effectiveLevel}
+                    </span>
+                  )}
+                  {allowAttrEdit ? (
+                    <input
+                      type="number"
+                      min={0}
+                      max={99}
+                      value={safeData.nex}
+                      onChange={(e) =>
+                        onChange({
+                          ...safeData,
+                          nex: Math.max(0, Math.min(99, Math.trunc(Number(e.target.value) || 0))),
+                        })
+                      }
+                      aria-label="Exposição Paranormal (NEX %)"
+                      className="w-16 bg-zinc-950 border border-purple-700/70 rounded px-2 py-1.5 text-xs text-purple-200 font-mono text-center"
+                    />
+                  ) : (
+                    <span className="text-sm font-mono font-bold text-purple-300">
+                      • {safeData.nex}% NEX
+                    </span>
+                  )}
+                </>
               ) : allowAttrEdit ? (
                 <select
                   value={safeData.nex}
@@ -850,16 +923,22 @@ export function OrdemSheet({
                 </>
               ) : (
                 <>
-                  {canEditAttributes && safeData.nex < 99 && onOpenNexEvolution && (
-                    <button
-                      type="button"
-                      onClick={onOpenNexEvolution}
-                      title="Abrir Assistente Guiado de Evolução de NEX"
-                      className="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-black transition cursor-pointer shadow whitespace-nowrap"
-                    >
-                      <Icon name="trending" size={15} /> Evoluir NEX
-                    </button>
-                  )}
+                  {canEditAttributes &&
+                    (separateNexActive ? effectiveLevel < 20 : safeData.nex < 99) &&
+                    onOpenNexEvolution && (
+                      <button
+                        type="button"
+                        onClick={onOpenNexEvolution}
+                        title={
+                          separateNexActive
+                            ? 'Abrir Assistente Guiado de Evolução de Nível de Experiência'
+                            : 'Abrir Assistente Guiado de Evolução de NEX'
+                        }
+                        className="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-black transition cursor-pointer shadow whitespace-nowrap"
+                      >
+                        <Icon name="trending" size={15} /> {separateNexActive ? 'Evoluir Nível' : 'Evoluir NEX'}
+                      </button>
+                    )}
                   {canEditAttributes &&
                     safeData.characterClass === 'mundano' &&
                     (!allowedSources ||
@@ -878,18 +957,39 @@ export function OrdemSheet({
                 </>
               )}
             </div>
-            {allowAttrEdit && (
+            {!isInCampaign && allowAttrEdit && safeData.characterClass !== 'sobrevivente' && (
               <label className="mt-1.5 flex items-center gap-1.5 text-[10px] text-zinc-400 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={Boolean(safeData.useSeparateNexAndLevel)}
                   onChange={(e) =>
-                    onChange({ ...safeData, useSeparateNexAndLevel: e.target.checked })
+                    onChange({
+                      ...safeData,
+                      useSeparateNexAndLevel: e.target.checked,
+                      level: e.target.checked
+                        ? safeData.level ?? nexToExperienceLevel(safeData.nex)
+                        : safeData.level,
+                    })
                   }
                   className="accent-amber-500"
                 />
                 NEX & Nível separados (SaH)
               </label>
+            )}
+            {separateNexActive && safeData.characterClass !== 'mundano' && (
+              <SahNexExperiencePanel
+                sheet={safeData}
+                abilities={abilities}
+                compendiumEntries={compendiumEntries}
+                allowedSources={allowedSources}
+                canEditAttributes={canEditAttributes}
+                canEditAbilities={canEditAbilities}
+                onUpdateSheet={onChange}
+                onUpdateAbilities={onUpdateAbilities}
+                onUpdateSceneEffects={onUpdateSceneEffects}
+                onTranscendAtMilestone={onTranscendAtMilestone}
+                onFeedback={onFeedback}
+              />
             )}
           </div>
 
@@ -1298,6 +1398,12 @@ export function OrdemSheet({
           {bonuses.vestimentaLimitExceeded && (
             <div className="bg-amber-950/50 border border-amber-600/70 rounded-lg px-3 py-1.5 text-[11px] text-amber-200 font-semibold">
               <strong>Limite de Vestimentas (p. 63):</strong> Você tem mais de {bonuses.maxVestimentas} vestimentas equipadas. Apenas as {bonuses.maxVestimentas} primeiras concedem bônus simultaneamente.
+            </div>
+          )}
+
+          {bonuses.wornLimitExceeded && bonuses.maxWornItems !== null && (
+            <div className="bg-red-950/50 border border-red-600/70 rounded-lg px-3 py-1.5 text-[11px] text-red-200 font-semibold">
+              <strong>Limite de {bonuses.maxWornItems} Itens Vestidos (SaH, p. 43):</strong> Você tem {bonuses.equippedWornCount} itens vestidos com benefício equipados. Do 5º em diante, os bônus mecânicos ficam bloqueados até que remova outro.
             </div>
           )}
 
@@ -1756,7 +1862,7 @@ export function OrdemSheet({
                 {hasEcletico && (
                   <>
                     <span className="text-[11px] font-extrabold uppercase tracking-wider text-blue-300 mr-1">
-                      <Icon name="zap" /> Eclético{safeData.nex >= 40 ? ' / Engenhosidade' : ''}:
+                      <Icon name="zap" /> Eclético{classProgNex >= 40 ? ' / Engenhosidade' : ''}:
                     </span>
                     <button
                       type="button"
@@ -1771,7 +1877,7 @@ export function OrdemSheet({
                     >
                       Treinado (+5 • -2 PE)
                     </button>
-                    {safeData.nex >= 40 && (
+                    {classProgNex >= 40 && (
                       <button
                         type="button"
                         onClick={() =>
@@ -1786,7 +1892,7 @@ export function OrdemSheet({
                         Veterano (+10 • -4 PE)
                       </button>
                     )}
-                    {safeData.nex >= 75 && (
+                    {classProgNex >= 75 && (
                       <button
                         type="button"
                         onClick={() =>
@@ -1828,7 +1934,7 @@ export function OrdemSheet({
               const eligiblePeritoSkills = safeData.skills.filter(
                 (s) => s.trainingDegree > 0 && s.id !== 'luta' && s.id !== 'pontaria'
               );
-              const availableTiers = peritoTierList.filter((t) => safeData.nex >= t.minNex);
+              const availableTiers = peritoTierList.filter((t) => classProgNex >= t.minNex);
 
               return (
                 <div className="flex flex-col gap-2 pt-2 border-t border-blue-900/40">
@@ -1995,8 +2101,12 @@ export function OrdemSheet({
               loadSkillPenalty +
               missingKitPenalty;
 
+            const isUntrainedOcultismoUnlocked =
+              skill.id === 'ocultismo' && separateNexActive && safeData.nex >= 25;
             const isUntrainedLocked =
-              Boolean(meta?.trainedOnly) && effectiveTraining === 0;
+              Boolean(meta?.trainedOnly) &&
+              effectiveTraining === 0 &&
+              !isUntrainedOcultismoUnlocked;
             const isPeritoSkill = (safeData.peritoSkills || []).includes(skill.id);
             const isEntendidoSkill = Boolean(
               hasEntendido && (safeData.entendidoSkills || []).includes(skill.id)

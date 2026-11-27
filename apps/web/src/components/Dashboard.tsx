@@ -106,6 +106,7 @@ export function Dashboard({
   const [wizardLockedNex, setWizardLockedNex] = useState<number | null>(null);
   const [wizardLockedPatent, setWizardLockedPatent] = useState<string | null>(null);
   const [wizardAllowedSources, setWizardAllowedSources] = useState<string[] | null>(null);
+  const [wizardSeriesRules, setWizardSeriesRules] = useState<OrdemSeriesRules | null>(null);
 
   // Estados para enviar convite (Mestre)
   const [invitingCampaignId, setInvitingCampaignId] = useState<string | null>(null);
@@ -372,6 +373,7 @@ export function Dashboard({
   function openWizard(system?: SystemId) {
     setWizardLockedSystem(system);
     setWizardAllowedSources(null);
+    setWizardSeriesRules(null);
     setIsCreatingChar(true);
   }
 
@@ -383,12 +385,14 @@ export function Dashboard({
           lockedNex={wizardLockedNex}
           lockedPatent={wizardLockedPatent}
           allowedSources={wizardAllowedSources}
+          seriesRules={wizardSeriesRules}
           onClose={() => {
             setIsCreatingChar(false);
             setWizardLockedSystem(undefined);
             setWizardLockedNex(null);
             setWizardLockedPatent(null);
             setWizardAllowedSources(null);
+            setWizardSeriesRules(null);
           }}
           onCreated={async (created) => {
             setIsCreatingChar(false);
@@ -396,6 +400,7 @@ export function Dashboard({
             setWizardLockedNex(null);
             setWizardLockedPatent(null);
             setWizardAllowedSources(null);
+            setWizardSeriesRules(null);
             await loadDashboardData();
             setSelectedCharIdForJoin(created.id);
             setQuickCharName('');
@@ -493,6 +498,14 @@ export function Dashboard({
                       selectedInviteToAccept.campaign.allowedSources,
                       selectedInviteToAccept.campaign.system
                     )
+                  );
+                  setWizardSeriesRules(
+                    selectedInviteToAccept.campaign.system === 'ordem-paranormal'
+                      ? normalizeOrdemSeriesRules(
+                          selectedInviteToAccept.campaign.seriesRules,
+                          selectedInviteToAccept.campaign.allowedSources
+                        )
+                      : null
                   );
                   setIsCreatingChar(true);
                 }}

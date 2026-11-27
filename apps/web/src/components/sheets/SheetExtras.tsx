@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   SystemId,
   PreparedAttack,
@@ -8,6 +8,10 @@ import {
   CompendiumEntryData,
   ComputedBonuses,
   OrdemSheetData,
+  OrdemSeriesRules,
+  getEffectiveClassProgressionNex,
+  consumeWeaponAmmoOnAttack,
+  getWeaponAvailableShots,
   OrdemOriginMeta,
   ORDEM_ORIGINS,
   ORDEM_PATENTS,
@@ -66,6 +70,7 @@ import {
 import { ImageUploadField } from '../ImageUploadField';
 import { ItemCustomizationModal } from './ItemCustomizationModal';
 import { InventoryItemActionBar } from './InventoryItemActionBar';
+import { WeaponAmmoCounterBar } from './SahSeriesRulesControls';
 import { CharacterPersonalTab } from './CharacterPersonalTab';
 import { applyCampaignSceneEffect, fetchCampaignTradeTargets } from '../../services/api';
 
@@ -90,6 +95,7 @@ import type { FlashbackChoice, SahPowerProps } from './sahPowerKit';
 interface SheetExtrasProps {
   system: SystemId;
   allowedSources?: string[] | null;
+  seriesRules?: Partial<OrdemSeriesRules> | null;
   ordemSheetData?: OrdemSheetData;
   isInCampaign?: boolean;
   campaignId?: string;
@@ -141,6 +147,7 @@ interface SheetExtrasProps {
       explodingDieSide?: number;
       extraDice?: Array<{ count: number; sides: number; label: string }>;
       cursePricePrompt?: CursePricePrompt;
+      fixedRolls?: number[];
     }
   ) => void;
   onCastOrdemRitual?: (
@@ -286,6 +293,7 @@ function rollRitualWeaponDamageExtras(
 export function SheetExtras({
   system,
   allowedSources,
+  seriesRules,
   ordemSheetData,
   isInCampaign = false,
   campaignId,
@@ -363,7 +371,31 @@ export function SheetExtras({
 
   // Detecção de Habilidades, Poderes e Trilhas de Combatente (Livro v1.3, p. 24-27)
   const isOrdemSystem = system === 'ordem-paranormal' && Boolean(ordemSheetData);
-  const ordemNex = ordemSheetData?.nex ?? 5;
+  const actualOrdemNex = ordemSheetData?.nex ?? 5;
+  const ordemNex = isOrdemSystem
+    ? getEffectiveClassProgressionNex(ordemSheetData, seriesRules, isInCampaign)
+    : actualOrdemNex;
+  const ammoCountingActive = Boolean(isOrdemSystem && seriesRules?.ammoCounting);
+
+  const latestInvForSgRef = useRef(inventory);
+  latestInvForSgRef.current = inventory;
+  const latestUpdateInvForSgRef = useRef(onUpdateInventory);
+  latestUpdateInvForSgRef.current = onUpdateInventory;
+
+  useEffect(() => {
+    if (!ammoCountingActive) return;
+    const handleSgConsumeAmmo = (e: Event) => {
+      const custom = e as CustomEvent<{ itemId?: string }>;
+      const itemId = custom.detail?.itemId;
+      if (!itemId) return;
+      const res = consumeWeaponAmmoOnAttack(latestInvForSgRef.current, itemId, 1);
+      if (res.ok) {
+        latestUpdateInvForSgRef.current(res.inventory);
+      }
+    };
+    window.addEventListener('totalrpg:sg-consume-ammo', handleSgConsumeAmmo);
+    return () => window.removeEventListener('totalrpg:sg-consume-ammo', handleSgConsumeAmmo);
+  }, [ammoCountingActive]);
   const effFor = isOrdemSystem
     ? (ordemSheetData!.attributes.for || 0) + (bonuses.attributes['for'] || 0)
     : 0;
@@ -2771,7 +2803,7 @@ export function SheetExtras({
                 const maquinaMatarExtraDice =
                   isAniqFav && hasMaquinaMatar ? 1 : 0;
                 const calibreGrossoExtraDice = weaponMods.extraDamageDiceCount;
-                const rajadaExtraDice = isRajadaActive ? 1 : 0;
+                const rajadaExtraDice = isRajadaActive ? (ammoCountingActive ? 2 : 1) : 0;
                 const empuxoExtraDice = isEmpuxoThrown ? 1 : 0;
                 const baseDamageDiceCount =
                   (isArcabuz ? 2 : rawDmgParsed.count) +
@@ -3101,7 +3133,10 @@ export function SheetExtras({
                   return `Técnica Secreta: ${effectsNames.join(', ')}`;
                 }
 
-                function buildSegurarGatilhoPayload(batchId: string): SegurarGatilhoPayload | undefined {
+                function buildSegurarGatilhoPayload(
+                  batchId: string,
+                  remainingAmmoAfterShot?: number
+                ): SegurarGatilhoPayload | undefined {
                   if (!isOrdemSystem || !hasSegurarGatilho || !countsAsFirearmForPowers) return undefined;
                   return {
                     enabled: true,
@@ -3122,6 +3157,9 @@ export function SheetExtras({
                     aeMult,
                     peTurnLimit,
                     maximizeCritDamage: isAtirarParaMatarActive,
+                    linkedItemId: invMatch?.id,
+                    ammoCountingActive,
+                    remainingAmmoAfterShot,
                     tecnicaSecretaCost,
                     tecnicaSecretaAttackSuffix: buildTecnicaSecretaLabels([]),
                     tecnicaSecretaDamageSuffix:
@@ -3479,7 +3517,9 @@ export function SheetExtras({
                               suffixParts.push('Disparo Letal (+2 Crít)');
                             }
                             if (isRajadaActive) {
-                              suffixParts.push('Rajada (+1 dado)');
+                              suffixParts.push(
+                                ammoCountingActive ? 'Rajada (+2 dados, -10 balas)' : 'Rajada (+1 dado)'
+                              );
                             }
                             if (isEmpuxoThrown) {
                               suffixParts.push('Empuxo Arremesso (+1 dado)');
@@ -3513,6 +3553,28 @@ export function SheetExtras({
                               golpeDemolidorCost +
                               shurikenExtraPe +
                               sahRes.extraAttackPeCost;
+                            let remainingAmmoForSg: number | undefined = undefined;
+                            let pendingAmmoInventory: RPGItem[] | null = null;
+                            if (ammoCountingActive && invMatch && isRanged) {
+                              const roundsSpent = isRajadaActive
+                                ? 10
+                                : sahRes.isCanoDuploActive
+                                ? 2
+                                : 1;
+                              const ammoRes = consumeWeaponAmmoOnAttack(
+                                inventory,
+                                invMatch.id,
+                                roundsSpent
+                              );
+                              if (!ammoRes.ok) {
+                                setCombatTabFeedback(
+                                  ammoRes.reason || 'Munição insuficiente para este disparo!'
+                                );
+                                return;
+                              }
+                              remainingAmmoForSg = ammoRes.remainingAfter;
+                              pendingAmmoInventory = ammoRes.inventory;
+                            }
                             if (totalAttackPe > 0) {
                               if (isOrdemSystem && totalAttackPe > peTurnLimit) {
                                 setCombatTabFeedback(
@@ -3525,6 +3587,9 @@ export function SheetExtras({
                                 const tsLabel = buildTecnicaSecretaLabels(dmgSuffixParts);
                                 if (tsLabel) suffixParts.push(tsLabel);
                               }
+                            }
+                            if (pendingAmmoInventory) {
+                              onUpdateInventory(pendingAmmoInventory);
                             }
                             sahRes.clearOneShotAfterAttack();
 
@@ -3610,7 +3675,10 @@ export function SheetExtras({
                                   };
                                 })(),
                                 forcaOpressoraPayload: foPayload,
-                                segurarGatilhoPayload: buildSegurarGatilhoPayload(batchId),
+                                segurarGatilhoPayload: buildSegurarGatilhoPayload(
+                                  batchId,
+                                  remainingAmmoForSg
+                                ),
                                 explodingDieSide,
                                 extraDiceNormal:
                                   extraDiceNormal.length > 0 ? extraDiceNormal : undefined,
@@ -3718,6 +3786,18 @@ export function SheetExtras({
                       </div>
                     </div>
 
+                    {/* Contagem de Munição (OPRPG p. 174) */}
+                    {ammoCountingActive && invMatch && isRanged && (
+                      <WeaponAmmoCounterBar
+                        weaponItem={invMatch}
+                        inventory={inventory}
+                        abilities={abilities}
+                        compact
+                        onUpdateInventory={onUpdateInventory}
+                        onFeedback={setCombatTabFeedback}
+                      />
+                    )}
+
                     {/* Barra Contextual de Modificações, Munições e Maldições da Arma */}
                     {isOrdemSystem &&
                       (isArcabuz ||
@@ -3772,7 +3852,8 @@ export function SheetExtras({
                                   }))
                                 }
                               />
-                              <Icon name="crosshair" /> Rajada (+1 dado{weaponMods.hasCompensador ? ', Compensador' : ', -1d20'})
+                              <Icon name="crosshair" /> Rajada (+{ammoCountingActive ? '2 dados • -10 balas' : '1 dado'}
+                              {weaponMods.hasCompensador ? ', Compensador' : ', -1d20'})
                             </label>
                           )}
 
@@ -4054,6 +4135,29 @@ export function SheetExtras({
                                 const totalAeConfirmPeWithExtras =
                                   totalAeConfirmPe + furtivoPe + golpeDemolidorCost;
 
+                                let remainingAmmoForSgAe: number | undefined = undefined;
+                                let pendingAmmoInventoryAe: RPGItem[] | null = null;
+                                if (ammoCountingActive && invMatch && isRanged) {
+                                  const roundsSpent = isRajadaActive
+                                    ? 10
+                                    : sahRes.isCanoDuploActive
+                                    ? 2
+                                    : 1;
+                                  const ammoRes = consumeWeaponAmmoOnAttack(
+                                    inventory,
+                                    invMatch.id,
+                                    roundsSpent
+                                  );
+                                  if (!ammoRes.ok) {
+                                    setCombatTabFeedback(
+                                      ammoRes.reason || 'Munição insuficiente para este disparo!'
+                                    );
+                                    return;
+                                  }
+                                  remainingAmmoForSgAe = ammoRes.remainingAfter;
+                                  pendingAmmoInventoryAe = ammoRes.inventory;
+                                }
+
                                 if (isOrdemSystem && totalAeConfirmPeWithExtras > peTurnLimit) {
                                   setCombatTabFeedback(
                                     `Custo total (${totalAeConfirmPeWithExtras} PE) excede seu limite de ${peTurnLimit} PE/turno!`
@@ -4062,6 +4166,9 @@ export function SheetExtras({
                                 }
 
                                 if (!onSpendResource(totalAeConfirmPeWithExtras)) return;
+                                if (pendingAmmoInventoryAe) {
+                                  onUpdateInventory(pendingAmmoInventoryAe);
+                                }
                                 updateAeInvestment(aeAtkInvest, aeDmgInvest);
 
                                 const aeBonusDesc = [
@@ -4130,7 +4237,13 @@ export function SheetExtras({
 
                                 const tsLabel = buildTecnicaSecretaLabels(dmgSuffixParts);
                                 if (tsLabel) suffixParts.push(tsLabel);
-                                if (isRajadaActive) suffixParts.push('Rajada (+1 dado)');
+                                if (isRajadaActive) {
+                                  suffixParts.push(
+                                    ammoCountingActive
+                                      ? 'Rajada (+2 dados, -10 balas)'
+                                      : 'Rajada (+1 dado)'
+                                  );
+                                }
                                 if (isEmpuxoThrown) suffixParts.push('Empuxo (+1 dado)');
                                 if (isEnergeticaActive) {
                                   suffixParts.push('Energética (+5 Atq)');
@@ -4184,7 +4297,10 @@ export function SheetExtras({
                                       };
                                     })(),
                                     forcaOpressoraPayload: foPayload,
-                                    segurarGatilhoPayload: buildSegurarGatilhoPayload(batchId),
+                                    segurarGatilhoPayload: buildSegurarGatilhoPayload(
+                                      batchId,
+                                      remainingAmmoForSgAe
+                                    ),
                                     explodingDieSide,
                                     extraDiceNormal:
                                       extraDiceNormal.length > 0 ? extraDiceNormal : undefined,
@@ -6464,6 +6580,14 @@ export function SheetExtras({
                                   <Icon name="sword" /> A Favorita (-{aniquiladorCatReduction} Cat.)
                                 </span>
                               )}
+                              {bonuses.suppressedWornItemIds.includes(item.id) && (
+                                <span
+                                  className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-950/90 text-red-200 border border-red-600/80"
+                                  title="Regra Limite de 4 Itens Vestidos (SaH, p. 43): ultrapassou 4 itens vestidos; bônus mecânicos bloqueados"
+                                >
+                                  <Icon name="warning" /> Sem efeito (&gt;4 vestidos)
+                                </span>
+                              )}
                             </div>
 
                             {/* Badges de Modificações, Maldições, Acessórios e Rituais Armazenados */}
@@ -6568,6 +6692,9 @@ export function SheetExtras({
                       {system === 'ordem-paranormal' && ordemSheetData && (
                         <InventoryItemActionBar
                           item={item}
+                          inventory={inventory}
+                          onUpdateInventory={onUpdateInventory}
+                          seriesRules={seriesRules}
                           ordemSheetData={ordemSheetData}
                           bonuses={bonuses}
                           abilities={abilities}
@@ -6603,7 +6730,6 @@ export function SheetExtras({
                             }
                           }}
                           onOpenCustomize={(id) => setCustomizingItemId(id)}
-                          inventory={inventory}
                           onSpendResource={onSpendResource}
                           onHealPv={onHealPv}
                           onTakePvDamage={onTakePvDamage}

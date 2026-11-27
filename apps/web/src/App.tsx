@@ -662,8 +662,22 @@ export default function App() {
         ) => {
           const sg = baseRoll.attackDamagePayload?.segurarGatilhoPayload;
           if (!sg) return false;
+          if (
+            sg.ammoCountingActive &&
+            typeof sg.remainingAmmoAfterShot === 'number' &&
+            sg.remainingAmmoAfterShot <= 0
+          ) {
+            return false;
+          }
           if (sheetSpendResourceRef.current && !sheetSpendResourceRef.current(extraPeCost)) {
             return false;
+          }
+          if (sg.ammoCountingActive && sg.linkedItemId) {
+            window.dispatchEvent(
+              new CustomEvent('totalrpg:sg-consume-ammo', {
+                detail: { itemId: sg.linkedItemId },
+              })
+            );
           }
           window.dispatchEvent(
             new CustomEvent('totalrpg:sg-step', { detail: { step: nextStepAfterShot } })
@@ -705,6 +719,9 @@ export default function App() {
               ...sg,
               shotIndex: shotNumber,
               nextExtraShotStep: nextStepAfterShot,
+              ...(sg.ammoCountingActive && typeof sg.remainingAmmoAfterShot === 'number'
+                ? { remainingAmmoAfterShot: Math.max(0, sg.remainingAmmoAfterShot - 1) }
+                : {}),
             },
           };
 

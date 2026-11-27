@@ -1520,7 +1520,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 0,
     modifiers: [],
-    metadata: { damageFormula: '1d8', critRange: '19/x2', slots: 2, range: 'Médio' },
+    metadata: { damageFormula: '1d8', critRange: '19/x2', slots: 2, range: 'Médio', ammoCapacity: 1 },
   },
   {
     id: 'ord-item-pistola',
@@ -1530,7 +1530,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 1,
     modifiers: [],
-    metadata: { damageFormula: '1d12', critRange: '18/x2', slots: 1, range: 'Curto', element: 'Balístico' },
+    metadata: { damageFormula: '1d12', critRange: '18/x2', slots: 1, range: 'Curto', element: 'Balístico', ammoCapacity: 12 },
   },
   {
     id: 'ord-item-revolver',
@@ -1540,7 +1540,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 1,
     modifiers: [],
-    metadata: { damageFormula: '2d6', critRange: '19/x3', slots: 1, range: 'Curto', element: 'Balístico' },
+    metadata: { damageFormula: '2d6', critRange: '19/x3', slots: 1, range: 'Curto', element: 'Balístico', ammoCapacity: 6 },
   },
   {
     id: 'ord-item-fuzil-caca',
@@ -1550,7 +1550,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 1,
     modifiers: [],
-    metadata: { damageFormula: '2d8', critRange: '19/x3', slots: 2, range: 'Médio', element: 'Balístico' },
+    metadata: { damageFormula: '2d8', critRange: '19/x3', slots: 2, range: 'Médio', element: 'Balístico', ammoCapacity: 4 },
   },
   // --- Armas Táticas ---
   {
@@ -1701,7 +1701,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 1,
     modifiers: [],
-    metadata: { damageFormula: '1d12', critRange: '19/x2', slots: 2, range: 'Médio' },
+    metadata: { damageFormula: '1d12', critRange: '19/x2', slots: 2, range: 'Médio', ammoCapacity: 1 },
   },
   {
     id: 'ord-item-submetralhadora',
@@ -1711,7 +1711,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 1,
     modifiers: [],
-    metadata: { damageFormula: '2d6', critRange: '19/x3', slots: 1, range: 'Curto', element: 'Balístico' },
+    metadata: { damageFormula: '2d6', critRange: '19/x3', slots: 1, range: 'Curto', element: 'Balístico', ammoCapacity: 20 },
   },
   {
     id: 'ord-item-espingarda',
@@ -1721,7 +1721,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 1,
     modifiers: [],
-    metadata: { damageFormula: '4d6', critRange: '20/x3', slots: 2, range: 'Curto', element: 'Balístico' },
+    metadata: { damageFormula: '4d6', critRange: '20/x3', slots: 2, range: 'Curto', element: 'Balístico', ammoCapacity: 6 },
   },
   {
     id: 'ord-item-fuzil-assalto',
@@ -1731,7 +1731,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 2,
     modifiers: [],
-    metadata: { damageFormula: '2d10', critRange: '19/x3', slots: 2, range: 'Médio', element: 'Balístico' },
+    metadata: { damageFormula: '2d10', critRange: '19/x3', slots: 2, range: 'Médio', element: 'Balístico', ammoCapacity: 30 },
   },
   {
     id: 'ord-item-fuzil-precisao',
@@ -1741,7 +1741,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 3,
     modifiers: [],
-    metadata: { damageFormula: '2d10', critRange: '19/x3', slots: 2, range: 'Longo', element: 'Balístico' },
+    metadata: { damageFormula: '2d10', critRange: '19/x3', slots: 2, range: 'Longo', element: 'Balístico', ammoCapacity: 1 },
   },
   // --- Armas Pesadas ---
   {
@@ -1752,7 +1752,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 2,
     modifiers: [],
-    metadata: { damageFormula: '2d12', critRange: '19/x3', slots: 2, range: 'Médio', element: 'Balístico' },
+    metadata: { damageFormula: '2d12', critRange: '19/x3', slots: 2, range: 'Médio', element: 'Balístico', ammoCapacity: 50 },
   },
   {
     id: 'ord-item-lanca-chamas',
@@ -1762,7 +1762,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 3,
     modifiers: [],
-    metadata: { damageFormula: '6d6', critRange: '20/x2', slots: 2, range: 'Curto' },
+    metadata: { damageFormula: '6d6', critRange: '20/x2', slots: 2, range: 'Curto', ammoCapacity: 20 },
   },
   {
     id: 'ord-item-bazuca',
@@ -1772,7 +1772,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 3,
     modifiers: [],
-    metadata: { damageFormula: '10d8', critRange: '20/x2', slots: 2, range: 'Médio' },
+    metadata: { damageFormula: '10d8', critRange: '20/x2', slots: 2, range: 'Médio', ammoCapacity: 1 },
   },
   // --- Proteções e Escudo ---
   {

@@ -1,6 +1,12 @@
 import { SAH_CURSED_ITEM_NAME_KEYS } from './sahParanormalData';
 import { SAH_PARANORMAL_ITEM_NAME_KEYS } from './sahEquipmentData';
 import { getNexGeneralModifiers, getNexProgressionModifiers } from './nexProgression';
+import type { OrdemSeriesRules } from './seriesRules';
+import {
+  getEffectiveClassProgressionNex,
+  isOrdemWornBenefitItem,
+  isSeparateNexAndLevelActive,
+} from './sahSeriesRulesMechanics';
 import {
   CharacterAbility,
   CompendiumEntryData,
@@ -1520,6 +1526,10 @@ export interface OrdemInventoryDerivedEffects {
   equippedVestimentaCount: number;
   maxVestimentas: number;
   vestimentaLimitExceeded: boolean;
+  equippedWornCount: number;
+  maxWornItems: number | null;
+  wornLimitExceeded: boolean;
+  suppressedWornItemIds: string[];
   missingSkillKits: Array<{ skillId: string; skillName: string }>;
   curseCountsByElement: Record<OrdemElement, number>;
   cursePriceByAttr: Record<keyof OrdemAttributes, OrdemCursePriceByAttr | null>;
@@ -1873,7 +1883,9 @@ export function checkOrdemProtectionProficiency(
 export function computeOrdemInventoryDerivedEffects(
   inventory: RPGItem[],
   abilities: CharacterAbility[] = [],
-  sheetData?: Partial<OrdemSheetData>
+  sheetData?: Partial<OrdemSheetData>,
+  seriesRules?: Partial<OrdemSeriesRules> | null,
+  isInCampaign = false
 ): OrdemInventoryDerivedEffects {
   const dynamicModifiers: RuleModifier[] = [];
   const rdMap = new Map<string, { value: number; sources: string[] }>();
@@ -1903,6 +1915,9 @@ export function computeOrdemInventoryDerivedEffects(
   let bestCursedPvBonus = 0;
   let bestCursedPeBonus = 0;
   let equippedVestimentaCount = 0;
+  let equippedWornCount = 0;
+  const maxWornItems = seriesRules?.maxWornItems4 ? 4 : null;
+  const suppressedWornItemIds: string[] = [];
 
   const registerItemSkillBonus = (skillId: string, value: number, source: string) => {
     const k = skillId.toLowerCase().trim();
@@ -2020,8 +2035,19 @@ export function computeOrdemInventoryDerivedEffects(
       }
     }
 
+    // Regra opcional: Limite de 4 Itens Vestidos (SaH Cap. 1, p. 43)
+    const isWornBenefit = isOrdemWornBenefitItem(item);
+    let wornAllowed = true;
+    if (isWornBenefit) {
+      equippedWornCount += 1;
+      if (maxWornItems !== null && equippedWornCount > maxWornItems) {
+        wornAllowed = false;
+        suppressedWornItemIds.push(item.id);
+      }
+    }
+
     // 3. Proteções base + modificações (p. 62)
-    if (kind === 'protection_heavy') {
+    if (kind === 'protection_heavy' && wornAllowed) {
       const hasBlindada = mods.includes('mod-blindada');
       const basePhysRd = hasBlindada ? 5 : 2;
       addRd('Física (B/C/I/P)', basePhysRd, hasBlindada ? `${item.name} [Blindada]` : item.name);
@@ -2030,21 +2056,23 @@ export function computeOrdemInventoryDerivedEffects(
       }
     }
 
-    for (const modId of mods) {
-      const mDef = findOrdemModificationDef(modId);
-      if (!mDef) continue;
-      if (mDef.defenseBonus) {
-        dynamicModifiers.push({
-          id: `dyn-mod-def-${item.id}-${modId}`,
-          targetType: 'defense',
-          targetKey: 'defense',
-          value: mDef.defenseBonus,
-        });
+    if (wornAllowed || !isWornBenefit) {
+      for (const modId of mods) {
+        const mDef = findOrdemModificationDef(modId);
+        if (!mDef) continue;
+        if (mDef.defenseBonus) {
+          dynamicModifiers.push({
+            id: `dyn-mod-def-${item.id}-${modId}`,
+            targetType: 'defense',
+            targetKey: 'defense',
+            value: mDef.defenseBonus,
+          });
+        }
       }
     }
 
     // 4. Acessórios (Utensílio / Vestimenta) — +2 ou +5 Aprimorado + Função Adicional (p. 63-64)
-    if (kind === 'accessory' && vestimentaAllowed && item.accessoryConfig) {
+    if (kind === 'accessory' && vestimentaAllowed && wornAllowed && item.accessoryConfig) {
       const cfg = item.accessoryConfig;
       if (cfg.primarySkill) {
         const val = mods.includes('mod-aprimorado') || cfg.aprimoradoPrimary ? 5 : 2;
@@ -2057,33 +2085,34 @@ export function computeOrdemInventoryDerivedEffects(
     }
 
     // 5. Itens Operacionais e Amaldiçoados Especiais equipados (RD / Bônus fixos)
-    if (ln.includes('traje hazmat')) {
+    if (ln.includes('traje hazmat') && wornAllowed) {
       addRd('Químico', 10, item.name);
     }
-    if (ln.includes('traje de mergulho') && vestimentaAllowed) {
+    if (ln.includes('traje de mergulho') && vestimentaAllowed && wornAllowed) {
       addRd('Químico', 5, item.name);
     }
-    if (ln.includes('traje espacial') && vestimentaAllowed) {
+    if (ln.includes('traje espacial') && vestimentaAllowed && wornAllowed) {
       addRd('Químico', 20, item.name);
     }
     if (ln.includes('bastão policial') || ln.includes('bastao policial')) {
       // O bônus de +1 na Esquiva vem de usar um bastão policial na reação (não acumula com dois bastões)
       dodgeBonus = Math.max(dodgeBonus, 1);
     }
-    if (ln.includes('braçadeira reforçada') || ln.includes('bracadeira reforcada')) {
+    if ((ln.includes('braçadeira reforçada') || ln.includes('bracadeira reforcada')) && wornAllowed) {
       blockRdBonus = Math.max(blockRdBonus, 2);
     }
-    if (ln.includes('amuleto sagrado')) {
+    if (ln.includes('amuleto sagrado') && wornAllowed) {
       const val = mods.includes('mod-aprimorado') ? 5 : 2;
       registerItemSkillBonus('religiao', val, item.name);
       registerItemSkillBonus('vontade', val, item.name);
     }
-    if (ln.includes('pé de morto') || ln.includes('pe de morto')) {
+    if ((ln.includes('pé de morto') || ln.includes('pe de morto')) && wornAllowed) {
       registerItemSkillBonus('furtividade', 5, item.name);
     }
     if (
       (ln.includes('medidor de condição vertebral') || ln.includes('medidor de condicao vertebral')) &&
-      vestimentaAllowed
+      vestimentaAllowed &&
+      wornAllowed
     ) {
       registerItemSkillBonus('fortitude', mods.includes('mod-aprimorado') ? 5 : 2, item.name);
     }
@@ -2095,13 +2124,13 @@ export function computeOrdemInventoryDerivedEffects(
     ) {
       registerItemSkillBonus(item.accessoryConfig.primarySkill, 5, `${item.name} (Aprimorado)`);
     }
-    if (ln.includes('casaco de lodo')) {
+    if (ln.includes('casaco de lodo') && wornAllowed) {
       addRd('Corte/Impacto/Perfuração/Morte', 5, item.name);
     }
-    if (ln.includes('máscara das pessoas nas sombras') || ln.includes('mascara das pessoas nas sombras')) {
+    if ((ln.includes('máscara das pessoas nas sombras') || ln.includes('mascara das pessoas nas sombras')) && wornAllowed) {
       addRd('Conhecimento', 10, item.name);
     }
-    if (ln.includes('jaqueta de veríssimo') || ln.includes('jaqueta de verissimo')) {
+    if ((ln.includes('jaqueta de veríssimo') || ln.includes('jaqueta de verissimo')) && wornAllowed) {
       addRd('Paranormal (Todos)', 15, item.name);
     }
     // Retalho Tenebroso (SaH): no rosto = equipado. -2d20 em perícias sociais e +1 de dano por dia seguido
@@ -2110,7 +2139,7 @@ export function computeOrdemInventoryDerivedEffects(
         dynamicModifiers.push({ id: `dyn-retalho-${sk}-${item.id}`, targetType: 'skill_dice', targetKey: sk, value: -2 });
       }
       const days = Number(item.dailyUses || 0);
-      if (days > 0) {
+      if (days > 0 && wornAllowed) {
         dynamicModifiers.push({ id: `dyn-retalho-dmg-${item.id}`, targetType: 'damage_bonus', targetKey: 'all', value: days });
       }
     }
@@ -2124,6 +2153,7 @@ export function computeOrdemInventoryDerivedEffects(
     }
 
     // 6. Maldições aplicadas em Armas, Proteções e Acessórios
+    const cursePositiveAllowed = !isWornBenefit || wornAllowed;
     for (const c of curses) {
       const cDef = findOrdemCurseDef(c.curseId);
       if (!cDef) continue;
@@ -2136,7 +2166,7 @@ export function computeOrdemInventoryDerivedEffects(
           value: cDef.weaponDefenseBonus,
         });
       }
-      if (cDef.defenseBonus) {
+      if (cDef.defenseBonus && cursePositiveAllowed) {
         if (cDef.group === 'accessory') {
           bestCursedDefenseBonus = Math.max(bestCursedDefenseBonus, cDef.defenseBonus);
         } else {
@@ -2148,20 +2178,20 @@ export function computeOrdemInventoryDerivedEffects(
           });
         }
       }
-      if (cDef.attributeBonus && vestimentaAllowed) {
+      if (cDef.attributeBonus && vestimentaAllowed && cursePositiveAllowed) {
         cursedAttrBonus[cDef.attributeBonus] = Math.max(
           cursedAttrBonus[cDef.attributeBonus] || 0,
           1
         );
       }
-      if (cDef.vitalBonus && vestimentaAllowed) {
+      if (cDef.vitalBonus && vestimentaAllowed && cursePositiveAllowed) {
         if (cDef.vitalBonus.key === 'pv') {
           bestCursedPvBonus = Math.max(bestCursedPvBonus, cDef.vitalBonus.value);
         } else if (cDef.vitalBonus.key === 'pe') {
           bestCursedPeBonus = Math.max(bestCursedPeBonus, cDef.vitalBonus.value);
         }
       }
-      if (cDef.skillBonus) {
+      if (cDef.skillBonus && cursePositiveAllowed) {
         dynamicModifiers.push({
           id: `dyn-curse-sk-${item.id}-${cDef.id}`,
           targetType: 'skill_bonus',
@@ -2169,22 +2199,22 @@ export function computeOrdemInventoryDerivedEffects(
           value: cDef.skillBonus.value,
         });
       }
-      if (cDef.displacementBonus) {
+      if (cDef.displacementBonus && cursePositiveAllowed) {
         displacementBonus += cDef.displacementBonus;
       }
-      if (cDef.ritualDtBonus && vestimentaAllowed) {
+      if (cDef.ritualDtBonus && vestimentaAllowed && cursePositiveAllowed) {
         ritualDtBonus = Math.max(ritualDtBonus, cDef.ritualDtBonus);
       }
-      if (cDef.ignoresLoadPenaltyOnSkill) {
+      if (cDef.ignoresLoadPenaltyOnSkill && cursePositiveAllowed) {
         ignoresLoadPenaltySkills.add(cDef.ignoresLoadPenaltyOnSkill);
       }
-      if (cDef.rdEntries) {
+      if (cDef.rdEntries && cursePositiveAllowed) {
         for (const rde of cDef.rdEntries) {
           const val = kind === 'protection_heavy' && rde.heavyValue ? rde.heavyValue : rde.value;
           addRd(rde.type, val, `${item.name} (${cDef.name})`);
         }
       }
-      if (cDef.id === 'curse-acess-protecao-elemental' && c.chosenElement && vestimentaAllowed) {
+      if (cDef.id === 'curse-acess-protecao-elemental' && c.chosenElement && vestimentaAllowed && cursePositiveAllowed) {
         addRd(c.chosenElement, 10, `${item.name} (Proteção Elemental)`);
       }
     }
@@ -2312,9 +2342,11 @@ export function computeOrdemInventoryDerivedEffects(
     }
   }
 
-  // Monstruoso: Progressão de NEX (SaH p. 98) com o elemento escolhido — efeitos permanentes em perícias
-  if (monstro10 && monstroEl) {
-    const nexVal = Number(sheetData?.nex ?? 5);
+  // Monstruoso OU regra opcional NEX & Experiência (SaH p. 98): Progressão de NEX aplicada na ficha
+  const separateNexActive = isSeparateNexAndLevelActive(sheetData, seriesRules, isInCampaign);
+  const progNex = Number(sheetData?.nex ?? 5);
+  const progEl = monstroEl || String(sheetData?.nexProgElement || sheetData?.affinity || '').toLowerCase();
+  if ((monstro10 && monstroEl) || separateNexActive) {
     // Alterações gerais (25%/35%): atributos já com os ajustes do Monstruoso calculados acima
     const attrValues: Record<string, number> = {};
     for (const k of ['agi', 'for', 'int', 'vig']) {
@@ -2324,16 +2356,21 @@ export function computeOrdemInventoryDerivedEffects(
           .filter((m) => m.targetType === 'attribute' && m.targetKey === k)
           .reduce((s, m) => s + m.value, 0);
     }
-    // O Monstruoso 10% já deixa o personagem treinado em Ocultismo
-    dynamicModifiers.push(...getNexGeneralModifiers(nexVal, monstro10.nexProgChoices, true, attrValues));
-    dynamicModifiers.push(...getNexProgressionModifiers(monstroEl, nexVal));
+    const ocultismoTrained =
+      Boolean(monstro10) ||
+      (sheetData?.skills || []).some((s) => s.id === 'ocultismo' && Number(s.trainingDegree || 0) >= 5);
+    const progChoices = monstro10?.nexProgChoices || sheetData?.nexProgChoices;
+    dynamicModifiers.push(...getNexGeneralModifiers(progNex, progChoices, ocultismoTrained, attrValues));
+    if (progEl) {
+      dynamicModifiers.push(...getNexProgressionModifiers(progEl, progNex));
+    }
   }
   // Racionalidade Inflexível: Intelecto no lugar de Presença para os PE
   if (hasGeneral('sah-pwr-gen-racionalidade-inflexivel', 'racionalidade inflexível')) {
     peKeyAttrCandidates.push('int');
   }
   // Atributo-chave dos PE trocado (Monstruoso 40% / Racionalidade Inflexível): vale só o maior,
-  // num único modificador (diferença para a Presença por grau de NEX) — os efeitos não se acumulam.
+  // num único modificador (diferença para a Presença por grau de NEX/Nível) — os efeitos não se acumulam.
   if (peKeyAttrCandidates.length > 0) {
     const effectiveAttr = (k: string) =>
       Number((sheetData?.attributes as Record<string, number> | undefined)?.[k] ?? 0) +
@@ -2342,8 +2379,13 @@ export function computeOrdemInventoryDerivedEffects(
         .reduce((s, m) => s + m.value, 0);
     const bestPeAttr = Math.max(...peKeyAttrCandidates.map(effectiveAttr));
     if (bestPeAttr > attrPre) {
-      const nexVal = Number(sheetData?.nex ?? 5);
-      const steps = nexVal <= 5 ? 1 : nexVal === 99 ? 20 : Math.max(1, Math.floor(nexVal / 5));
+      const effectiveProgNex = getEffectiveClassProgressionNex(sheetData, seriesRules, isInCampaign);
+      const steps =
+        effectiveProgNex <= 5
+          ? 1
+          : effectiveProgNex === 99
+          ? 20
+          : Math.max(1, Math.floor(effectiveProgNex / 5));
       dynamicModifiers.push({ id: 'dyn-pe-key-attr', targetType: 'vital_max', targetKey: 'pe', value: (bestPeAttr - attrPre) * steps });
     }
   }
@@ -2480,6 +2522,10 @@ export function computeOrdemInventoryDerivedEffects(
     equippedVestimentaCount,
     maxVestimentas,
     vestimentaLimitExceeded: equippedVestimentaCount > maxVestimentas,
+    equippedWornCount,
+    maxWornItems,
+    wornLimitExceeded: maxWornItems !== null && equippedWornCount > maxWornItems,
+    suppressedWornItemIds,
     missingSkillKits,
     curseCountsByElement,
     cursePriceByAttr,

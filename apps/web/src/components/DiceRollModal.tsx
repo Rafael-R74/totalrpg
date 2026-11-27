@@ -487,7 +487,15 @@ export function DiceRollModal({
                         appliedDmg,
                         currentStep + 1
                       );
-                      setSgErrorMsg(ok ? '' : 'PE insuficiente para este disparo.');
+                      setSgErrorMsg(
+                        ok
+                          ? ''
+                          : sg.ammoCountingActive &&
+                            typeof sg.remainingAmmoAfterShot === 'number' &&
+                            sg.remainingAmmoAfterShot <= 0
+                          ? 'Munição esgotada no carregador para este disparo extra.'
+                          : 'PE insuficiente para este disparo.'
+                      );
                     }}
                     className="trpg-btn-secondary border-orange-700! text-orange-100!"
                   >
