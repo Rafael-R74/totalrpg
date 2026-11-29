@@ -2,11 +2,11 @@ import { Router } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { getPacksDir } from '../config';
-import type { TotalRpgContentPack } from '@totalrpg/shared';
 import { prisma } from '../prisma';
 import { authMiddleware, AuthenticatedRequest } from '../middlewares/authMiddleware';
 import {
   getLoadedContentPackState,
+  isValidContentPack,
   saveImportedContentPack,
 } from '../contentPackService';
 import { resetOrdemCompendiumSync } from './compendium';
@@ -34,33 +34,6 @@ contentPackRouter.get('/sigil-font', authMiddleware as any, (_req, res) => {
   return res.sendFile(fontPath);
 });
 
-const VALID_PACK_SECTIONS: Array<keyof TotalRpgContentPack> = [
-  'compendium',
-  'rituals',
-  'equipmentMods',
-  'equipmentCurses',
-  'origins',
-  'classes',
-  'trails',
-  'insanityEffects',
-  'nexProgression',
-  'interludeDishes',
-  'bestiary',
-  'sceneTables',
-  'fieldCraftingRules',
-];
-
-function isValidContentPackBody(body: unknown): body is TotalRpgContentPack {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    return false;
-  }
-  const obj = body as Record<string, unknown>;
-  return VALID_PACK_SECTIONS.some((key) => {
-    const val = obj[key];
-    return val !== undefined && val !== null && typeof val === 'object';
-  });
-}
-
 contentPackRouter.get('/', (_req, res) => {
   return res.json(getLoadedContentPackState());
 });
@@ -80,7 +53,7 @@ contentPackRouter.post('/import', authMiddleware as any, async (req: Authenticat
       });
     }
 
-    if (!isValidContentPackBody(req.body)) {
+    if (!isValidContentPack(req.body)) {
       return res.status(400).json({
         error:
           'Arquivo JSON inválido: inclua ao menos uma seção válida de Content Pack (rituals, compendium, origins, etc.).',
