@@ -40,6 +40,15 @@ import {
   isDeterminationPointsActive,
   isDebilitatingInjuriesActive,
   isPermanentLesoesActive,
+  ORDEM_AGE_BRACKETS,
+  ORDEM_AGE_DISADVANTAGES,
+  computeNarrativeTake10,
+  isNarrativeCombatActive,
+  isNonLethalMadnessActive,
+  isVariedAgeActive,
+  isPlayingWithoutMapActive,
+  meterToZoneLabel,
+  NarrativeActionComplexity,
 } from '@totalrpg/shared';
 
 import { Icon } from '../ui/Icon';
@@ -47,6 +56,7 @@ import { ElementBadge, elementChoiceClasses } from '../ui/ElementBadge';
 import { SourceTagBadge } from '../ui/ContentSourceFilterBar';
 import { SahNexExperiencePanel } from './SahNexExperiencePanel';
 import { SahSheetInjuriesBanner } from './SahInjuriesAndPdControls';
+import { NarrativeAndZonelessBar } from './SahOptionalRulesPanels';
 interface OrdemSheetProps {
   data: OrdemSheetData;
   bonuses: ComputedBonuses;
@@ -87,6 +97,9 @@ interface OrdemSheetProps {
   onOpenSurvivorRecruit?: () => void;
   onConvertMundanoToSurvivor?: () => void;
   onCheckResource?: (amount: number, powerLabel?: string) => boolean;
+  /** Combate Narrativo: PE a mais quando há habilidade aplicada ao teste */
+  narrativePeExtra?: number;
+  onAgeBodyDamage?: (label: string) => void;
   onSpendResource?: (amount: number, extraSceneEffect?: SceneEffect) => boolean;
   onLoseSanity?: (amount: number, reason: string, kind?: 'loss' | 'damage' | 'cost') => void;
   onHealPv?: (amount: number, label?: string) => void;
@@ -144,6 +157,8 @@ export function OrdemSheet({
   onOpenSurvivorRecruit,
   onConvertMundanoToSurvivor,
   onCheckResource,
+  narrativePeExtra = 0,
+  onAgeBodyDamage,
   onSpendResource,
   onLoseSanity,
   onHealPv,
@@ -473,14 +488,23 @@ export function OrdemSheet({
   });
 
   // Limite de PE/turno e DT de Rituais automáticos (v1.3)
-  const peLimitPerTurn = getOrdemPeLimit(classProgNex, safeData.origin, abilities);
-  const ritualPeLimit = getOrdemRitualPeLimit(
-    classProgNex,
-    safeData.origin,
-    abilities,
-    effectivePre,
-    safeData.trail
-  );
+  const basePeLimitPerTurn = getOrdemPeLimit(classProgNex, safeData.origin, abilities);
+  const isEuforiaCatatonica =
+    isNonLethalMadnessActive(seriesRules, Boolean(isInCampaign)) &&
+    safeData.nonLethalMadnessEffect?.key === 'euforia_catatonica';
+  const ageRuleActive = isVariedAgeActive(seriesRules, Boolean(isInCampaign));
+  const peLimitPerTurn = isEuforiaCatatonica ? basePeLimitPerTurn * 2 : basePeLimitPerTurn;
+  const ritualPeLimit =
+    (isEuforiaCatatonica ? 2 : 1) *
+    getOrdemRitualPeLimit(
+      classProgNex,
+      safeData.origin,
+      abilities,
+      effectivePre,
+      safeData.trail
+    );
+  const narrativeCombatActive = isNarrativeCombatActive(seriesRules, Boolean(isInCampaign));
+  const playingWithoutMapActive = isPlayingWithoutMapActive(seriesRules, Boolean(isInCampaign));
   const ritualDT =
     getOrdemRitualDT(
       classProgNex,
@@ -1201,9 +1225,78 @@ export function OrdemSheet({
               }`}
             >
               {effectiveDisplacement}m
+              {playingWithoutMapActive && (
+                <span className="block text-[10px] font-bold text-cyan-300 text-right">
+                  ({meterToZoneLabel(effectiveDisplacement, '7zones')})
+                </span>
+              )}
             </span>
           </div>
         </div>
+
+        {(narrativeCombatActive || playingWithoutMapActive) && (
+          <NarrativeAndZonelessBar
+            narrativeCombatActive={narrativeCombatActive}
+            playingWithoutMapActive={playingWithoutMapActive}
+            complexity={
+              (safeData.narrativeActionComplexity as NarrativeActionComplexity) || 'simple'
+            }
+            onChangeComplexity={(next) =>
+              onChange({ ...safeData, narrativeActionComplexity: next })
+            }
+          />
+        )}
+
+        {ageRuleActive && ((safeData.ageBracket && safeData.ageBracket !== 'jovem') ||
+          (safeData.ageDisadvantages && safeData.ageDisadvantages.length > 0)) && (
+          <div className="rounded-xl border border-amber-800/50 bg-amber-950/15 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-amber-300">
+                Idade Variada:{' '}
+                {ORDEM_AGE_BRACKETS.find((b) => b.id === safeData.ageBracket)?.label ||
+                  safeData.ageBracket}
+              </span>
+              {(safeData.ageDisadvantages || []).map((disId) => {
+                const disDef = ORDEM_AGE_DISADVANTAGES.find((d) => d.id === disId);
+                return (
+                  <span
+                    key={disId}
+                    title={disDef?.effectSummary}
+                    className="px-2 py-0.5 rounded bg-rose-950/60 border border-rose-700/50 text-rose-200 text-[10px] font-semibold"
+                  >
+                    {disDef?.name || disId}
+                  </span>
+                );
+              })}
+            </div>
+            {(safeData.ageDisadvantages || []).includes('tosse') && (
+              <button
+                type="button"
+                onClick={() => onRoll('Tosse (Peso da Idade — 1 gera acesso)', 1, 6, 0)}
+                className="px-2.5 py-1 rounded bg-rose-800/70 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+              >
+                Tosse: Rolar 1d6
+              </button>
+            )}
+            {onAgeBodyDamage &&
+              ['gota', 'pulmao_ruim']
+                .filter((id) => (safeData.ageDisadvantages || []).includes(id))
+                .map((id) => {
+                  const nm = ORDEM_AGE_DISADVANTAGES.find((d) => d.id === id)?.name || id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => onAgeBodyDamage(nm)}
+                      title="Rola 1d6 e desconta dos PV"
+                      className="px-2.5 py-1 rounded bg-rose-800/70 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      {nm}: sofrer 1d6 PV
+                    </button>
+                  );
+                })}
+          </div>
+        )}
 
         {/* Painel Visual de Ações Especiais de Defesa (Reação • 1x/Rodada, Cap. 4 p. 88) */}
         <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-3 flex flex-col gap-2.5">
@@ -2299,6 +2392,15 @@ export function OrdemSheet({
                 }
               }
 
+              if (
+                peToSpend > 0 &&
+                narrativePeExtra > 0 &&
+                !['fortitude', 'reflexos', 'vontade', 'iniciativa'].includes(skill.id)
+              ) {
+                peToSpend += narrativePeExtra;
+                suffixParts.push(`Complexidade +${narrativePeExtra} PE`);
+              }
+
               if ((peToSpend > 0 || sceneEffectToAdd) && onSpendResource) {
                 if (!onSpendResource(peToSpend, sceneEffectToAdd)) {
                   setArmedOriginId(null);
@@ -2529,6 +2631,14 @@ export function OrdemSheet({
                         <span className="text-[10px] font-mono text-emerald-400">
                           [Efeito: {extraDice !== 0 ? `${extraDice > 0 ? '+' : ''}${extraDice}d20 ` : ''}
                           {autoBonus !== 0 ? `${autoBonus > 0 ? '+' : ''}${autoBonus}` : ''}]
+                        </span>
+                      )}
+                      {narrativeCombatActive && (
+                        <span
+                          className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-950/60 text-cyan-200 border border-cyan-800/60"
+                          title="Escolher 10 no Combate Narrativo (10 + bônus + 3 × dados extras)"
+                        >
+                          Escolher 10: {computeNarrativeTake10(rawDiceCount, totalBonus)}
                         </span>
                       )}
                     </div>

@@ -103,6 +103,33 @@ import {
   calculateOrdemBasePdMax,
   INJURY_ATTRIBUTE_LABELS,
   OrdemDebilitatingInjury,
+  adjustSleepMultiplierForSonoRuim,
+  doesOcultistaLearnRitualAtStep,
+  getFieldRitualStudyDt,
+  getLockedPreparedRitualsPe,
+  isComplexCastingActive,
+  isComprehensionLimitsActive,
+  getComprehensionLimitsMode,
+  isNonLethalMadnessActive,
+  isNarrativeCombatActive,
+  NarrativeActionComplexity,
+  NARRATIVE_ACTION_COMPLEXITY_INFO,
+  isResoluteInspirationActive,
+  isUnknownRitualsActive,
+  isVariedAgeActive,
+  isNexZeroRuleActive,
+  getAgeBracketDef,
+  getOrdemRitualDT,
+  parseOrdemRitualForms,
+  ORDEM_NON_LETHAL_MADNESS_TABLE,
+  resolveNonLethalMadness1d6,
+  OrdemNonLethalMadnessState,
+  ResolvedParanormalDisaster,
+  OrdemPreparedRitualEntry,
+  ResoluteInspirationEntry,
+  OrdemComplexCastProgress,
+  OrdemAttributes,
+  buildOrdemCharacter,
 } from '@totalrpg/shared';
 import {
   FullCharacterResponse,
@@ -118,6 +145,16 @@ import { OrdemSheet } from './OrdemSheet';
 import { TormentaSheet } from './TormentaSheet';
 import { SheetExtras } from './SheetExtras';
 import { SahSurvivorRecruitModal, SahSurvivorStageModal } from './SahSurvivorModals';
+import {
+  SahComplexCastingModal,
+  ComplexCastingResolutionPayload,
+  ComplexCastData,
+} from './SahComplexCastingModal';
+import {
+  MundanoAgentTrainingModal,
+  NonLethalMadnessPanel,
+  ResoluteInspirationPanel,
+} from './SahOptionalRulesPanels';
 import { SahFieldCraftingPanel } from './SahFieldCraftingPanel';
 import { SahPdVitalPanel } from './SahInjuriesAndPdControls';
 import { SeriesRulesDialog } from '../dm/SeriesRulesDialog';
@@ -226,6 +263,8 @@ interface SheetContainerProps {
   externalHorrorScene?: HorrorSceneState | null;
 }
 
+const COMPLEX_CAST_CONDITION_ID = 'cond-complex-cast';
+
 export function SheetContainer({
   characterId,
   currentUserId,
@@ -290,7 +329,18 @@ export function SheetContainer({
     effectivePdMax: number;
     isMonstruoso75Plus: boolean;
     isMonstruoso99: boolean;
-  }>({ pdActive: false, effectivePdMax: 1, isMonstruoso75Plus: false, isMonstruoso99: false });
+    effectivePeMax: number;
+    madnessActive: boolean;
+    complexActive: boolean;
+  }>({
+    pdActive: false,
+    effectivePdMax: 1,
+    isMonstruoso75Plus: false,
+    isMonstruoso99: false,
+    effectivePeMax: 1,
+    madnessActive: false,
+    complexActive: false,
+  });
 
   function withNormalizedTempMaxes(
     prevChar: FullCharacterResponse,
@@ -354,6 +404,102 @@ export function SheetContainer({
       dyingTurns: dyingTurnsOf(raw),
       deathAt: deathAtOf(raw),
     });
+  }
+
+  /**
+   * Regras de PE/PD que valem para qualquer caminho da ficha:
+   * - PE/PD presos em rituais preparados não voltam até o ritual ser liberado;
+   * - Euforia Catatônica não recupera PE/PD e deixa o personagem atordoado para sempre ao chegar a 0.
+   */
+  function withResourceLocks(
+    prevChar: FullCharacterResponse,
+    nextChar: FullCharacterResponse
+  ): FullCharacterResponse {
+    const ctx = latestPdContextRef.current;
+    if (nextChar.system !== 'ordem-paranormal') return nextChar;
+    const prevRaw = (prevChar.sheetData || {}) as Record<string, any>;
+    const nextRaw = (nextChar.sheetData || {}) as Record<string, any>;
+    const euforia =
+      ctx.madnessActive && prevRaw.nonLethalMadnessEffect?.key === 'euforia_catatonica' &&
+      nextRaw.nonLethalMadnessEffect?.key === 'euforia_catatonica';
+    const locked = ctx.complexActive ? getLockedPreparedRitualsPe(nextRaw as OrdemSheetData) : 0;
+    if (!euforia && locked <= 0) return nextChar;
+    const peOf = (c: FullCharacterResponse) => c.vitals.find((v) => v.id === 'pe');
+    const prevPe = peOf(prevChar);
+    const nextPe = peOf(nextChar);
+    // Evolução (o máximo cresceu) não é recuperação
+    const grew =
+      prevRaw.nex !== nextRaw.nex ||
+      prevRaw.level !== nextRaw.level ||
+      prevRaw.characterClass !== nextRaw.characterClass ||
+      (prevPe && nextPe && prevPe.max !== nextPe.max);
+    let vitals = nextChar.vitals;
+    let raw = nextRaw;
+    if (!grew) {
+      if (!ctx.pdActive && prevPe && nextPe && nextPe.current > prevPe.current) {
+        const limit = euforia
+          ? prevPe.current
+          : Math.max(prevPe.current, Math.min(nextPe.current, Math.max(0, ctx.effectivePeMax - locked)));
+        vitals = vitals.map((v) => (v.id === 'pe' ? { ...v, current: limit } : v));
+      }
+      if (ctx.pdActive) {
+        const prevPd = clampPdCurrent(prevRaw.pdCurrent, ctx.effectivePdMax);
+        const nextPd = clampPdCurrent(nextRaw.pdCurrent, ctx.effectivePdMax);
+        if (nextPd > prevPd) {
+          const limit = euforia
+            ? prevPd
+            : Math.max(prevPd, Math.min(nextPd, Math.max(0, ctx.effectivePdMax - locked)));
+          if (limit !== nextPd) {
+            raw = {
+              ...raw,
+              pdCurrent: limit,
+              ...(isPdBelowHalf(limit, ctx.effectivePdMax) && prevRaw.pdMentalState
+                ? { pdMentalState: prevRaw.pdMentalState }
+                : {}),
+            };
+          }
+        }
+      }
+    }
+    if (euforia && !raw.nonLethalMadnessEffect?.catatonic) {
+      const cur = ctx.pdActive
+        ? clampPdCurrent(raw.pdCurrent, ctx.effectivePdMax)
+        : vitals.find((v) => v.id === 'pe')?.current ?? 1;
+      if (cur <= 0) {
+        raw = withCatatonia(raw, 'Euforia Catatônica');
+      }
+    }
+    return raw === nextRaw && vitals === nextChar.vitals
+      ? nextChar
+      : { ...nextChar, vitals, sheetData: raw as any };
+  }
+
+  /** Condição oficial (com os modificadores do compêndio). */
+  function officialCondition(
+    name: string,
+    extra: Partial<ActiveCondition> & { description: string }
+  ): ActiveCondition {
+    const def = ORDEM_COMPENDIUM_ENTRIES.find((e) => e.category === 'condition' && e.name === name);
+    return {
+      id: `cond-${name.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      modifiers: def?.modifiers || [],
+      ...extra,
+    };
+  }
+
+  function withCatatonia(raw: Record<string, any>, source: string): Record<string, any> {
+    const conds: ActiveCondition[] = Array.isArray(raw.conditions) ? raw.conditions : [];
+    return {
+      ...raw,
+      nonLethalMadnessEffect: { ...raw.nonLethalMadnessEffect, catatonic: true },
+      conditions: conds.some((c) => c.name === 'Atordoado' && !c.endsWithScene && !c.roundsLeft)
+        ? conds
+        : [
+            ...conds.filter((c) => c.name !== 'Atordoado'),
+            officialCondition('Atordoado', { description: `${source}: catatonia permanente.` }),
+          ],
+    };
   }
 
   /**
@@ -448,7 +594,8 @@ export function SheetContainer({
     const base = latestCharacterRef.current;
     if (!base) return null;
     const rawNext = updater(base);
-    const normalized = withNormalizedTempMaxes(base, rawNext);
+    const unlocked = isEditModeRef.current ? rawNext : withResourceLocks(base, rawNext);
+    const normalized = withNormalizedTempMaxes(base, unlocked);
     // Em modo de edição (ajuste manual da ficha) a regra dos 0 PV não dispara.
     const nextChar = shouldAutoSave ? withZeroHpRule(base, normalized) : normalized;
     latestCharacterRef.current = nextChar;
@@ -483,6 +630,19 @@ export function SheetContainer({
   const [tradeQuantity, setTradeQuantity] = useState<number>(1);
   const [isTransferring, setIsTransferring] = useState(false);
 
+  const hasResoluteDeadOnSheet = Boolean(
+    character?.system === 'ordem-paranormal' &&
+      (character?.sheetData as any)?.deathAt &&
+      (character?.campaign as any)?.seriesRules?.resoluteInspiration
+  );
+  useEffect(() => {
+    if (character?.campaignId && tradeAllies.length === 0 && hasResoluteDeadOnSheet) {
+      fetchCampaignTradeTargets(character.campaignId)
+        .then((data) => setTradeAllies(data.characters.filter((c) => c.id !== character.id)))
+        .catch(() => {});
+    }
+  }, [character?.campaignId, character?.id, hasResoluteDeadOnSheet, tradeAllies.length]);
+
   // Estados de Ordem Paranormal v1.3: Insanidade, Interlúdio e Evolução Guiada de NEX
   const [insanityEffectText, setInsanityEffectText] = useState<string | null>(null);
   const [isInterludeModalOpen, setIsInterludeModalOpen] = useState(false);
@@ -513,6 +673,15 @@ export function SheetContainer({
   const [interludeParanormalNewPart, setInterludeParanormalNewPart] = useState(true);
 
   const [isNexEvolutionOpen, setIsNexEvolutionOpen] = useState(false);
+  const [complexCastModalState, setComplexCastModalState] = useState<{
+    mode: 'known' | 'unknown';
+    ritual?: CharacterAbility | null;
+    formMode?: 'normal' | 'discente' | 'verdadeiro';
+  } | null>(null);
+  const [isMundanoTrainingOpen, setIsMundanoTrainingOpen] = useState(false);
+  const [fieldStudyRitualId, setFieldStudyRitualId] = useState<string>('');
+  const [fieldStudyUseSeal, setFieldStudyUseSeal] = useState<boolean>(false);
+  const [fieldStudyFound, setFieldStudyFound] = useState<boolean>(false);
   const [evoSourceFilter, setEvoSourceFilter] = useState<string[]>([]);
   const [evoTrailBook, setEvoTrailBook] = useState<string>('ordem-base');
   const [evoTrailId, setEvoTrailId] = useState<string>('');
@@ -549,6 +718,7 @@ export function SheetContainer({
     sanLost: number;
     permSanLost: number;
     isMedoRitual?: boolean;
+    complexOutcome?: 'ok' | 'failed' | 'prepared' | 'free';
     effectAppliedText?: string;
     damageFormulaToRoll?: string;
     healingFormulaToRoll?: string;
@@ -1262,7 +1432,30 @@ export function SheetContainer({
     effectivePdMax: pdState.effectivePdMax,
     isMonstruoso75Plus: pdState.isMonstruoso75Plus,
     isMonstruoso99: pdState.isMonstruoso99,
+    effectivePeMax: Math.max(
+      1,
+      (character.vitals.find((v) => v.id === 'pe')?.max || 0) + (bonuses.vitalMax['pe'] || 0)
+    ),
+    madnessActive: isNonLethalMadnessActive(campaignSeriesRules, Boolean(campaign)),
+    complexActive: isComplexCastingActive(campaignSeriesRules, Boolean(campaign)),
   };
+  const narrativeComplexity: NarrativeActionComplexity = isNarrativeCombatActive(
+    campaignSeriesRules,
+    Boolean(campaign)
+  )
+    ? ((rawSheet.narrativeActionComplexity as NarrativeActionComplexity) || 'simple')
+    : 'simple';
+  const narrativePeExtra = NARRATIVE_ACTION_COMPLEXITY_INFO[narrativeComplexity].abilityPeExtra;
+  const activeMadness = isNonLethalMadnessActive(campaignSeriesRules, Boolean(campaign))
+    ? (rawSheet.nonLethalMadnessEffect as OrdemNonLethalMadnessState | null | undefined)
+    : null;
+  const ageRuleActive = isVariedAgeActive(campaignSeriesRules, Boolean(campaign));
+  const ageAttrCap = (k: keyof OrdemAttributes, fallback: number) =>
+    ageRuleActive ? Math.min(fallback, getAgeBracketDef(rawSheet.ageBracket).attrCaps[k] ?? fallback) : fallback;
+  const isAttrBlockedByAge = (k: keyof OrdemAttributes) =>
+    ageRuleActive &&
+    Boolean(getAgeBracketDef(rawSheet.ageBracket).blocksPhysicalAttrIncrease) &&
+    (k === 'agi' || k === 'for' || k === 'vig');
   // Possuído (SaH): Pontos de Possessão
   const possessionInfo = getPossessionInfo(
     character.system === 'ordem-paranormal' ? (rawSheet as any) : null,
@@ -1371,6 +1564,32 @@ export function SheetContainer({
       hasAfortunadoAffinity,
       ritualEffectPayload
     );
+  }
+
+  /**
+   * Combate Narrativo: a complexidade marcada vale só para o próximo teste de ataque ou perícia
+   * (defesas e iniciativa não contam) e volta a "simples" logo depois.
+   */
+  function takeNarrativeDiceDelta(label: string): number {
+    if (narrativeComplexity === 'simple') return 0;
+    const isTest =
+      label.startsWith('Acerto:') ||
+      (label.startsWith('Perícia:') &&
+        !/^Perícia: (Fortitude|Reflexos|Vontade|Iniciativa)/.test(label));
+    if (!isTest) return 0;
+    const info = NARRATIVE_ACTION_COMPLEXITY_INFO[narrativeComplexity];
+    applyLocalCharacterUpdate(
+      (base) => ({
+        ...base,
+        sheetData: {
+          ...((base.sheetData || {}) as Record<string, any>),
+          narrativeActionComplexity: 'simple',
+        } as any,
+      }),
+      true
+    );
+    showHoverToast(`${info.label} aplicada (${info.diceDelta}d20). Voltou para Ação Simples.`);
+    return info.diceDelta;
   }
 
   // kind: 'damage' = dano mental; 'loss' = outra perda; 'cost' = custo de habilidade/item
@@ -1921,6 +2140,9 @@ export function SheetContainer({
           lesaoCheckPending: false,
           lesaoCheckedInScene: false,
           sceneEffects: [],
+          conditions: Array.isArray(baseRaw.conditions)
+            ? baseRaw.conditions.filter((c: ActiveCondition) => !c.endsWithScene)
+            : [],
           // Rituais sustentados terminam junto com a cena
           ...(Array.isArray(baseRaw.abilities)
             ? {
@@ -2062,13 +2284,19 @@ export function SheetContainer({
       parareligiosidade?: string;
       sahChoice?: string;
       primeiraAdaga?: boolean;
+      /** Conjuração Complexa / ritual preparado: teste e custos já resolvidos */
+      complex?: ComplexCastData;
     }
   ) {
     if (!character) return;
+    const complex = castOptions?.complex;
+    const castCost = complex ? complex.cost : form.totalCost;
+    // Na Conjuração Complexa, falhar (ou só guardar o ritual) paga os custos sem aplicar o efeito
+    const applyEffects = !complex || (complex.passed && !complex.prepare);
     const usePoderDoFlagelo = Boolean(castOptions?.usePoderDoFlagelo);
     const pvBar = character.vitals.find((b) => b.id === 'pv');
     const peBar = character.vitals.find((b) => b.id === 'pe');
-    const pvCostFlagelo = usePoderDoFlagelo ? form.totalCost * 2 : 0;
+    const pvCostFlagelo = usePoderDoFlagelo ? castCost * 2 : 0;
 
     if (usePoderDoFlagelo) {
       if (pvBar && pvBar.current < pvCostFlagelo) {
@@ -2078,32 +2306,35 @@ export function SheetContainer({
         return;
       }
     } else if (pdActive) {
-      if (pdState.pdCurrent + pdState.tempPd < form.totalCost) {
+      if (pdState.pdCurrent + pdState.tempPd < castCost) {
         showHoverToast(
-          `PD insuficientes para conjurar ${ritual.name} (${form.label})! Necessário: ${form.totalCost} PD (Atual: ${pdState.pdCurrent + pdState.tempPd} PD).`
+          `PD insuficientes para conjurar ${ritual.name} (${form.label})! Necessário: ${castCost} PD (Atual: ${pdState.pdCurrent + pdState.tempPd} PD).`
         );
         return;
       }
-    } else if (peBar && peBar.current + tempPe < form.totalCost) {
+    } else if (peBar && peBar.current + tempPe < castCost) {
       showHoverToast(
-        `PE insuficiente para conjurar ${ritual.name} (${form.label})! Necessário: ${form.totalCost} PE (Atual: ${peBar.current + tempPe} PE).`
+        `PE insuficiente para conjurar ${ritual.name} (${form.label})! Necessário: ${castCost} PE (Atual: ${peBar.current + tempPe} PE).`
       );
       return;
     }
 
     const preAttrForLimit = Number(rawSheet.attributes?.pre ?? 1) + (bonuses.attributes['pre'] || 0);
-    const ritualPeTurnLimit = getOrdemRitualPeLimit(
-      levelOrNex,
-      rawSheet.origin,
-      characterAbilities,
-      preAttrForLimit,
-      rawSheet.trail
+    const ritualPeTurnLimit = getEffectiveTurnPeLimit(
+      getOrdemRitualPeLimit(
+        levelOrNex,
+        rawSheet.origin,
+        characterAbilities,
+        preAttrForLimit,
+        rawSheet.trail
+      )
     );
     if (
+      !complex &&
       hasActiveInitiativeOrder &&
-      form.totalCost > 0 &&
-      !(peSpentThisTurn === 0 && form.totalCost <= 2) &&
-      peSpentThisTurn + form.totalCost > ritualPeTurnLimit
+      castCost > 0 &&
+      !(peSpentThisTurn === 0 && castCost <= 2) &&
+      peSpentThisTurn + castCost > ritualPeTurnLimit
     ) {
       showHoverToast(
         `Limite de PE por turno para rituais atingido (${peSpentThisTurn}/${ritualPeTurnLimit} PE)!`
@@ -2111,8 +2342,8 @@ export function SheetContainer({
       return;
     }
 
-    if (hasActiveInitiativeOrder && form.totalCost > 0) {
-      setPeSpentThisTurn((prev) => prev + form.totalCost);
+    if (hasActiveInitiativeOrder && castCost > 0) {
+      setPeSpentThisTurn((prev) => prev + castCost);
     }
 
     const ritualDef = findOrdemRitualDef(ritual.id) || findOrdemRitualDef(ritual.name);
@@ -2126,18 +2357,20 @@ export function SheetContainer({
     const isMedoRitual = ritualElementLower === 'medo';
 
     // 1. Calcula DT e bônus de Ocultismo e Ritual Potente antes de montar os efeitos e rolagens
-    const dt = 20 + form.totalCost;
+    const dt = complex ? complex.dt : 20 + castCost;
     const intAttr = Number(rawSheet.attributes?.int ?? 1) + (bonuses.attributes['int'] || 0);
     const ocultismoSkill = (rawSheet.skills || []).find((s: any) => s.id === 'ocultismo');
     // Olhar Sinistro (Ocultista, SaH): Presença no lugar de Intelecto em Ocultismo
     const ocultismoAttr = getOrdemOcultismoAttr(characterAbilities, intAttr, preAttrForLimit);
-    const ocultismoDice =
-      ocultismoAttr.value + bonuses.skillDiceAll + (bonuses.skillDice['ocultismo'] || 0);
-    const ocultismoMod =
-      Number(ocultismoSkill?.trainingDegree ?? 0) +
-      Number(ocultismoSkill?.otherModifier ?? 0) +
-      bonuses.skillBonusAll +
-      (bonuses.skillBonus['ocultismo'] || 0);
+    const ocultismoDice = complex
+      ? complex.ocultismoDice
+      : ocultismoAttr.value + bonuses.skillDiceAll + (bonuses.skillDice['ocultismo'] || 0);
+    const ocultismoMod = complex
+      ? complex.ocultismoMod
+      : Number(ocultismoSkill?.trainingDegree ?? 0) +
+        Number(ocultismoSkill?.otherModifier ?? 0) +
+        bonuses.skillBonusAll +
+        (bonuses.skillBonus['ocultismo'] || 0);
 
     const hasRitualPotente = characterAbilities.some(
       (ab) =>
@@ -2154,7 +2387,8 @@ export function SheetContainer({
     const effectNotes: string[] = [];
     const isAmaldicoarArma = ritual.name.toLowerCase().includes('amaldiçoar arma');
     const isSustainedForm = Boolean(
-      (form.duration || ritualDef?.duration || '').toLowerCase().includes('sustentad')
+      applyEffects &&
+        (form.duration || ritualDef?.duration || '').toLowerCase().includes('sustentad')
     );
     const recurringInfo = getRecurringRitualInfo(ritualDefId, form, ritualPotenteBonus);
 
@@ -2341,6 +2575,12 @@ export function SheetContainer({
       }
     }
 
+    if (complex && effectType === 'damage' && effectFormula) {
+      effectFormula = addExtraDiceToFormula(effectFormula, complex.extraDamageDice);
+    }
+    let preparedCatalystDice = 0;
+    const preparedCatalystNotes: string[] = [];
+
     // Catalisadores Ritualísticos (SaH p. 44): precisam ser do elemento do ritual e são consumidos
     const consumedCatalystIds: string[] = [];
     const skippedCatalysts: string[] = [];
@@ -2361,6 +2601,7 @@ export function SheetContainer({
           continue;
         }
         effectFormula = addOneDieToFormula(effectFormula);
+        preparedCatalystDice += 1;
       }
       if (type === 'prolongador' && (isSustainedForm || castDuration.includes('instant'))) {
         skippedCatalysts.push(`${label}: não funciona em ritual instantâneo ou sustentado`);
@@ -2368,6 +2609,7 @@ export function SheetContainer({
       }
       consumedCatalystIds.push(item.id);
       effectNotes.push(`${label}: ${CATALYST_INFO[type].effect}`);
+      preparedCatalystNotes.push(`${label}: ${CATALYST_INFO[type].effect}`);
     }
     // Parareligiosidade (Exorcista 65%): efeito de catalisador sem item (o +2 PE já está no custo)
     const paraType = castOptions?.parareligiosidade as keyof typeof CATALYST_INFO | undefined;
@@ -2393,12 +2635,28 @@ export function SheetContainer({
     // Rituais do Sobrevivendo ao Horror: resumo do efeito (e escolha feita no diálogo)
     const sahNote = describeSahRitualCast(ritualDefId, form.mode, castOptions?.sahChoice);
     if (sahNote) effectNotes.unshift(sahNote);
+    if (complex) effectNotes.push(...complex.notes);
+    if (!applyEffects) {
+      nextSceneEffects = [...activeSceneEffects];
+      nextTempHp = Number(rawSheet.tempHp || 0);
+      effectType = undefined;
+      effectFormula = undefined;
+      effectLabel = undefined;
+      effectNotes.length = 0;
+      effectNotes.push(
+        complex?.passed
+          ? `${ritual.name} guardado para depois. Os ${pdActive ? 'PD' : 'PE'} gastos só voltam a ser recuperáveis quando ele for liberado.`
+          : 'A conjuração falhou: o ritual não funcionou, mas os custos foram pagos.'
+      );
+    }
+    const healPv = applyEffects ? complex?.healPv || 0 : complex?.passed ? complex.healPv || 0 : 0;
+    const spentItemIds = [...consumedCatalystIds, ...(complex?.consumedItemIds || [])];
 
     const ritualEffectPayload: RitualEffectRollPayload = {
       ritualId: ritual.id,
       ritualName: ritual.name,
       formLabel: form.label,
-      peSpent: usePoderDoFlagelo ? 0 : form.totalCost,
+      peSpent: usePoderDoFlagelo ? 0 : castCost,
       pvSpent: (usePoderDoFlagelo ? pvCostFlagelo : 0) + adagaPvLoss || undefined,
       custoParanormalDt: dt,
       effectType,
@@ -2418,8 +2676,30 @@ export function SheetContainer({
     let sanLost = 0;
     let permSanLost = 0;
 
-    if (isMedoRitual) {
-      sanLost = form.totalCost;
+    if (complex) {
+      ocultismoRolls.push(...complex.ocultismoRolls);
+      ocultismoTotal = complex.ocultismoTotal;
+      passed = complex.passed;
+      failedByFiveOrMore = !passed && dt - ocultismoTotal >= 5;
+      sanLost = complex.sanLost;
+      permSanLost = complex.permSanLost;
+      if (!complex.free) {
+        triggerCharacterRoll(
+          `Conjuração Complexa${complex.isUnknown ? ' (ritual desconhecido)' : ''} (Ocultismo DT ${dt}) — ${ritual.name} [${form.label}]`,
+          ocultismoDice,
+          20,
+          ocultismoMod,
+          false,
+          false,
+          ocultismoRolls,
+          undefined,
+          undefined,
+          undefined,
+          ritualEffectPayload
+        );
+      }
+    } else if (isMedoRitual) {
+      sanLost = castCost;
       permSanLost = form.mode === 'verdadeiro' ? 3 : form.mode === 'discente' ? 2 : 1;
     } else {
       const numD20 = getOrdemDiceRollCount(ocultismoDice);
@@ -2431,7 +2711,7 @@ export function SheetContainer({
       ocultismoTotal = keptRoll + ocultismoMod;
       passed = ocultismoTotal >= dt;
       failedByFiveOrMore = !passed && dt - ocultismoTotal >= 5;
-      sanLost = passed ? 0 : form.totalCost;
+      sanLost = passed ? 0 : castCost;
       permSanLost = failedByFiveOrMore ? 1 : 0;
 
       // Dispara a rolagem oficial de Ocultismo no Modal já carregando o botão do Efeito do Ritual (se houver)!
@@ -2477,9 +2757,9 @@ export function SheetContainer({
 
       let remPe = 0;
       if (!usePoderDoFlagelo && !pdActive) {
-        const absorbedPe = Math.min(bTempPe, form.totalCost);
+        const absorbedPe = Math.min(bTempPe, castCost);
         bTempPe = Math.max(0, bTempPe - absorbedPe);
-        remPe = form.totalCost - absorbedPe;
+        remPe = castCost - absorbedPe;
       }
 
       let pdFieldsAfterCast: Record<string, any> = {};
@@ -2491,8 +2771,8 @@ export function SheetContainer({
           tempPdMax: Number(baseRaw.tempPdMax || 0),
           mentalState: baseRaw.pdMentalState || pdState.mentalState,
         };
-        if (!usePoderDoFlagelo && form.totalCost > 0) {
-          workPd = applyPdSpend(workPd, form.totalCost);
+        if (!usePoderDoFlagelo && castCost > 0) {
+          workPd = applyPdSpend(workPd, castCost);
         }
         const totalPdLoss = sanLost + permSanLost;
         if (totalPdLoss > 0) {
@@ -2515,8 +2795,10 @@ export function SheetContainer({
       }
 
       const vitalsAfterCast = base.vitals.map((bar) => {
-        if (bar.id === 'pv' && (usePoderDoFlagelo || adagaPvLoss > 0)) {
-          return { ...bar, current: Math.max(0, bar.current - pvCostFlagelo - adagaPvLoss) };
+        if (bar.id === 'pv' && (usePoderDoFlagelo || adagaPvLoss > 0 || healPv > 0)) {
+          const afterCost = Math.max(0, bar.current - pvCostFlagelo - adagaPvLoss);
+          const effPvMax = Math.max(1, bar.max + (bonuses.vitalMax['pv'] || 0));
+          return { ...bar, current: Math.max(afterCost, Math.min(effPvMax, afterCost + healPv)) };
         }
         if (bar.id === 'pe' && !pdActive && remPe > 0) {
           return { ...bar, current: Math.max(0, bar.current - remPe) };
@@ -2540,9 +2822,9 @@ export function SheetContainer({
 
       const baseInventory = (base.inventory || []) as RPGItem[];
       const inventoryAfterCast =
-        consumedCatalystIds.length > 0
+        spentItemIds.length > 0
           ? baseInventory.flatMap((it) =>
-              !consumedCatalystIds.includes(it.id)
+              !spentItemIds.includes(it.id)
                 ? [it]
                 : (it.quantity ?? 1) > 1
                 ? [{ ...it, quantity: (it.quantity ?? 1) - 1 }]
@@ -2561,6 +2843,33 @@ export function SheetContainer({
           tempHp: bTempHp,
           tempPe: bTempPe,
           sceneEffects: updatedEffects,
+          ...(complex
+            ? {
+                complexCastProgress: complex.free ? baseRaw.complexCastProgress ?? null : null,
+                conditions: complex.free
+                  ? baseRaw.conditions
+                  : (Array.isArray(baseRaw.conditions) ? baseRaw.conditions : []).filter(
+                      (c: ActiveCondition) => c.id !== COMPLEX_CAST_CONDITION_ID
+                    ),
+                preparedRituals: [
+                  ...(Array.isArray(baseRaw.preparedRituals) ? baseRaw.preparedRituals : []).filter(
+                    (e: OrdemPreparedRitualEntry) => e.id !== complex.releaseEntryId
+                  ),
+                  ...(complex.prepare && complex.passed
+                    ? [
+                        {
+                          ...complex.prepare,
+                          peLocked: usePoderDoFlagelo ? 0 : castCost,
+                          extraDamageDice:
+                            complex.extraDamageDice + preparedCatalystDice,
+                          notes: [...complex.notes, ...preparedCatalystNotes],
+                          sahChoice: castOptions?.sahChoice,
+                        },
+                      ]
+                    : []),
+                ],
+              }
+            : {}),
         },
       };
     }, true);
@@ -2569,7 +2878,7 @@ export function SheetContainer({
     setRitualCastSummaryModal({
       ritualName: ritual.name,
       formLabel: form.label,
-      peSpent: usePoderDoFlagelo ? 0 : form.totalCost,
+      peSpent: usePoderDoFlagelo ? 0 : castCost,
       pvSpent: (usePoderDoFlagelo ? pvCostFlagelo : 0) + adagaPvLoss || undefined,
       dt,
       ocultismoRolls,
@@ -2579,7 +2888,16 @@ export function SheetContainer({
       failedByFiveOrMore,
       sanLost,
       permSanLost,
-      isMedoRitual,
+      isMedoRitual: isMedoRitual && !complex,
+      complexOutcome: complex
+        ? complex.free
+          ? 'free'
+          : complex.passed
+          ? complex.prepare
+            ? 'prepared'
+            : 'ok'
+          : 'failed'
+        : undefined,
       effectAppliedText: effectNotes.length > 0 ? effectNotes.join(' • ') : undefined,
       damageFormulaToRoll: effectType === 'damage' ? effectFormula : undefined,
       healingFormulaToRoll: effectType === 'healing' ? effectFormula : undefined,
@@ -2587,14 +2905,22 @@ export function SheetContainer({
 
     logSheetActivity({
       category: 'ability',
-      summary: `Conjurou ${ritual.name} [${form.label}]${
+      summary: `${
+        complex?.free
+          ? 'Liberou (ritual preparado)'
+          : complex && !complex.passed
+          ? 'Falhou ao conjurar'
+          : complex?.prepare
+          ? 'Preparou'
+          : 'Conjurou'
+      } ${ritual.name}${complex && !complex.free ? ' (Conjuração Complexa)' : ''} [${form.label}]${
         consumedCatalystIds.length > 0
           ? ` com ${consumedCatalystIds.length} catalisador${consumedCatalystIds.length > 1 ? 'es' : ''}`
           : ''
       }`,
       costText: usePoderDoFlagelo
         ? `-${pvCostFlagelo} PV`
-        : `-${form.totalCost} ${pdActive ? 'PD' : 'PE'}`,
+        : `-${castCost} ${pdActive ? 'PD' : 'PE'}`,
       details: pdActive
         ? isMedoRitual
           ? `Invocando o Medo: -${sanLost + permSanLost} PD`
@@ -2614,10 +2940,621 @@ export function SheetContainer({
     });
   }
 
+  function addExtraDiceToFormula(formula: string | undefined, extraDiceCount: number): string | undefined {
+    if (!formula || extraDiceCount <= 0) return formula;
+    let out = formula;
+    for (let i = 0; i < extraDiceCount; i++) {
+      out = addOneDieToFormula(out);
+    }
+    return out;
+  }
+
+  function getRitualDtFor(element: string): number {
+    const pre = Number(rawSheet.attributes?.pre ?? 1) + (bonuses.attributes['pre'] || 0);
+    return (
+      getOrdemRitualDT(
+        levelOrNex,
+        pre,
+        rawSheet.trail,
+        characterAbilities,
+        rawSheet.origin,
+        element,
+        activeSceneEffects
+      ) + (bonuses.ritualDtBonus || 0)
+    );
+  }
+
+  /** Confere os recursos antes do teste. Devolve o aviso ou null se pode conjurar. */
+  function checkComplexCastCost(cost: number, usePv: boolean, limit: number): string | null {
+    if (!character) return 'Ficha não carregada.';
+    if (usePv) {
+      const pv = character.vitals.find((b) => b.id === 'pv')?.current ?? 0;
+      if (pv < cost * 2) return `PV insuficientes: precisa de ${cost * 2}, tem ${pv}.`;
+    } else {
+      const unit = pdActive ? 'PD' : 'PE';
+      const have = pdActive
+        ? pdState.pdCurrent + pdState.tempPd
+        : (character.vitals.find((b) => b.id === 'pe')?.current ?? 0) + tempPe;
+      if (have < cost) return `${unit} insuficientes: precisa de ${cost}, tem ${have}.`;
+    }
+    if (
+      hasActiveInitiativeOrder &&
+      !(peSpentThisTurn === 0 && cost <= 2) &&
+      peSpentThisTurn + cost > limit
+    ) {
+      return `Limite por turno: já gastou ${peSpentThisTurn} de ${limit}.`;
+    }
+    return null;
+  }
+
+  function handleResolveComplexCast(payload: ComplexCastingResolutionPayload) {
+    const { ritual, form, stage1Effects } = payload;
+    const def = findOrdemRitualDef(ritual.id) || findOrdemRitualDef(ritual.name);
+    const hasResistance = Boolean(form.resistance || def?.resistance);
+    const notes: string[] = [];
+    let healPv = 0;
+    if (payload.passed) {
+      if (stage1Effects.includes('sangue_heal')) {
+        healPv = Math.floor(Math.random() * 6) + 1 + (Math.floor(Math.random() * 6) + 1);
+        notes.push(`Símbolo de Sangue: +${healPv} PV`);
+      }
+      if (payload.ritualDtBonus > 0) {
+        const el = form.element || ritual.element || def?.element || '';
+        notes.push(`Símbolo de Morte: DT ${getRitualDtFor(el) + payload.ritualDtBonus}`);
+      }
+      if (stage1Effects.includes('sangue_bleed') && hasResistance) notes.push('Quem falhar na resistência fica Sangrando');
+      if (stage1Effects.includes('morte_penalty') && hasResistance) notes.push('Quem falhar na resistência sofre −2 em testes na cena');
+      if (stage1Effects.includes('energia_dazzle') && hasResistance) notes.push('Quem falhar na resistência fica Ofuscado');
+      if (stage1Effects.includes('energia_move')) notes.push('+1 ação de movimento no próximo turno');
+    }
+    handleCastOrdemRitual(ritual, form, {
+      usePoderDoFlagelo: payload.usePoderDoFlagelo,
+      catalystItemIds: payload.consumedCatalystItemId ? [payload.consumedCatalystItemId] : [],
+      sahChoice: payload.sahChoice,
+      complex: {
+        passed: payload.passed,
+        ocultismoTotal: payload.ocultismoTotal,
+        ocultismoRolls: payload.ocultismoRolls,
+        ocultismoDice: payload.ocultismoDice,
+        ocultismoMod: payload.ocultismoMod,
+        dt: payload.ocultismoDt,
+        cost: payload.effectivePeCost,
+        sanLost: payload.sanLost,
+        permSanLost: payload.permSanLost,
+        extraDamageDice: payload.extraDamageDice,
+        healPv,
+        notes: payload.prepare ? notes.filter((n) => !n.startsWith('Símbolo de Sangue') && !n.startsWith('+1 ação')) : notes,
+        consumedItemIds: payload.consumedComponentItemId ? [payload.consumedComponentItemId] : [],
+        isUnknown: payload.isUnknownRitual,
+        prepare: payload.prepare || undefined,
+      },
+    });
+    if (payload.passed && !payload.prepare && payload.removeOwnConditionId) {
+      applyLocalCharacterUpdate((base) => {
+        const baseRaw = (base.sheetData || {}) as Record<string, any>;
+        return {
+          ...base,
+          sheetData: {
+            ...baseRaw,
+            conditions: (baseRaw.conditions || []).filter(
+              (c: ActiveCondition) => c.id !== payload.removeOwnConditionId
+            ),
+          },
+        };
+      });
+    }
+  }
+
+  function handleApplyParanormalDisaster(disaster: ResolvedParanormalDisaster, ritualName: string) {
+    if (!character) return;
+    let extraDesc = disaster.description;
+    const rdOf = (types: string[]) =>
+      bonuses.damageResistances
+        .filter((r) => types.some((t) => r.type.toLowerCase().includes(t.toLowerCase())))
+        .reduce((best, r) => Math.max(best, r.value), 0);
+
+    // Dano mental: passa pela mesma regra da ficha (SAN ou PD)
+    if (disaster.mentalDamageFormula) {
+      const res = rollDiceFormulaLocally(disaster.mentalDamageFormula);
+      const taken = Math.max(0, res.total - rdOf(['Mental']));
+      extraDesc += ` (rolou ${res.total}; sofreu ${taken} de dano mental)`;
+      if (taken > 0) handleLoseSanity(taken, `Desastre paranormal: ${disaster.title}`, 'damage');
+    }
+    let pvLoss = 0;
+    if (disaster.elementalDamageFormula) {
+      const res = rollDiceFormulaLocally(disaster.elementalDamageFormula);
+      pvLoss = Math.max(0, res.total - rdOf([String(disaster.elementalDamageType), 'Geral', 'Paranormal']));
+      extraDesc += ` (rolou ${res.total}; sofreu ${pvLoss} de dano de ${disaster.elementalDamageType})`;
+    }
+
+    applyLocalCharacterUpdate((base) => {
+      const baseRaw = (base.sheetData || {}) as Record<string, any>;
+      const attrs = { ...(baseRaw.attributes || {}) };
+      if (disaster.attrLoss) {
+        attrs[disaster.attrLoss] = Math.max(0, Number(attrs[disaster.attrLoss] ?? 1) - 1);
+      }
+      const tempAbsorb = Math.min(Number(baseRaw.tempHp || 0), pvLoss);
+      const conds: ActiveCondition[] = Array.isArray(baseRaw.conditions) ? [...baseRaw.conditions] : [];
+      const condName = disaster.sceneConditionName;
+      if (condName) {
+        conds.push(
+          officialCondition(condName, {
+            description: `Desastre paranormal (${ritualName}), até o fim da cena.`,
+            endsWithScene: true,
+          })
+        );
+      }
+      return {
+        ...base,
+        vitals: base.vitals.map((v) =>
+          v.id !== 'pv'
+            ? v
+            : {
+                ...v,
+                current: disaster.instantDeath ? 0 : Math.max(0, v.current - (pvLoss - tempAbsorb)),
+              }
+        ),
+        sheetData: {
+          ...baseRaw,
+          tempHp: Number(baseRaw.tempHp || 0) - tempAbsorb,
+          attributes: attrs,
+          conditions: conds,
+          ...(disaster.instantDeath ? { deathAt: Date.now() } : {}),
+        },
+      };
+    }, true);
+
+    showHoverToast(`Desastre paranormal (${disaster.title}): ${extraDesc}`);
+    logSheetActivity({
+      category: 'condition',
+      summary: `Desastre paranormal (${disaster.title}) ao tentar ${ritualName}`,
+      details: extraDesc,
+      tone: 'danger',
+    });
+  }
+
+  /** Guarda a etapa atual. Enquanto conjura, o personagem fica desprevenido. */
+  function handleSaveComplexCastProgress(progress: OrdemComplexCastProgress | null) {
+    applyLocalCharacterUpdate((base) => {
+      const baseRaw = (base.sheetData || {}) as Record<string, any>;
+      const others: ActiveCondition[] = (Array.isArray(baseRaw.conditions) ? baseRaw.conditions : []).filter(
+        (c: ActiveCondition) => c.id !== COMPLEX_CAST_CONDITION_ID
+      );
+      const alreadyUnaware = others.some((c) => c.name === 'Desprevenido');
+      return {
+        ...base,
+        sheetData: {
+          ...baseRaw,
+          complexCastProgress: progress,
+          conditions:
+            progress && !alreadyUnaware
+              ? [
+                  ...others,
+                  officialCondition('Desprevenido', {
+                    id: COMPLEX_CAST_CONDITION_ID,
+                    description: `Conjurando ${progress.ritualName}.`,
+                  }),
+                ]
+              : others,
+        } as any,
+      };
+    }, true);
+  }
+
+  function getSkillRollParts(skillId: string, attrKey: keyof OrdemAttributes) {
+    const sk = (rawSheet.skills || []).find((x: any) => x.id === skillId);
+    const attrVal = Number(rawSheet.attributes?.[attrKey] ?? 1) + (bonuses.attributes[attrKey] || 0);
+    return {
+      dice: attrVal + bonuses.skillDiceAll + (bonuses.skillDice[skillId] || 0),
+      mod:
+        Number(sk?.trainingDegree ?? 0) +
+        Number(sk?.otherModifier ?? 0) +
+        bonuses.skillBonusAll +
+        (bonuses.skillBonus[skillId] || 0),
+    };
+  }
+
+  function rollPreparedD20(dice: number): { rolls: number[]; kept: number } {
+    const rolls = Array.from({ length: getOrdemDiceRollCount(dice) }, () => Math.floor(Math.random() * 20) + 1);
+    return { rolls, kept: dice <= 0 ? Math.min(...rolls) : Math.max(...rolls) };
+  }
+
+  /** Concentração (OPRPG p. 119): falhar interrompe a conjuração. */
+  function handleConcentrationCheck(dt: number, ritualName: string): boolean {
+    const { dice, mod } = getSkillRollParts('vontade', 'pre');
+    const { rolls, kept } = rollPreparedD20(dice);
+    const total = kept + mod;
+    triggerCharacterRoll(`Concentração — Vontade DT ${dt} (${ritualName})`, dice, 20, mod, false, false, rolls);
+    const ok = total >= dt;
+    if (!ok) handleSaveComplexCastProgress(null);
+    showHoverToast(
+      ok
+        ? `Concentração mantida (${total} vs DT ${dt}).`
+        : `Concentração perdida (${total} vs DT ${dt}): a conjuração precisa recomeçar do zero.`
+    );
+    return ok;
+  }
+
+  function handleReleasePreparedRitual(entryId: string) {
+    const entry = ((rawSheet.preparedRituals || []) as OrdemPreparedRitualEntry[]).find((e) => e.id === entryId);
+    if (!entry) return;
+    const ability = entry.ritual || characterAbilities.find((a) => a.id === entry.ritualId);
+    const form =
+      entry.form ||
+      (ability
+        ? parseOrdemRitualForms(ability.name, ability.description, ability.cost || 1, ability.damageFormula, {
+            ritualId: ability.id,
+            element: ability.element,
+            abilities: characterAbilities,
+          })[0]
+        : undefined);
+    if (!ability || !form) {
+      showHoverToast('Não foi possível localizar o ritual preparado.');
+      return;
+    }
+    handleCastOrdemRitual(ability, form, {
+      sahChoice: entry.sahChoice,
+      complex: {
+        passed: true,
+        free: true,
+        releaseEntryId: entry.id,
+        ocultismoTotal: 0,
+        ocultismoRolls: [],
+        ocultismoDice: 0,
+        ocultismoMod: 0,
+        dt: 0,
+        cost: 0,
+        sanLost: 0,
+        permSanLost: 0,
+        extraDamageDice: entry.extraDamageDice || 0,
+        healPv: 0,
+        notes: entry.notes || [],
+        consumedItemIds: [],
+      },
+    });
+  }
+
+  /** Escolhe (ou cura, com null) o efeito de Loucura Não Letal. */
+  function handleSetMadness(key: OrdemNonLethalMadnessState['key'] | null) {
+    const odd = () => (Math.floor(Math.random() * 6) + 1) % 2 === 1;
+    let label = '';
+    applyLocalCharacterUpdate((base) => {
+      const raw = (base.sheetData || {}) as Record<string, any>;
+      const abilitiesNow: CharacterAbility[] = Array.isArray(raw.abilities) ? raw.abilities : [];
+      const prev = raw.nonLethalMadnessEffect as OrdemNonLethalMadnessState | null | undefined;
+      if (!key) {
+        label = 'Loucura curada pelo mestre';
+        const haveIds = new Set(abilitiesNow.map((a) => a.id));
+        const savedSkills = prev?.savedSkills || [];
+        return {
+          ...base,
+          sheetData: {
+            ...raw,
+            nonLethalMadnessEffect: null,
+            abilities: [...abilitiesNow, ...(prev?.savedAbilities || []).filter((a) => !haveIds.has(a.id))],
+            skills: (raw.skills || []).map((sk: OrdemSkill) => {
+              const saved = savedSkills.find((x) => x.id === sk.id);
+              return saved ? { ...sk, trainingDegree: Math.max(sk.trainingDegree, saved.trainingDegree) } : sk;
+            }),
+            proficiencies: Array.from(new Set([...(raw.proficiencies || []), ...(prev?.savedProficiencies || [])])),
+            conditions: prev?.catatonic
+              ? (raw.conditions || []).filter((c: ActiveCondition) => !c.description?.includes('catatonia permanente'))
+              : raw.conditions || [],
+          } as any,
+        };
+      }
+      const def = ORDEM_NON_LETHAL_MADNESS_TABLE.find((d) => d.key === key);
+      if (!def || prev) return base;
+      label = `Loucura Não Letal: ${def.name}`;
+      const state: OrdemNonLethalMadnessState = { roll: def.roll, key: def.key, name: def.name, checksCount: 0 };
+      if (key !== 'amnesia_paranormal') {
+        return { ...base, sheetData: { ...raw, nonLethalMadnessEffect: state } as any };
+      }
+      const classPowerNames = new Set(
+        ORDEM_COMPENDIUM_ENTRIES.filter(
+          (e) => e.category === 'power' && /-pwr-(comb|esp|ocu)/.test(e.id)
+        ).map((e) => e.name.trim().toLowerCase())
+      );
+      const isClassPower = (a: CharacterAbility) =>
+        a.category !== 'origem' &&
+        (/-pwr-(comb|esp|ocu)/.test(a.id) ||
+          classPowerNames.has(a.name.replace(/\s*\(.*\)\s*$/, '').trim().toLowerCase()));
+      const lostSkills = ((raw.skills || []) as OrdemSkill[]).filter((sk) => sk.trainingDegree > 0 && odd());
+      const lostProfs = ((raw.proficiencies || []) as string[]).filter(() => odd());
+      state.savedAbilities = abilitiesNow.filter(isClassPower);
+      state.savedSkills = lostSkills;
+      state.savedProficiencies = lostProfs;
+      state.forgottenSkillIds = lostSkills.map((sk) => sk.name);
+      state.forgottenProficiencies = lostProfs;
+      return {
+        ...base,
+        sheetData: {
+          ...raw,
+          nonLethalMadnessEffect: state,
+          abilities: abilitiesNow.filter((a) => !isClassPower(a)),
+          skills: (raw.skills || []).map((sk: OrdemSkill) =>
+            lostSkills.some((x) => x.id === sk.id) ? { ...sk, trainingDegree: 0 } : sk
+          ),
+          proficiencies: (raw.proficiencies || []).filter((p: string) => !lostProfs.includes(p)),
+        } as any,
+      };
+    }, true);
+    if (label) {
+      showHoverToast(label);
+      logSheetActivity({ category: 'condition', summary: label, tone: key ? 'danger' : 'success' });
+    }
+  }
+
+  function handleNonLethalMadnessSceneRoll(kind: 'euforia_loss' | 'will_check' | 'd6_check') {
+    if (!character) return;
+    const eff = activeMadness;
+    if (!eff) return;
+
+    if (kind === 'euforia_loss') {
+      const loss = Math.floor(Math.random() * 10) + 1;
+      // A trava da Euforia (withResourceLocks) aplica a catatonia ao chegar a 0
+      applyLocalCharacterUpdate((base) => {
+        const baseRaw = (base.sheetData || {}) as Record<string, any>;
+        if (pdActive) {
+          const cur = clampPdCurrent(baseRaw.pdCurrent, pdState.effectivePdMax);
+          return { ...base, sheetData: { ...baseRaw, pdCurrent: Math.max(0, cur - loss) } as any };
+        }
+        return {
+          ...base,
+          vitals: base.vitals.map((v) => (v.id === 'pe' ? { ...v, current: Math.max(0, v.current - loss) } : v)),
+        };
+      }, true);
+      showHoverToast(`Euforia Catatônica: -${loss} ${pdActive ? 'PD' : 'PE'} no início da cena.`);
+      return;
+    }
+
+    if (kind === 'will_check') {
+      const dt = 20 + eff.checksCount * 5;
+      const { dice, mod } = getSkillRollParts('vontade', 'pre');
+      const { rolls, kept } = rollPreparedD20(dice);
+      const total = kept + mod;
+      triggerCharacterRoll(`${eff.name} — Vontade DT ${dt}`, dice, 20, mod, false, false, rolls);
+      const catatonic = eff.key === 'alucinacoes' && dt - total >= 5;
+      applyLocalCharacterUpdate((base) => {
+        const baseRaw = (base.sheetData || {}) as Record<string, any>;
+        const nextRaw = {
+          ...baseRaw,
+          nonLethalMadnessEffect: { ...baseRaw.nonLethalMadnessEffect, checksCount: eff.checksCount + 1 },
+        };
+        return {
+          ...base,
+          sheetData: (catatonic ? withCatatonia(nextRaw, 'Alucinações') : nextRaw) as any,
+        };
+      }, true);
+      showHoverToast(
+        total >= dt
+          ? `${eff.name}: resistiu (${total} vs DT ${dt}).`
+          : catatonic
+          ? `${eff.name}: falhou por 5 ou mais (${total} vs DT ${dt}). Fica Atordoado para sempre.`
+          : eff.key === 'alucinacoes'
+          ? `${eff.name}: falhou (${total} vs DT ${dt}). Perde o 1º turno com a alucinação.`
+          : `${eff.name}: falhou (${total} vs DT ${dt}). Ataca todos que estiver vendo.`
+      );
+      return;
+    }
+
+    const d6 = Math.floor(Math.random() * 6) + 1;
+    triggerCharacterRoll(`${eff.name} — 1d6 (ímpar = efeito)`, 1, 6, 0, false, false, [d6]);
+    showHoverToast(
+      d6 % 2 === 0
+        ? `${eff.name}: ${d6}, sem efeito.`
+        : eff.key === 'culpa_sua'
+        ? `${eff.name}: ${d6}! Precisa atacar ${eff.targetAllyName || 'o aliado odiado'}.`
+        : `${eff.name}: ${d6}! Gasta o turno inteiro atacando a si mesmo.`
+    );
+  }
+
+  /** Gota e Pulmão Ruim: 1d6 de dano ao usar o corpo. */
+  function handleAgeBodyDamage(label: string) {
+    const dmg = Math.floor(Math.random() * 6) + 1;
+    handleTakePvDamage(dmg, label);
+  }
+
+  function handleStudyFieldRitual(ritualId: string, sealItemId: string | null, interludeKey: string) {
+    if (!character) return;
+    const entry = (compendiumEntries.length > 0 ? compendiumEntries : ORDEM_COMPENDIUM_ENTRIES).find(
+      (e) => e.id === ritualId && e.category === 'spell'
+    );
+    if (!entry) return;
+    const circle = Number(entry.metadata?.circle || 1);
+    const dt = getFieldRitualStudyDt(circle);
+    const intVal = Number(rawSheet.attributes?.int ?? 1) + (bonuses.attributes['int'] || 0);
+    const preVal = Number(rawSheet.attributes?.pre ?? 1) + (bonuses.attributes['pre'] || 0);
+    const dice =
+      getOrdemOcultismoAttr(characterAbilities, intVal, preVal).value +
+      bonuses.skillDiceAll +
+      (bonuses.skillDice['ocultismo'] || 0);
+    const { mod } = getSkillRollParts('ocultismo', 'int');
+    const { rolls, kept } = rollPreparedD20(dice);
+    const total = kept + mod;
+    const passed = total >= dt;
+
+    triggerCharacterRoll(
+      `Estudar Ritual: ${entry.name} (${circle}º círculo) — Ocultismo DT ${dt}`,
+      dice,
+      20,
+      mod,
+      false,
+      false,
+      rolls
+    );
+
+    const studied = applyLocalCharacterUpdate((base) => {
+      const baseRaw = (base.sheetData || {}) as Record<string, any>;
+      const prevCount =
+        baseRaw.fieldStudy?.key === interludeKey ? Number(baseRaw.fieldStudy?.count || 0) : 0;
+      const prevAbs: CharacterAbility[] = Array.isArray(baseRaw.abilities) ? baseRaw.abilities : [];
+      return {
+        ...base,
+        inventory: (base.inventory || []).flatMap((it: RPGItem) =>
+          it.id !== sealItemId
+            ? [it]
+            : (it.quantity ?? 1) > 1
+            ? [{ ...it, quantity: (it.quantity ?? 1) - 1 }]
+            : []
+        ) as any,
+        sheetData: {
+          ...baseRaw,
+          // Gravado na ficha: fechar e reabrir o interlúdio não devolve a ação
+          fieldStudy: { key: interludeKey, count: prevCount + 1 },
+          abilities: passed
+            ? [
+                ...prevAbs,
+                {
+                  id: `rit-field-${entry.id}`,
+                  name: entry.name,
+                  category: 'ritual' as const,
+                  cost: entry.cost || getOrdemCircleBaseCost(circle),
+                  element: entry.metadata?.element,
+                  description: entry.description,
+                  damageFormula: entry.metadata?.damageFormula,
+                  isActive: false,
+                  modifiers: entry.modifiers || [],
+                },
+              ]
+            : prevAbs,
+          nex:
+            passed && separateNexActive ? Math.min(99, Number(baseRaw.nex ?? 0) + circle) : baseRaw.nex,
+        },
+      };
+    }, false);
+    if (studied) handleSaveSheet(studied);
+
+    const sealText = sealItemId ? ' O selo foi destruído.' : '';
+    showHoverToast(
+      passed
+        ? `Sucesso (${total} vs DT ${dt}): ${entry.name} aprendido.${sealText}`
+        : `Falhou (${total} vs DT ${dt}) ao estudar ${entry.name}.${sealText} Pode tentar de novo gastando outra ação.`
+    );
+  }
+
+  function handleCompleteMundanoTraining(params: {
+    nextClassId: 'combatente' | 'especialista' | 'ocultista';
+    bonusAttr: keyof OrdemAttributes;
+    trainedSkillIds: string[];
+    chosenRitualIds: string[];
+  }) {
+    if (!character) return;
+    const prevAttrs = (rawSheet.attributes || { agi: 1, for: 1, int: 1, pre: 1, vig: 1 }) as OrdemAttributes;
+    const prevVal = Number(prevAttrs[params.bonusAttr] ?? 1);
+    const nextAttrs: OrdemAttributes = {
+      ...prevAttrs,
+      [params.bonusAttr]: Math.max(prevVal, Math.min(ageAttrCap(params.bonusAttr, 3), prevVal + 1)),
+    };
+    const clsDef = ORDEM_CLASSES.find((c) => c.id === params.nextClassId) || ORDEM_CLASSES[0];
+    // Só a lista de habilidades e proficiências da classe vem daqui; o resto da ficha é mantido
+    const built = buildOrdemCharacter({
+      originId: String(rawSheet.origin || 'academico'),
+      characterClass: params.nextClassId,
+      attributes: nextAttrs,
+      trainedSkillIds: params.trainedSkillIds,
+      chosenRitualIds: params.nextClassId === 'ocultista' ? params.chosenRitualIds : [],
+      nex: 5,
+      patent: 'Recruta',
+      originMeta: rawSheet.originMeta,
+    });
+    const gain = {
+      combatente: { pv: 12, pe: 1, san: 4 },
+      especialista: { pv: 8, pe: 2, san: 8 },
+      ocultista: { pv: 4, pe: 3, san: 12 },
+    }[params.nextClassId];
+    // Vigor e Presença que subiram também contam nos PV e PE iniciais
+    gain.pv += nextAttrs.vig - Number(prevAttrs.vig ?? 1);
+    gain.pe += nextAttrs.pre - Number(prevAttrs.pre ?? 1);
+
+    const nextChar = applyLocalCharacterUpdate((base) => {
+      const baseRaw = (base.sheetData || {}) as Record<string, any>;
+      const prevAbs: CharacterAbility[] = Array.isArray(baseRaw.abilities) ? baseRaw.abilities : [];
+      const haveNames = new Set(prevAbs.map((a) => a.name));
+      const added = (built.sheetData.abilities || []).filter(
+        (ab) => (ab.id.startsWith('cls-') || ab.category === 'ritual') && !haveNames.has(ab.name)
+      );
+      const nextRaw = {
+        ...baseRaw,
+        characterClass: params.nextClassId,
+        nex: Math.max(5, Number(baseRaw.nex || 0)),
+        patent: !baseRaw.patent || baseRaw.patent === 'Mundano' ? 'Recruta' : baseRaw.patent,
+        attributes: nextAttrs,
+        skills: (baseRaw.skills || []).map((sk: OrdemSkill) =>
+          params.trainedSkillIds.includes(sk.id) ? { ...sk, trainingDegree: Math.max(5, sk.trainingDegree) } : sk
+        ),
+        proficiencies: Array.from(
+          new Set([...(baseRaw.proficiencies || []), ...(built.sheetData.proficiencies || [])])
+        ),
+        abilities: [...prevAbs, ...added],
+      };
+      const nextBonuses = calculateActiveBonuses(
+        'ordem-paranormal',
+        5,
+        nextRaw.abilities,
+        base.inventory || [],
+        baseRaw.conditions || [],
+        baseRaw.sceneEffects || [],
+        nextRaw as Partial<OrdemSheetData>,
+        campaign ? campaignSeriesRules : undefined,
+        Boolean(campaign)
+      );
+      return {
+        ...base,
+        vitals: base.vitals.map((v) => {
+          const d = v.id === 'pv' ? gain.pv : v.id === 'pe' ? gain.pe : v.id === 'san' ? gain.san : 0;
+          return d > 0 ? { ...v, max: v.max + d, current: v.current + d } : v;
+        }),
+        sheetData: {
+          ...nextRaw,
+          ...getPdGrowthPatch(
+            baseRaw as Partial<OrdemSheetData>,
+            bonuses,
+            nextRaw as Partial<OrdemSheetData>,
+            nextBonuses,
+            campaignSeriesRules,
+            Boolean(campaign)
+          ),
+        } as any,
+      };
+    }, false);
+    setIsMundanoTrainingOpen(false);
+    if (nextChar) handleSaveSheet(nextChar);
+    showHoverToast(`Treinamento concluído! ${character.name} agora é ${clsDef.name} (NEX 5%).`);
+  }
+
+  /** Na ficha do jogador: o pedido vai para o registro da mesa e o mestre aplica pelo Escudo. */
+  function handleApplyResoluteToAllyOnSheet(
+    allyId: string,
+    entry: ResoluteInspirationEntry,
+    rollValue: number,
+    healNumbers?: { pv: number; peOrPd: number }
+  ) {
+    const targetName = tradeAllies.find((t) => t.id === allyId)?.name || 'Aliado';
+    const heal = healNumbers
+      ? ` (+${healNumbers.pv} PV, +${healNumbers.peOrPd} ${pdActive ? 'PD' : 'PE'})`
+      : '';
+    showHoverToast(`Pedido enviado ao mestre: ${entry.name} para ${targetName}${heal}.`);
+    logSheetActivity({
+      category: 'ability',
+      summary: `Inspiração Resoluta: ${entry.name} para ${targetName}${heal}. Mestre, aplique pelo Escudo.`,
+      details: `1d10 = ${rollValue}. ${entry.summary}`,
+      tone: 'warning',
+    });
+  }
+
+  function getEffectiveTurnPeLimit(baseLimit: number): number {
+    return activeMadness?.key === 'euforia_catatonica'
+      ? baseLimit * 2
+      : baseLimit;
+  }
+
   function checkTurnPeLimitAllowed(amount: number, powerLabel?: string): boolean {
     if (!character || character.system !== 'ordem-paranormal' || amount <= 0) return true;
     if (!hasActiveInitiativeOrder) return true;
-    const peTurnLimit = getOrdemPeLimit(levelOrNex, rawSheet.origin, characterAbilities);
+    const peTurnLimit = getEffectiveTurnPeLimit(
+      getOrdemPeLimit(levelOrNex, rawSheet.origin, characterAbilities)
+    );
     // Regra Oficial (p. 23, Limite de PE): um personagem sempre pode usar uma habilidade em seu custo mínimo (ex.: 2 PE em NEX 5%), mesmo que isso exceda seu limite, desde que ainda não tenha gasto PE no turno.
     if (peSpentThisTurn === 0 && amount <= 2) {
       return true;
@@ -3303,20 +4240,33 @@ export function SheetContainer({
     const charOriginId = charOriginObj?.id || '';
     const upgradesPrecariousSleep =
       charOriginId === 'explorador' || charOriginId === 'mateiro';
-    const effectiveSleepComfort =
+    const hasSonoRuim = Boolean(
+      ageRuleActive && Array.isArray(rawSheet.ageDisadvantages) &&
+        rawSheet.ageDisadvantages.includes('sono_ruim')
+    );
+    const baseSleepComfort =
       interludeComfort === 0.5 && upgradesPrecariousSleep ? 1 : interludeComfort;
+    const effectiveSleepComfort = adjustSleepMultiplierForSonoRuim(
+      baseSleepComfort as 0.5 | 1 | 2 | 3,
+      hasSonoRuim
+    );
+    const isEuforiaCatatonica =
+      activeMadness?.key === 'euforia_catatonica';
+    const lockedPreparedPe = getLockedPreparedRitualsPe(rawSheet as OrdemSheetData);
 
     const peLimit = getOrdemPeLimit(levelOrNex, rawSheet.origin, characterAbilities);
-    const sleepBaseRecovery = Math.max(1, Math.floor(peLimit * effectiveSleepComfort));
+    const sleepBaseRecovery =
+      effectiveSleepComfort <= 0 ? 0 : Math.max(1, Math.floor(peLimit * effectiveSleepComfort));
     const relaxBaseRecovery = Math.max(1, Math.floor(peLimit * interludeComfort));
 
     const dishes = [interludeDish, interludeSecondDish].filter(Boolean);
     const extraPv =
       dishes.filter((d) => d === 'nutritivo').length * (interludeSleep ? peLimit : 0);
     // Jogando sem Sanidade: dormir recupera apenas PV, então o prato energético não rende PD
-    const extraPe = pdActive
-      ? 0
-      : dishes.filter((d) => d === 'energetico').length * (interludeSleep ? peLimit : 0);
+    const extraPe =
+      pdActive || isEuforiaCatatonica
+        ? 0
+        : dishes.filter((d) => d === 'energetico').length * (interludeSleep ? peLimit : 0);
     const hasNotebookInInv = (character.inventory || []).some((it) =>
       /notebook|tablet/i.test(it.name)
     );
@@ -3324,14 +4274,20 @@ export function SheetContainer({
     const favoritoCount = dishes.filter((d) => d === 'favorito').length;
     const extraSan =
       (pdActive ? 0 : favoritoCount * (interludeRelax ? 2 : 0)) + notebookSan;
-    const tempPdFromFavorito = pdActive ? favoritoCount * 2 : 0;
+    const tempPdFromFavorito = pdActive && !isEuforiaCatatonica ? favoritoCount * 2 : 0;
 
     // Antecipar Vitalidade: com cargas, o sono não recupera PV (pratos continuam valendo)
     const anteciparSleep = interludeSleep ? getAnteciparVitalidadeSleep(characterAbilities) : null;
     const pvGain = (interludeSleep && !anteciparSleep ? sleepBaseRecovery : 0) + extraPv;
-    const peGain = pdActive ? extraPe : (interludeSleep ? sleepBaseRecovery : 0) + extraPe;
-    const sanGain = (interludeRelax ? relaxBaseRecovery : 0) + extraSan;
-    const pdGain = pdActive ? peGain + sanGain : 0;
+    const peGain = isEuforiaCatatonica
+      ? 0
+      : pdActive
+      ? extraPe
+      : (interludeSleep ? sleepBaseRecovery : 0) + extraPe;
+    const sanGain = isEuforiaCatatonica && pdActive
+      ? 0
+      : (interludeRelax ? relaxBaseRecovery : 0) + extraSan;
+    const pdGain = isEuforiaCatatonica ? 0 : pdActive ? peGain + sanGain : 0;
 
     const summaryParts: string[] = [];
     if (pdActive) {
@@ -3611,7 +4567,11 @@ export function SheetContainer({
           return { ...bar, current: Math.min(effectiveMax, bar.current + pvGain) };
         }
         if (bar.id === 'pe' && !pdActive) {
-          const afterGain = Math.min(effectiveMax, bar.current + peGain);
+          const recoverableMax = Math.max(0, effectiveMax - lockedPreparedPe);
+          const afterGain =
+            bar.current >= recoverableMax
+              ? bar.current
+              : Math.min(recoverableMax, bar.current + peGain);
           return { ...bar, current: Math.max(0, afterGain - sealPeCost) };
         }
         if (bar.id === 'san' && !pdActive) {
@@ -3635,10 +4595,11 @@ export function SheetContainer({
         let workTempPd = Number(baseRaw.tempPd || 0) + tempPdFromFavorito;
         let workTempPdMax = Math.max(Number(baseRaw.tempPdMax || 0), workTempPd);
         if (pdGain > 0) {
+          const recoverablePdMax = pdState.effectivePdMax;
           const rec = applyPdRecovery(
             { pdCurrent: workPd, mentalState: workPdState },
             pdGain,
-            pdState.effectivePdMax,
+            recoverablePdMax,
             { isMonstruoso75Plus: pdState.isMonstruoso75Plus }
           );
           workPd = rec.pdCurrent;
@@ -3721,6 +4682,7 @@ export function SheetContainer({
           interludeBonusDice: nextBonusDice,
           pendingInterlude: null,
           interludeMedicineUsedKey: null,
+          fieldStudy: null,
           ...(anteciparSleep && Array.isArray(baseRaw.abilities)
             ? {
                 abilities: (baseRaw.abilities as CharacterAbility[]).map((a) =>
@@ -3972,7 +4934,11 @@ export function SheetContainer({
     setEvoSkillTrainingPowerIds([]);
     setEvoPowerSearch('');
     setEvoPowerElementFilter('ALL');
-    setEvoAttrKey('agi');
+    setEvoAttrKey(
+      (['agi', 'for', 'int', 'pre', 'vig'] as const).find(
+        (k) => !isAttrBlockedByAge(k) && Number(rawSheet.attributes?.[k] ?? 1) < ageAttrCap(k, 5)
+      ) || 'agi'
+    );
     // Monstruoso (SaH): a afinidade precisa ser o elemento escolhido na trilha
     const monstroEl = characterAbilities.find((a) => a.id === 'trail-monstruoso-10')?.chosenElement;
     setEvoAffinity(monstroEl || rawSheet.affinity || 'Sangue');
@@ -4068,8 +5034,8 @@ export function SheetContainer({
 
     if (milestoneObj?.grantsAttributeIncrease) {
       const currVal = Number(rawSheet.attributes?.[evoAttrKey] ?? 1);
-      if (currVal >= 5) {
-        missing.push('Selecionar um atributo abaixo de 5 para o aumento');
+      if (currVal >= ageAttrCap(evoAttrKey, 5) || isAttrBlockedByAge(evoAttrKey)) {
+        missing.push('Selecionar um atributo que ainda possa aumentar');
       }
     }
 
@@ -4099,7 +5065,10 @@ export function SheetContainer({
       missing.push('Escolher sua Afinidade Elemental (NEX 50%)');
     }
 
-    if (rawSheet.characterClass === 'ocultista') {
+    if (
+      rawSheet.characterClass === 'ocultista' &&
+      doesOcultistaLearnRitualAtStep(nextNexVal, campaignSeriesRules, Boolean(campaign))
+    ) {
       const maxCircle = nextNexVal >= 85 ? 4 : nextNexVal >= 55 ? 3 : nextNexVal >= 25 ? 2 : 1;
       const spellPool =
         compendiumEntries.filter((e) => e.category === 'spell').length > 0
@@ -4156,7 +5125,7 @@ export function SheetContainer({
     };
 
     if (milestone?.grantsAttributeIncrease) {
-      nextAttributes[evoAttrKey] = Math.min(5, nextAttributes[evoAttrKey] + 1);
+      nextAttributes[evoAttrKey] = Math.min(ageAttrCap(evoAttrKey, 5), nextAttributes[evoAttrKey] + 1);
     }
 
     const didTranscend =
@@ -5576,6 +6545,72 @@ export function SheetContainer({
               );
             })()}
 
+          {/* REGRAS OPCIONAIS E3: MUNDANO NEX 5%, INSPIRAÇÃO RESOLUTA, LOUCURA NÃO LETAL */}
+          {character.system === 'ordem-paranormal' &&
+            rawSheet.characterClass === 'mundano' &&
+            isNexZeroRuleActive(campaignSeriesRules, Boolean(campaign)) &&
+            !isLockedByMaster && (
+              <div className="bg-amber-950/25 border border-amber-700/50 px-4 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-amber-200 font-semibold">
+                  Personagem Mundano (NEX 0%): pronto para entrar na Ordo Realitas?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsMundanoTrainingOpen(true)}
+                  className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  Concluir Treinamento da Ordem (NEX 5%)
+                </button>
+              </div>
+            )}
+
+          {character.system === 'ordem-paranormal' &&
+            Boolean(deathAt) &&
+            isResoluteInspirationActive(campaignSeriesRules, Boolean(campaign)) && (
+              <ResoluteInspirationPanel
+                deadCharacterName={character.name}
+                allies={tradeAllies.filter((t) => !t.isDead).map((t) => ({ id: t.id, name: t.name }))}
+                pdActive={pdActive}
+                roundKey={hasActiveInitiativeOrder ? currentRoundNumber : null}
+                applyLabel="Pedir ao mestre"
+                appliedText="Pedido enviado ao mestre para"
+                onApplyToAlly={handleApplyResoluteToAllyOnSheet}
+              />
+            )}
+
+          {character.system === 'ordem-paranormal' &&
+            isNonLethalMadnessActive(campaignSeriesRules, Boolean(campaign)) && (
+              <NonLethalMadnessPanel
+                sheetData={rawSheet as OrdemSheetData}
+                pdActive={pdActive}
+                insane={
+                  pdActive
+                    ? pdState.isEnlouquecendo
+                    : (character.vitals.find((b) => b.id === 'san')?.current ?? 1) <= 0
+                }
+                allowEdit={!isLockedByMaster}
+                isMaster={canMasterControl}
+                onRollMadness={() =>
+                  handleSetMadness(resolveNonLethalMadness1d6(Math.floor(Math.random() * 6) + 1).key)
+                }
+                onPickMadness={(key) => handleSetMadness(key)}
+                onCure={() => handleSetMadness(null)}
+                onSetTarget={(name) =>
+                  applyLocalCharacterUpdate((base) => {
+                    const baseRaw = (base.sheetData || {}) as Record<string, any>;
+                    return {
+                      ...base,
+                      sheetData: {
+                        ...baseRaw,
+                        nonLethalMadnessEffect: { ...baseRaw.nonLethalMadnessEffect, targetAllyName: name },
+                      } as any,
+                    };
+                  }, true)
+                }
+                onTriggerSceneRoll={handleNonLethalMadnessSceneRoll}
+              />
+            )}
+
           {/* PAINEL DE EFEITOS ATIVOS NA CENA & CONTROLE DE CENA */}
           {(activeSceneEffects.length > 0 || tempHp > 0 || canMasterControl) && (
             <div className="bg-zinc-950 border border-purple-800/60 px-4 py-3 rounded-xl flex flex-wrap items-center justify-between gap-3">
@@ -5676,16 +6711,38 @@ export function SheetContainer({
                       <Icon name="sigil" /> {ritualCastSummaryModal.ritualName} ({ritualCastSummaryModal.formLabel}) •{' '}
                       {ritualCastSummaryModal.pvSpent
                         ? `-${ritualCastSummaryModal.pvSpent} PV`
-                        : `-${ritualCastSummaryModal.peSpent} PE`}
+                        : `-${ritualCastSummaryModal.peSpent} ${pdActive ? 'PD' : 'PE'}`}
                     </span>
-                    {!ritualCastSummaryModal.isMedoRitual && (
+                    {!ritualCastSummaryModal.isMedoRitual && ritualCastSummaryModal.complexOutcome !== 'free' && (
                       <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-black/40">
                         Teste de Ocultismo: [{ritualCastSummaryModal.ocultismoRolls.join(', ')}] + {ritualCastSummaryModal.ocultismoMod} = {ritualCastSummaryModal.ocultismoTotal} vs DT {ritualCastSummaryModal.dt}
                       </span>
                     )}
                   </div>
                   <p className="text-xs font-bold">
-                    {pdActive
+                    {ritualCastSummaryModal.complexOutcome
+                      ? `${
+                          ritualCastSummaryModal.complexOutcome === 'free'
+                            ? 'Ritual preparado liberado, sem teste nem custo.'
+                            : ritualCastSummaryModal.complexOutcome === 'failed'
+                            ? 'Falha na Conjuração Complexa.'
+                            : ritualCastSummaryModal.complexOutcome === 'prepared'
+                            ? 'Ritual preparado.'
+                            : 'Conjuração Complexa bem-sucedida.'
+                        }${
+                          pdActive
+                            ? ritualCastSummaryModal.sanLost + ritualCastSummaryModal.permSanLost > 0
+                              ? ` Você perdeu ${ritualCastSummaryModal.sanLost + ritualCastSummaryModal.permSanLost} PD.`
+                              : ''
+                            : ritualCastSummaryModal.sanLost > 0
+                            ? ` Você perdeu ${ritualCastSummaryModal.sanLost} SAN${
+                                ritualCastSummaryModal.permSanLost > 0
+                                  ? ` e ${ritualCastSummaryModal.permSanLost} de SAN máxima`
+                                  : ''
+                              }.`
+                            : ''
+                        }`
+                      : pdActive
                       ? ritualCastSummaryModal.passed
                         ? 'Sucesso no Custo do Paranormal! Sua mente resistiu ao Outro Lado (0 PD perdidos).'
                         : `${
@@ -5824,11 +6881,25 @@ export function SheetContainer({
         const modalOriginId = modalOriginObj?.id || '';
         const upgradesPrecariousSleepModal =
           modalOriginId === 'explorador' || modalOriginId === 'mateiro';
-        const effectiveSleepComfortModal =
+        const hasSonoRuimModal = Boolean(
+          ageRuleActive && Array.isArray(rawSheet.ageDisadvantages) &&
+            rawSheet.ageDisadvantages.includes('sono_ruim')
+        );
+        const baseSleepComfortModal =
           interludeComfort === 0.5 && upgradesPrecariousSleepModal ? 1 : interludeComfort;
+        const effectiveSleepComfortModal = adjustSleepMultiplierForSonoRuim(
+          baseSleepComfortModal as 0.5 | 1 | 2 | 3,
+          hasSonoRuimModal
+        );
+        const isEuforiaModal =
+          activeMadness?.key === 'euforia_catatonica';
+        const lockedPreparedModal = getLockedPreparedRitualsPe(rawSheet as OrdemSheetData);
 
         const peLimitInterlude = getOrdemPeLimit(levelOrNex, rawSheet.origin, characterAbilities);
-        const sleepBaseRec = Math.max(1, Math.floor(peLimitInterlude * effectiveSleepComfortModal));
+        const sleepBaseRec =
+          effectiveSleepComfortModal <= 0
+            ? 0
+            : Math.max(1, Math.floor(peLimitInterlude * effectiveSleepComfortModal));
         const relaxBaseRec = Math.max(1, Math.floor(peLimitInterlude * interludeComfort));
         const selectedDishes = [interludeDish, interludeSecondDish].filter(Boolean);
         const anteciparPreview = interludeSleep ? getAnteciparVitalidadeSleep(characterAbilities) : null;
@@ -5836,7 +6907,7 @@ export function SheetContainer({
           (interludeSleep && !anteciparPreview ? sleepBaseRec : 0) +
           selectedDishes.filter((d) => d === 'nutritivo').length * (interludeSleep ? peLimitInterlude : 0);
         const previewPe =
-          pdActive
+          pdActive || isEuforiaModal
             ? 0
             : (interludeSleep ? sleepBaseRec : 0) +
               selectedDishes.filter((d) => d === 'energetico').length * (interludeSleep ? peLimitInterlude : 0);
@@ -5889,6 +6960,8 @@ export function SheetContainer({
         const interludeMedicineKey: string = rawSheet.pendingInterlude?.id || 'manual';
         const interludeTreatSelfInjuryUsed =
           debInjuriesActive && rawSheet.interludeMedicineUsedKey === interludeMedicineKey;
+        const fieldStudyCount =
+          rawSheet.fieldStudy?.key === interludeMedicineKey ? Number(rawSheet.fieldStudy?.count || 0) : 0;
         const totalActionsCount =
           (interludeSleep ? 1 : 0) +
           (interludeRelax ? 1 : 0) +
@@ -5901,7 +6974,8 @@ export function SheetContainer({
               : 1
             : 0) +
           (interludeReviewCase ? 1 : 0) +
-          (interludeTreatSelfInjuryUsed ? 1 : 0);
+          (interludeTreatSelfInjuryUsed ? 1 : 0) +
+          fieldStudyCount;
         const sahAllowedInInterlude = matchesContentSourceFilter(
           'sobrevivendo-ao-horror',
           [],
@@ -6029,6 +7103,22 @@ export function SheetContainer({
                     {interludeComfort === 0.5 && upgradesPrecariousSleepModal && (
                       <span className="block text-[10px] font-bold text-emerald-400 mt-0.5">
                         ✓ {modalOriginObj?.name}: descanso precário elevado para Normal (1x)!
+                      </span>
+                    )}
+                    {hasSonoRuimModal && (
+                      <span className="block text-[10px] font-bold text-rose-300 mt-0.5">
+                        Sono Ruim: conforto reduzido em 1 categoria ({effectiveSleepComfortModal}x)
+                        {effectiveSleepComfortModal === 0 ? ' — sem recuperação em Precário!' : '.'}
+                      </span>
+                    )}
+                    {isEuforiaModal && (
+                      <span className="block text-[10px] font-bold text-fuchsia-300 mt-0.5">
+                        Euforia Catatônica: recuperação de {pdActive ? 'PD' : 'PE'} bloqueada!
+                      </span>
+                    )}
+                    {lockedPreparedModal > 0 && !isEuforiaModal && (
+                      <span className="block text-[10px] font-bold text-cyan-300 mt-0.5">
+                        {lockedPreparedModal} {pdActive ? 'PD' : 'PE'} travados em rituais preparados.
                       </span>
                     )}
                   </div>
@@ -6592,6 +7682,122 @@ export function SheetContainer({
                     </div>
                   </div>
                 )}
+            {/* Limites da Compreensão Humana — Aprendizado em Campo (SaH p. 113) */}
+            {isComprehensionLimitsActive(campaignSeriesRules, Boolean(campaign)) &&
+              getComprehensionLimitsMode(campaignSeriesRules) === 'field' &&
+              rawSheet.characterClass === 'ocultista' && (() => {
+                const maxCircle =
+                  levelOrNex >= 85 ? 4 : levelOrNex >= 55 ? 3 : levelOrNex >= 25 ? 2 : 1;
+                const knownSet = createKnownRitualsKeySet(characterAbilities);
+                const pool = (
+                  compendiumEntries.filter((e) => e.category === 'spell').length > 0
+                    ? compendiumEntries.filter((e) => e.category === 'spell')
+                    : ORDEM_COMPENDIUM_ENTRIES.filter((e) => e.category === 'spell')
+                ).filter(
+                  (r) =>
+                    (r.metadata?.circle || 1) <= maxCircle &&
+                    !isOrdemRitualAlreadyOwned(r, characterAbilities, knownSet) &&
+                    matchesContentSourceFilter(
+                      resolveEntrySourceId(r, 'ordem-paranormal'),
+                      [],
+                      campaignAllowedSources,
+                      'ordem-paranormal'
+                    )
+                );
+                const pickedStudyRit =
+                  pool.find((r) => r.id === fieldStudyRitualId) || pool[0];
+                const studyCircle = Number(pickedStudyRit?.metadata?.circle || 1);
+                const studyDt = getFieldRitualStudyDt(studyCircle);
+                const matchingSeal = pickedStudyRit
+                  ? (character.inventory || []).find(
+                      (it) =>
+                        it.storedRitualName &&
+                        (it.quantity ?? 1) > 0 &&
+                        it.storedRitualName.trim().toLowerCase() === pickedStudyRit.name.trim().toLowerCase()
+                    )
+                  : undefined;
+                const noActionsLeft = totalActionsCount >= 2;
+
+                return (
+                  <div className="p-3 rounded-xl bg-purple-950/25 border border-purple-700/60 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-purple-200">
+                        <Icon name="sparkles" size={14} /> Aprendizado em Campo: Estudar Ritual (1 ação)
+                      </span>
+                      <span className="text-[11px] font-mono text-amber-300">
+                        Ocultismo DT {studyDt} ({studyCircle}º Círculo)
+                      </span>
+                    </div>
+                    {pool.length === 0 ? (
+                      <p className="text-[11px] text-zinc-400">
+                        Todos os rituais disponíveis até o {maxCircle}º círculo já foram aprendidos.
+                      </p>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value={pickedStudyRit?.id || ''}
+                            onChange={(e) => {
+                              setFieldStudyRitualId(e.target.value);
+                              setFieldStudyFound(false);
+                              setFieldStudyUseSeal(false);
+                            }}
+                            className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-700 text-xs text-white"
+                          >
+                            {pool.map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.name} ({r.metadata?.circle || 1}ºC · DT{' '}
+                                {getFieldRitualStudyDt(Number(r.metadata?.circle || 1))})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={noActionsLeft || !pickedStudyRit || !fieldStudyFound}
+                            title={
+                              noActionsLeft
+                                ? 'As 2 ações deste interlúdio já estão em uso.'
+                                : !fieldStudyFound
+                                ? 'Confirme que o ritual foi encontrado.'
+                                : undefined
+                            }
+                            onClick={() => {
+                              if (!pickedStudyRit) return;
+                              handleStudyFieldRitual(
+                                pickedStudyRit.id,
+                                fieldStudyUseSeal && matchingSeal ? matchingSeal.id : null,
+                                interludeMedicineKey
+                              );
+                              setFieldStudyFound(false);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-white text-xs font-bold cursor-pointer"
+                          >
+                            {noActionsLeft ? 'Sem ações livres' : 'Estudar agora'}
+                          </button>
+                        </div>
+                        <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={fieldStudyFound}
+                            onChange={(e) => setFieldStudyFound(e.target.checked)}
+                          />
+                          Encontrei este ritual em jogo (o mestre confirmou)
+                        </label>
+                        {matchingSeal && (
+                          <label className="flex items-center gap-2 text-[11px] text-amber-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={fieldStudyUseSeal}
+                              onChange={(e) => setFieldStudyUseSeal(e.target.checked)}
+                            />
+                            Estudar pelo selo deste ritual (o selo é destruído)
+                          </label>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="flex justify-end gap-2 pt-2 border-t border-zinc-800">
@@ -7495,11 +8701,17 @@ export function SheetContainer({
                     <div className="grid grid-cols-5 gap-2">
                       {(['agi', 'for', 'int', 'pre', 'vig'] as const).map((k) => {
                         const curr = Number(rawSheet.attributes?.[k] ?? 1);
+                        const blockedByDecrepitude = isAttrBlockedByAge(k);
                         return (
                           <button
                             key={k}
                             type="button"
-                            disabled={curr >= 5}
+                            disabled={curr >= ageAttrCap(k, 5) || blockedByDecrepitude}
+                            title={
+                              blockedByDecrepitude
+                                ? 'Decrepitude (Idoso): não pode aumentar AGI, FOR ou VIG.'
+                                : undefined
+                            }
                             onClick={() => setEvoAttrKey(k)}
                             className={`py-2 rounded-lg text-xs font-black uppercase border cursor-pointer ${
                               evoAttrKey === k
@@ -7601,8 +8813,9 @@ export function SheetContainer({
                   </div>
                 )}
 
-                {/* Ocultista: +1 Ritual aprendido a cada novo NEX COM FILTRO E DETALHES COMPLETOS */}
-                {rawSheet.characterClass === 'ocultista' && (
+                {/* Ocultista: +1 Ritual aprendido conforme Limites da Compreensão Humana */}
+                {rawSheet.characterClass === 'ocultista' &&
+                  doesOcultistaLearnRitualAtStep(nextNex, campaignSeriesRules, Boolean(campaign)) && (
                   <div className="space-y-3 bg-zinc-950 p-4 rounded-xl border border-purple-500/40">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="block text-xs font-black uppercase text-purple-300">
@@ -8195,10 +9408,12 @@ export function SheetContainer({
           }
           onLoseSanity={handleLoseSanity}
           onTriggerOriginSpecial={handleTriggerOriginSpecial}
+          narrativePeExtra={narrativePeExtra}
+          onAgeBodyDamage={handleAgeBodyDamage}
           onRoll={(label, count, sides, mod, cursePricePrompt, extraOpts) =>
             triggerCharacterRoll(
               label,
-              count,
+              count + takeNarrativeDiceDelta(label),
               sides,
               mod,
               false,
@@ -8410,6 +9625,7 @@ export function SheetContainer({
         }
         onInitiateTradeItem={handleOpenTradeModal}
         onCheckResource={handleCheckResource}
+        narrativePeExtra={narrativePeExtra}
         onSpendResource={handleSpendResource}
         onHealPv={handleHealPv}
         onTakePvDamage={handleTakePvDamage}
@@ -8418,6 +9634,36 @@ export function SheetContainer({
         onLoseSanity={handleLoseSanity}
         onAddSceneEffect={handleAddSceneEffect}
         onCastOrdemRitual={handleCastOrdemRitual}
+        onOpenComplexCasting={(mode, ritual, formMode) =>
+          setComplexCastModalState({ mode, ritual, formMode })
+        }
+        onResumeComplexCasting={() => {
+          const prog = rawSheet.complexCastProgress as OrdemComplexCastProgress | null | undefined;
+          if (!prog) return;
+          setComplexCastModalState({
+            mode: prog.isUnknownRitual ? 'unknown' : 'known',
+            ritual: characterAbilities.find((a) => a.id === prog.ritualId) || null,
+            formMode: prog.formMode,
+          });
+        }}
+        onCancelComplexCasting={() => handleSaveComplexCastProgress(null)}
+        onReleasePreparedRitual={handleReleasePreparedRitual}
+        onToggleTattooedRitual={(ritualId) =>
+          applyLocalCharacterUpdate(
+            (base) => {
+              const baseRaw = (base.sheetData || {}) as Record<string, any>;
+              return {
+                ...base,
+                sheetData: {
+                  ...baseRaw,
+                  tattooedRitualId:
+                    baseRaw.tattooedRitualId === ritualId ? undefined : ritualId,
+                },
+              };
+            },
+            true
+          )
+        }
         onLogActivity={logSheetActivity}
         onUpdateSceneEffects={(newEffects) => {
           const base = latestCharacterRef.current;
@@ -8459,15 +9705,27 @@ export function SheetContainer({
             _isDamage && attackDamagePayload?.maximizeCritDamage
               ? Array(Math.max(1, count)).fill(sides)
               : undefined;
+          const diceDelta = _isDamage ? 0 : takeNarrativeDiceDelta(label);
+          const sgPayload = attackDamagePayload?.segurarGatilhoPayload;
+          const attackPayload =
+            attackDamagePayload && sgPayload && diceDelta
+              ? {
+                  ...attackDamagePayload,
+                  segurarGatilhoPayload: {
+                    ...sgPayload,
+                    baseAttackDice: sgPayload.baseAttackDice + diceDelta,
+                  },
+                }
+              : attackDamagePayload;
           triggerCharacterRoll(
             label,
-            count,
+            count + diceDelta,
             sides,
             mod,
             false,
             false,
             fixedRolls,
-            _isDamage ? undefined : attackDamagePayload,
+            _isDamage ? undefined : attackPayload,
             forcaOpressoraPayload,
             extraRollOpts
           );
@@ -8502,6 +9760,43 @@ export function SheetContainer({
           initialRules={campaignSeriesRules}
           allowedSources={campaignAllowedSources}
           readOnly
+        />
+      )}
+
+      {character.system === 'ordem-paranormal' && complexCastModalState && (
+        <SahComplexCastingModal
+          mode={complexCastModalState.mode}
+          initialRitual={complexCastModalState.ritual}
+          initialFormMode={complexCastModalState.formMode}
+          sheetData={rawSheet as OrdemSheetData}
+          inventory={character.inventory || []}
+          abilities={characterAbilities}
+          bonuses={bonuses}
+          levelOrNex={levelOrNex}
+          maxCircleUnlocked={
+            levelOrNex >= 85 ? 4 : levelOrNex >= 55 ? 3 : levelOrNex >= 25 ? 2 : 1
+          }
+          pdActive={pdActive}
+          allowedSources={campaignAllowedSources}
+          doubleLimit={activeMadness?.key === 'euforia_catatonica'}
+          weapons={(character.attacks || []).map((a) => ({ id: a.id, name: a.name }))}
+          getRitualDt={getRitualDtFor}
+          onCheckCost={checkComplexCastCost}
+          onConcentration={handleConcentrationCheck}
+          onClose={() => setComplexCastModalState(null)}
+          onSaveProgress={handleSaveComplexCastProgress}
+          onResolveCast={handleResolveComplexCast}
+          onApplyDisaster={handleApplyParanormalDisaster}
+        />
+      )}
+
+      {character.system === 'ordem-paranormal' && isMundanoTrainingOpen && (
+        <MundanoAgentTrainingModal
+          sheetData={rawSheet as OrdemSheetData}
+          allowedSources={campaignAllowedSources}
+          attrCap={(k) => ageAttrCap(k, 3)}
+          onClose={() => setIsMundanoTrainingOpen(false)}
+          onComplete={handleCompleteMundanoTraining}
         />
       )}
     </div>

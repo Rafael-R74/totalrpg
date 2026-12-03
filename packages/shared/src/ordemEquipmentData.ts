@@ -13,6 +13,7 @@ import {
   isDeterminationPointsActive,
   isPermanentLesoesActive,
 } from './sahSeriesRulesE2';
+import { buildAgeDynamicModifiers, isNonLethalMadnessActive } from './sahSeriesRulesE3';
 import { ORDEM_SKILLS_METADATA } from './wizardData';
 import {
   CharacterAbility,
@@ -2458,6 +2459,23 @@ export function computeOrdemInventoryDerivedEffects(
     }
   }
 
+  // Regras Opcionais E3: Idade Variada & Peso da Idade (OPRPG p. 172–174)
+  const ageMods = buildAgeDynamicModifiers(sheetData, seriesRules, isInCampaign);
+  if (ageMods.length > 0) {
+    dynamicModifiers.push(...ageMods);
+  }
+
+  // Loucura Não Letal (OPRPG p. 175): Fúria Homicida (+2 em ataques e em dano corpo a corpo)
+  if (
+    isNonLethalMadnessActive(seriesRules, isInCampaign) &&
+    sheetData?.nonLethalMadnessEffect?.key === 'furia_homicida'
+  ) {
+    dynamicModifiers.push(
+      { id: 'dyn-madness-furia-atk', targetType: 'attack_bonus', targetKey: 'all', value: 2 },
+      { id: 'dyn-madness-furia-dmg', targetType: 'damage_bonus', targetKey: 'melee', value: 2 }
+    );
+  }
+
   // Atributo-chave dos PE trocado (Monstruoso 40% / Racionalidade Inflexível): vale só o maior,
   // num único modificador (diferença para a Presença efetiva por grau de NEX/Nível) — os efeitos não se acumulam.
   if (peKeyAttrCandidates.length > 0) {
@@ -2505,6 +2523,7 @@ export function computeOrdemInventoryDerivedEffects(
     if (desc.includes('rd conhecimento 10')) addRd('Conhecimento', 10, se.name);
     if (desc.includes('rd energia 10')) addRd('Energia', 10, se.name);
     if (desc.includes('rd mental 5')) addRd('Mental', 5, se.name);
+    if (desc.includes('rd mental 10')) addRd('Mental', 10, se.name);
     if (desc.includes('rd geral 5')) addRd('Geral (Dano)', 5, se.name);
   }
 

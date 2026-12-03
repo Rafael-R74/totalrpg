@@ -21,6 +21,7 @@ export * from './sahFieldCrafting';
 export * from './seriesRules';
 export * from './sahSeriesRulesMechanics';
 export * from './sahSeriesRulesE2';
+export * from './sahSeriesRulesE3';
 // Sistemas de RPG suportados
 export type SystemId = 'tormenta20' | 'ordem-paranormal' | 'duna';
 
@@ -631,6 +632,16 @@ export interface OrdemSheetData {
   lesaoCheckedInScene?: boolean;
   /** Interlúdio (id ou 'manual') em que a ação de Medicina contra ferimentos já foi usada */
   interludeMedicineUsedKey?: string | null;
+  ageBracket?: import('./sahSeriesRulesE3').OrdemAgeBracketId;
+  ageDisadvantages?: string[];
+  ageOriginBenefitFilter?: { keepSkillIds?: string[]; keepOriginPower?: boolean };
+  tattooedRitualId?: string;
+  /** Aprendizado em Campo: ações de estudo já usadas neste interlúdio */
+  fieldStudy?: { key: string; count: number } | null;
+  preparedRituals?: import('./sahSeriesRulesE3').OrdemPreparedRitualEntry[];
+  complexCastProgress?: import('./sahSeriesRulesE3').OrdemComplexCastProgress | null;
+  nonLethalMadnessEffect?: import('./sahSeriesRulesE3').OrdemNonLethalMadnessState | null;
+  narrativeActionComplexity?: import('./sahSeriesRulesE3').NarrativeActionComplexity;
   sceneEffects?: SceneEffect[];
   displacement: number;
   attributes: OrdemAttributes;

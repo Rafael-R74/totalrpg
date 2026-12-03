@@ -34,6 +34,11 @@ import {
   OrdemSeriesRules,
   experienceLevelToEquivalentNex,
   nexToExperienceLevel,
+  OrdemAgeBracketId,
+  ORDEM_AGE_BRACKETS,
+  ORDEM_AGE_DISADVANTAGES,
+  getAgeBracketDef,
+  getOcultistaMaxLearnedRitualsAtBuild,
 } from '@totalrpg/shared';
 import { CharacterData, createCharacter } from '../services/api';
 import { ImageUploadField } from './ImageUploadField';
@@ -86,7 +91,10 @@ export function CharacterWizardModal({
     !allowedSources ||
     allowedSources.length === 0 ||
     allowedSources.includes('sobrevivendo-ao-horror');
-  const initialLockedNex = typeof lockedNex === 'number' ? lockedNex : 5;
+  const isNexZeroActive = Boolean(seriesRules?.nexZero);
+  const isVariedAgeRuleActive = Boolean(seriesRules?.variedAge);
+  const initialLockedNex =
+    typeof lockedNex === 'number' ? lockedNex : isNexZeroActive ? 0 : 5;
   const campaignLocksSeparateNex = Boolean(seriesRules?.separateNexAndLevel);
   const [useSeparateNexLevel, setUseSeparateNexLevel] = useState<boolean>(campaignLocksSeparateNex);
   const [ordemLevel, setOrdemLevel] = useState<number>(
@@ -97,6 +105,11 @@ export function CharacterWizardModal({
   const [ordemPatent, setOrdemPatent] = useState<string>(
     lockedPatent || (initialLockedNex === 0 ? 'Mundano' : 'Recruta')
   );
+  // Idade Variada & Peso da Idade (OPRPG p. 172–174)
+  const [ageBracket, setAgeBracket] = useState<OrdemAgeBracketId>('jovem');
+  const [ageDisadvantages, setAgeDisadvantages] = useState<string[]>([]);
+  const [ageKeepSkillIds, setAgeKeepSkillIds] = useState<string[]>([]);
+  const [ageKeepOriginPower, setAgeKeepOriginPower] = useState<boolean>(true);
   const [originSearch, setOriginSearch] = useState('');
   const [originSourceFilter, setOriginSourceFilter] = useState<string[]>([]);
   const [classZeroSourceFilter, setClassZeroSourceFilter] = useState<string[]>([]);
@@ -117,9 +130,8 @@ export function CharacterWizardModal({
   const [cultistaPowerId, setCultistaPowerId] = useState<string>('ord-para-sang-sangue-ferro');
   const [engenheiroFavItemId, setEngenheiroFavItemId] = useState<string>('ord-item-kit-pericia');
 
-  const defaultZeroNexClass: 'sobrevivente' | 'mundano' = isSahAllowedInWizard
-    ? 'sobrevivente'
-    : 'mundano';
+  const defaultZeroNexClass: 'sobrevivente' | 'mundano' =
+    isNexZeroActive || !isSahAllowedInWizard ? 'mundano' : 'sobrevivente';
   const [ordemClassId, setOrdemClassId] = useState<
     'combatente' | 'especialista' | 'ocultista' | 'mundano' | 'sobrevivente'
   >(initialLockedNex === 0 ? defaultZeroNexClass : 'combatente');
@@ -204,7 +216,19 @@ export function CharacterWizardModal({
     [ordemClassId]
   );
 
-  const originSkillIds = useMemo(() => {
+  const ageBracketDef = useMemo(() => getAgeBracketDef(ageBracket), [ageBracket]);
+  const effectiveOrdemNex = useMemo(() => {
+    if (isZeroNexCivilianClass(ordemClassId)) return 0;
+    if (!isVariedAgeRuleActive) return ordemNex;
+    return Math.min(99, ordemNex + ageBracketDef.bonusNex);
+  }, [ordemClassId, isVariedAgeRuleActive, ordemNex, ageBracketDef]);
+  const effectiveOrdemLevel = useMemo(() => {
+    if (isZeroNexCivilianClass(ordemClassId)) return 1;
+    if (!isVariedAgeRuleActive) return ordemLevel;
+    return Math.min(20, ordemLevel + ageBracketDef.bonusLevel);
+  }, [ordemClassId, isVariedAgeRuleActive, ordemLevel, ageBracketDef]);
+
+  const rawOriginSkillIds = useMemo(() => {
     if (selectedOrdemOrigin.id === 'amnesico') {
       return amnesicoSkills.slice(0, 2);
     }
@@ -214,7 +238,33 @@ export function CharacterWizardModal({
     return selectedOrdemOrigin.skills;
   }, [selectedOrdemOrigin, amnesicoSkills, profetizadoSkillId]);
 
-  // Pontos de atributo Ordem: começa tudo em 1 (soma 5) + pontos iniciais da classe + aumentos de atributo por NEX (20%, 50%, 80%, 95%) ou Estágio 3 do Sobrevivente
+  const originSkillIds = useMemo(() => {
+    if (
+      !isVariedAgeRuleActive ||
+      (ageBracket !== 'crianca' && ageBracket !== 'adolescente')
+    ) {
+      return rawOriginSkillIds;
+    }
+    const maxSkillsAllowed =
+      ageBracketDef.originBenefitsAllowed - (ageKeepOriginPower ? 1 : 0);
+    if (maxSkillsAllowed <= 0) return [];
+    return ageKeepSkillIds
+      .filter((s) => rawOriginSkillIds.includes(s))
+      .slice(0, maxSkillsAllowed);
+  }, [
+    isVariedAgeRuleActive,
+    ageBracket,
+    ageBracketDef.originBenefitsAllowed,
+    ageKeepOriginPower,
+    ageKeepSkillIds,
+    rawOriginSkillIds,
+  ]);
+
+  // Pontos de atributo Ordem: começa em 1 (0 em FOR/VIG para Criança, 0 em FOR para Adolescente)
+  const effectiveAttrBaseFor =
+    isVariedAgeRuleActive && (ageBracket === 'crianca' || ageBracket === 'adolescente') ? 0 : 1;
+  const effectiveAttrBaseVig =
+    isVariedAgeRuleActive && ageBracket === 'crianca' ? 0 : 1;
   const bonusNexAttrPoints =
     ordemClassId === 'mundano'
       ? 0
@@ -222,7 +272,7 @@ export function CharacterWizardModal({
       ? survivorStage >= 3
         ? 1
         : 0
-      : [20, 50, 80, 95].filter((n) => ordemNex >= n).length;
+      : [20, 50, 80, 95].filter((n) => effectiveOrdemNex >= n).length;
   // Sobrevivente não pode aumentar um atributo além de 3 mesmo no 3º estágio (SaH p. 31)
   const maxOrdemAttrCap =
     ordemClassId === 'sobrevivente'
@@ -231,7 +281,7 @@ export function CharacterWizardModal({
       ? Math.min(5, 3 + bonusNexAttrPoints)
       : 3;
   const targetOrdemAttrSum =
-    5 + selectedOrdemClass.attributePoints + bonusNexAttrPoints;
+    3 + effectiveAttrBaseFor + effectiveAttrBaseVig + selectedOrdemClass.attributePoints + bonusNexAttrPoints;
   const currentOrdemAttrSum =
     ordemAttrs.agi +
     ordemAttrs.for +
@@ -239,7 +289,9 @@ export function CharacterWizardModal({
     ordemAttrs.pre +
     ordemAttrs.vig;
   const remainingOrdemAttrPoints = targetOrdemAttrSum - currentOrdemAttrSum;
-  const zeroAttrsCount = Object.values(ordemAttrs).filter((v) => v === 0).length;
+  // Só conta redução para 0 os atributos cujo valor inicial era 1
+  const zeroAttrsCount = (['agi', 'int', 'pre', ...(effectiveAttrBaseFor === 1 ? ['for'] : []), ...(effectiveAttrBaseVig === 1 ? ['vig'] : [])] as Array<keyof OrdemAttributes>)
+    .filter((k) => ordemAttrs[k] === 0).length;
 
   // Trilhas, Poderes de Classe / Transcender & Rituais desbloqueados pelo NEX
   // Trilhas da classe permitidas pela mesa, separadas em abas por livro (Livro Básico / suplementos)
@@ -279,10 +331,15 @@ export function CharacterWizardModal({
   const classPowerMilestoneCount =
     isZeroNexCivilianClass(ordemClassId)
       ? 0
-      : [15, 30, 45, 60, 75, 90].filter((n) => ordemNex >= n).length;
+      : [15, 30, 45, 60, 75, 90].filter((n) => effectiveOrdemNex >= n).length;
   const totalClassPowerSlots =
     classPowerMilestoneCount +
-    (!isZeroNexCivilianClass(ordemClassId) && ordemNex >= 50 && versatilityMode === 'class_power'
+    (isVariedAgeRuleActive && !isZeroNexCivilianClass(ordemClassId)
+      ? ageBracketDef.extraClassPowers
+      : 0) +
+    (!isZeroNexCivilianClass(ordemClassId) &&
+    effectiveOrdemNex >= 50 &&
+    versatilityMode === 'class_power'
       ? 1
       : 0);
 
@@ -297,9 +354,18 @@ export function CharacterWizardModal({
   );
 
   const maxRitualCircle: 1 | 2 | 3 | 4 =
-    ordemNex >= 85 ? 4 : ordemNex >= 55 ? 3 : ordemNex >= 25 ? 2 : 1;
-  const maxInitialRituals =
-    3 + Math.max(0, (ordemNex === 99 ? 20 : Math.floor(ordemNex / 5)) - 1);
+    effectiveOrdemNex >= 85
+      ? 4
+      : effectiveOrdemNex >= 55
+      ? 3
+      : effectiveOrdemNex >= 25
+      ? 2
+      : 1;
+  const maxInitialRituals = getOcultistaMaxLearnedRitualsAtBuild(
+    effectiveOrdemNex,
+    seriesRules,
+    Boolean(seriesRules)
+  );
 
   // Perícias obrigatórias da classe Ordem e cálculo de colisão com a Origem (p. 22)
   const classMandatorySkillIds = useMemo(() => {
@@ -631,9 +697,14 @@ export function CharacterWizardModal({
     setOrdemAttrs((prev) => {
       const nextVal = prev[key] + delta;
       if (nextVal < 0) return prev;
-      // Diminuir é sempre permitido (mesmo acima do teto atual); aumentar respeita o teto.
-      if (delta > 0 && nextVal > maxOrdemAttrCap) return prev;
-      if (nextVal === 0 && prev[key] !== 0 && zeroAttrsCount >= 1) return prev;
+      const bracketCap = isVariedAgeRuleActive ? ageBracketDef.attrCaps[key] : undefined;
+      const effectiveCap =
+        bracketCap !== undefined ? Math.min(maxOrdemAttrCap, bracketCap) : maxOrdemAttrCap;
+      if (delta > 0 && nextVal > effectiveCap) return prev;
+      const baseZeroable =
+        (key !== 'for' || effectiveAttrBaseFor === 1) &&
+        (key !== 'vig' || effectiveAttrBaseVig === 1);
+      if (baseZeroable && nextVal === 0 && prev[key] !== 0 && zeroAttrsCount >= 1) return prev;
       if (delta > 0 && remainingOrdemAttrPoints <= 0) return prev;
       return { ...prev, [key]: nextVal };
     });
@@ -791,7 +862,26 @@ export function CharacterWizardModal({
           useSeparateNexLevel && !isZeroNexCivilianClass(ordemClassId);
         const finalNexForBuild = separateActiveForBuild
           ? Math.min(99, ordemInitialExposureNex + learnedRitualCirclesSum)
-          : ordemNex;
+          : effectiveOrdemNex;
+
+        if (isVariedAgeRuleActive && ageDisadvantages.length < ageBracketDef.requiredDisadvantages) {
+          setErrorMsg(
+            `Faixa etária ${ageBracketDef.label}: selecione ${ageBracketDef.requiredDisadvantages} Desvantagem(ns) de Idade no Passo 1.`
+          );
+          setIsSaving(false);
+          return;
+        }
+
+        if (isVariedAgeRuleActive && (ageBracket === 'crianca' || ageBracket === 'adolescente')) {
+          const pickedBenefits = originSkillIds.length + (ageKeepOriginPower ? 1 : 0);
+          if (pickedBenefits !== ageBracketDef.originBenefitsAllowed) {
+            setErrorMsg(
+              `Faixa etária ${ageBracketDef.label}: escolha ${ageBracketDef.originBenefitsAllowed} benefício(s) da origem no Passo 1 (escolhidos: ${pickedBenefits}).`
+            );
+            setIsSaving(false);
+            return;
+          }
+        }
 
         const built = buildOrdemCharacter({
           originId: selectedOrdemOrigin.id,
@@ -807,10 +897,16 @@ export function CharacterWizardModal({
           favoriteToolItemId:
             selectedOrdemOrigin.id === 'engenheiro' ? engenheiroFavItemId : undefined,
           nex: finalNexForBuild,
-          level: separateActiveForBuild ? ordemLevel : undefined,
+          level: separateActiveForBuild ? effectiveOrdemLevel : undefined,
           useSeparateNexAndLevel: separateActiveForBuild,
           patent: ordemPatent,
           trailId: effectiveTrailId || undefined,
+          ageBracket: isVariedAgeRuleActive ? ageBracket : undefined,
+          ageDisadvantages: isVariedAgeRuleActive ? ageDisadvantages : undefined,
+          ageOriginBenefitFilter:
+            isVariedAgeRuleActive && (ageBracket === 'crianca' || ageBracket === 'adolescente')
+              ? { keepSkillIds: originSkillIds, keepOriginPower: ageKeepOriginPower }
+              : undefined,
           survivorStage: ordemClassId === 'sobrevivente' ? survivorStage : undefined,
           survivorTrailId:
             ordemClassId === 'sobrevivente' && survivorStage >= 2 ? survivorTrailId : undefined,
@@ -1570,6 +1666,145 @@ export function CharacterWizardModal({
                         />
                       </div>
                     )}
+
+                    {/* Idade Variada & Peso da Idade (OPRPG p. 172–174) */}
+                    {isVariedAgeRuleActive && (
+                      <div className="pt-3 border-t border-zinc-800 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-black uppercase text-amber-300">
+                            <Icon name="clock" size={14} /> Idade Variada (Regra Opcional — OPRPG p. 172)
+                          </span>
+                          <span className="text-[11px] text-zinc-400">
+                            {ageBracketDef.ageRange}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
+                          {ORDEM_AGE_BRACKETS.map((br) => (
+                            <button
+                              key={br.id}
+                              type="button"
+                              onClick={() => {
+                                setAgeBracket(br.id);
+                                setAgeDisadvantages((prev) => prev.slice(0, br.requiredDisadvantages));
+                                const nextFor = br.id === 'crianca' || br.id === 'adolescente' ? 0 : 1;
+                                const nextVig = br.id === 'crianca' ? 0 : 1;
+                                setOrdemAttrs({ agi: 1, for: nextFor, int: 1, pre: 1, vig: nextVig });
+                                if (br.id === 'crianca') {
+                                  setAgeKeepOriginPower(false);
+                                  setAgeKeepSkillIds(rawOriginSkillIds.slice(0, 1));
+                                } else if (br.id === 'adolescente') {
+                                  setAgeKeepOriginPower(true);
+                                  setAgeKeepSkillIds(rawOriginSkillIds.slice(0, 1));
+                                }
+                              }}
+                              className={`p-2 rounded-lg border text-left cursor-pointer transition ${
+                                ageBracket === br.id
+                                  ? 'bg-amber-600/25 border-amber-400 text-white font-bold'
+                                  : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-600'
+                              }`}
+                            >
+                              <div className="text-xs font-bold">{br.label}</div>
+                              <div className="text-[10px] text-zinc-400">{br.ageRange}</div>
+                            </button>
+                          ))}
+                        </div>
+                        <p className="text-[11px] text-zinc-300">{ageBracketDef.summary}</p>
+
+                        {(ageBracket === 'crianca' || ageBracket === 'adolescente') && (
+                          <div className="bg-zinc-900/70 border border-amber-700/40 rounded-lg p-2.5 space-y-2">
+                            <span className="text-[11px] font-bold text-amber-300 block">
+                              Benefícios de Origem Permitidos ({ageBracketDef.originBenefitsAllowed} no total):
+                            </span>
+                            <div className="flex flex-wrap gap-2 text-xs">
+                              <label className="flex items-center gap-1.5 text-zinc-200 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={ageKeepOriginPower}
+                                  onChange={(e) => {
+                                    const nextPower = e.target.checked;
+                                    setAgeKeepOriginPower(nextPower);
+                                    const remSkills = ageBracketDef.originBenefitsAllowed - (nextPower ? 1 : 0);
+                                    setAgeKeepSkillIds((prev) =>
+                                      remSkills <= 0 ? [] : prev.slice(0, remSkills)
+                                    );
+                                  }}
+                                />
+                                Poder: {selectedOrdemOrigin.powerName}
+                              </label>
+                              {rawOriginSkillIds.map((skId) => {
+                                const skName =
+                                  ORDEM_SKILLS_METADATA.find((s) => s.id === skId)?.name || skId;
+                                const checked = originSkillIds.includes(skId);
+                                const maxSkills =
+                                  ageBracketDef.originBenefitsAllowed - (ageKeepOriginPower ? 1 : 0);
+                                return (
+                                  <label
+                                    key={skId}
+                                    className="flex items-center gap-1.5 text-emerald-200 cursor-pointer"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      disabled={!checked && originSkillIds.length >= maxSkills}
+                                      onChange={(e) => {
+                                        if (e.target.checked) {
+                                          setAgeKeepSkillIds((prev) =>
+                                            [...prev.filter((x) => x !== skId), skId].slice(0, maxSkills)
+                                          );
+                                        } else {
+                                          setAgeKeepSkillIds((prev) => prev.filter((x) => x !== skId));
+                                        }
+                                      }}
+                                    />
+                                    Perícia: {skName}
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {ageBracketDef.requiredDisadvantages > 0 && (
+                          <div className="bg-zinc-900/70 border border-rose-700/40 rounded-lg p-2.5 space-y-2">
+                            <span className="text-[11px] font-bold text-rose-300 block">
+                              O Peso da Idade — Escolha {ageBracketDef.requiredDisadvantages} Desvantagem(ns) ({ageDisadvantages.length}/{ageBracketDef.requiredDisadvantages}):
+                            </span>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5 max-h-44 overflow-y-auto">
+                              {ORDEM_AGE_DISADVANTAGES.map((dis) => {
+                                const picked = ageDisadvantages.includes(dis.id);
+                                return (
+                                  <button
+                                    key={dis.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setAgeDisadvantages((prev) => {
+                                        if (prev.includes(dis.id)) {
+                                          return prev.filter((x) => x !== dis.id);
+                                        }
+                                        if (prev.length >= ageBracketDef.requiredDisadvantages) {
+                                          return [...prev.slice(1), dis.id];
+                                        }
+                                        return [...prev, dis.id];
+                                      })
+                                    }
+                                    className={`p-2 rounded border text-left cursor-pointer ${
+                                      picked
+                                        ? 'bg-rose-900/50 border-rose-400 text-white'
+                                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-600'
+                                    }`}
+                                  >
+                                    <div className="text-[11px] font-bold">{dis.name}</div>
+                                    <div className="text-[10px] text-zinc-400 leading-tight">
+                                      {dis.effectSummary}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -1832,11 +2067,15 @@ export function CharacterWizardModal({
                   )}
                 </div>
               )}
-              <div className={`grid grid-cols-1 gap-3 ${ordemNex === 0 ? 'md:grid-cols-1 max-w-lg' : 'md:grid-cols-3'}`}>
-                {/* Em NEX 0%: exibe apenas Sobrevivente (ou Mundano ao filtrar só Livro Base), nunca os dois juntos! */}
+              <div className={`grid grid-cols-1 gap-3 ${ordemNex === 0 && !isNexZeroActive ? 'md:grid-cols-1 max-w-lg' : ordemNex === 0 ? 'md:grid-cols-2 max-w-3xl' : 'md:grid-cols-3'}`}>
+                {/* Em NEX 0%: exibe Sobrevivente e/ou Mundano (quando regra nexZero ativa, permite escolher livremente) */}
                 {ORDEM_CLASSES.filter((cls) => {
                   if (ordemNex === 0) {
+                    if (isNexZeroActive && isSahAllowedInWizard) {
+                      return isZeroNexCivilianClass(cls.id);
+                    }
                     const activeZeroId =
+                      isNexZeroActive ||
                       !isSahAllowedInWizard ||
                       (classZeroSourceFilter.length === 1 && classZeroSourceFilter[0] === 'ordem-base')
                         ? 'mundano'
@@ -1847,11 +2086,13 @@ export function CharacterWizardModal({
                 }).map((cls) => {
                   const active = cls.id === ordemClassId;
                   const disabledByLockedNex = false;
+                  const lockZeroSelection =
+                    isZeroNexCivilianClass(cls.id) && !(isNexZeroActive && isSahAllowedInWizard);
                   return (
                     <button
                       key={cls.id}
                       type="button"
-                      disabled={disabledByLockedNex || isZeroNexCivilianClass(cls.id)}
+                      disabled={disabledByLockedNex || lockZeroSelection}
                       onClick={() => {
                         setOrdemClassId(cls.id);
                         setOrdemTrailId('');

@@ -354,6 +354,47 @@ campaignsRouter.post('/invites/:inviteId/accept', async (req: AuthenticatedReque
   }
 });
 
+// Regras de criação de personagem da mesa dona do código (só o que o convite direto já mostra)
+campaignsRouter.get('/by-code/:inviteCode', async (req: AuthenticatedRequest, res) => {
+  try {
+    const { inviteCode } = req.params;
+    if (!inviteCode || typeof inviteCode !== 'string') {
+      return res.status(400).json({ error: 'Informe o código da campanha.' });
+    }
+
+    const campaign = await prisma.campaign.findUnique({
+      where: { inviteCode: inviteCode.trim().toUpperCase() },
+      select: {
+        id: true,
+        name: true,
+        system: true,
+        requiredNex: true,
+        requiredPatent: true,
+        allowedSources: true,
+        seriesRules: true,
+      },
+    });
+    if (!campaign) {
+      return res.status(404).json({ error: 'Nenhuma campanha encontrada com este código.' });
+    }
+
+    // Um convite direto pode exigir NEX e patente próprios (mesma regra da entrada por código)
+    const invite = await prisma.campaignInvite.findUnique({
+      where: { campaignId_userId: { campaignId: campaign.id, userId: req.userId! } },
+      select: { requiredNex: true, requiredPatent: true },
+    });
+
+    return res.json({
+      ...campaign,
+      requiredNex: invite?.requiredNex ?? campaign.requiredNex,
+      requiredPatent: invite?.requiredPatent ?? campaign.requiredPatent,
+    });
+  } catch (error) {
+    console.error('Erro ao buscar campanha pelo código:', error);
+    return res.status(500).json({ error: 'Erro interno ao buscar a campanha.' });
+  }
+});
+
 // Entrar em uma campanha usando o código de convite
 campaignsRouter.post('/join-code', async (req: AuthenticatedRequest, res) => {
   try {
@@ -797,6 +838,16 @@ campaignsRouter.put('/:campaignId/bestiary-images/:templateId', async (req: Auth
 });
 
 // 1. Listar aliados da mesma campanha disponíveis para receber itens (Etapa 4E)
+/** Só diz se o personagem morreu; o resto da ficha não sai daqui. */
+function isDeadSheet(sheetData: unknown): boolean {
+  try {
+    const raw = typeof sheetData === 'string' ? JSON.parse(sheetData) : sheetData;
+    return Boolean((raw as { deathAt?: number } | null)?.deathAt);
+  } catch {
+    return false;
+  }
+}
+
 campaignsRouter.get('/:campaignId/trade-targets', async (req: AuthenticatedRequest, res) => {
   try {
     const { campaignId } = req.params;
@@ -814,6 +865,7 @@ campaignsRouter.get('/:campaignId/trade-targets', async (req: AuthenticatedReque
             name: true,
             ownerId: true,
             owner: { select: { username: true } },
+            sheetData: true,
           },
           orderBy: { name: 'asc' },
         },
@@ -826,7 +878,10 @@ campaignsRouter.get('/:campaignId/trade-targets', async (req: AuthenticatedReque
 
     return res.json({
       allowTrade: campaign.allowTrade && !campaign.lockAllSheets,
-      characters: campaign.characters,
+      characters: campaign.characters.map(({ sheetData, ...rest }) => ({
+        ...rest,
+        isDead: isDeadSheet(sheetData),
+      })),
     });
   } catch (error) {
     console.error('Erro ao buscar aliados para troca:', error);

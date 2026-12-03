@@ -67,6 +67,13 @@ import {
   SessionActivityCategory,
   SessionActivityLogEntry,
   toPdText,
+  computeNarrativeAverageDamage,
+  isComplexCastingActive,
+  isNarrativeCombatActive,
+  isNonLethalMadnessActive,
+  isPlayingWithoutMapActive,
+  isUnknownRitualsActive,
+  meterToZoneLabel,
 } from '@totalrpg/shared';
 import { ImageUploadField } from '../ImageUploadField';
 import { ItemCustomizationModal } from './ItemCustomizationModal';
@@ -122,6 +129,8 @@ interface SheetExtrasProps {
   onAddItemAndAttack: (newItem: RPGItem, newAttack?: PreparedAttack) => void;
   onInitiateTradeItem?: (item: RPGItem) => void;
   onCheckResource?: (amount: number, powerLabel?: string) => boolean;
+  /** Combate Narrativo: PE a mais quando há habilidade aplicada ao teste */
+  narrativePeExtra?: number;
   onSpendResource: (amount: number, extraSceneEffect?: SceneEffect) => boolean;
   onHealPv?: (amount: number, reason?: string) => void;
   onTakePvDamage?: (amount: number, reason?: string) => void;
@@ -167,6 +176,15 @@ interface SheetExtrasProps {
       primeiraAdaga?: boolean;
     }
   ) => void;
+  onOpenComplexCasting?: (
+    mode: 'known' | 'unknown',
+    ritual?: CharacterAbility | null,
+    formMode?: 'normal' | 'discente' | 'verdadeiro'
+  ) => void;
+  onResumeComplexCasting?: () => void;
+  onCancelComplexCasting?: () => void;
+  onReleasePreparedRitual?: (entryId: string) => void;
+  onToggleTattooedRitual?: (ritualId: string) => void;
   onUpdateSceneEffects?: (effects: SceneEffect[]) => void;
   onTriggerOriginSpecial?: (originId: string) => void;
   onUpdateOriginMeta?: (patch: Partial<OrdemOriginMeta>) => void;
@@ -320,6 +338,7 @@ export function SheetExtras({
   onAddItemAndAttack,
   onInitiateTradeItem,
   onCheckResource,
+  narrativePeExtra = 0,
   onSpendResource,
   onHealPv,
   onTakePvDamage,
@@ -335,6 +354,11 @@ export function SheetExtras({
   onAddSceneEffect,
   onRoll,
   onCastOrdemRitual,
+  onOpenComplexCasting,
+  onResumeComplexCasting,
+  onCancelComplexCasting,
+  onReleasePreparedRitual,
+  onToggleTattooedRitual,
   onUpdateSceneEffects,
   onTriggerOriginSpecial,
   onUpdateOriginMeta,
@@ -406,8 +430,12 @@ export function SheetExtras({
   const effInt = isOrdemSystem
     ? (ordemSheetData!.attributes.int || 0) + (bonuses.attributes['int'] || 0)
     : 0;
+  // Euforia Catatônica (Loucura Não Letal): limite de PE por turno dobrado
+  const isEuforia =
+    isNonLethalMadnessActive(seriesRules, Boolean(isInCampaign)) &&
+    ordemSheetData?.nonLethalMadnessEffect?.key === 'euforia_catatonica';
   const peTurnLimit = isOrdemSystem
-    ? getOrdemPeLimit(ordemNex, ordemSheetData!.origin, abilities)
+    ? getOrdemPeLimit(ordemNex, ordemSheetData!.origin, abilities) * (isEuforia ? 2 : 1)
     : 20;
 
   const hasAtaqueEspecial =
@@ -3395,12 +3423,41 @@ export function SheetExtras({
                         <span className="text-[11px] font-mono text-zinc-500">
                           Crítico: {effectiveCritRange}
                           {effectiveCritRange !== atk.critRange ? ` (base ${atk.critRange})` : ''}
+                          {isPlayingWithoutMapActive(seriesRules, Boolean(isInCampaign)) && atk.range && (
+                            <span className="ml-2 text-cyan-300">
+                              • Alcance: {atk.range} ({meterToZoneLabel(atk.range, '7zones')})
+                            </span>
+                          )}
                           {weaponMods.ritualisticaStored && (
                             <span className="ml-2 text-purple-300">
                               • <Icon name="sigil" /> Ritualística: {weaponMods.ritualisticaStored}
                             </span>
                           )}
                         </span>
+
+                        {isNarrativeCombatActive(seriesRules, Boolean(isInCampaign)) && (() => {
+                          const avgRes = computeNarrativeAverageDamage(
+                            `${displayedDmgDice}d${effectiveDamageSides}`,
+                            critParsed.multiplier,
+                            {
+                              // O fixo da arma multiplica nas coreografias; o resto entra uma vez só
+                              weaponFlatBonus:
+                                rawDmgParsed.modifier + attrDamageMod + weaponMods.damageBonus,
+                              flatDamageBonus:
+                                displayedDmgMod -
+                                (rawDmgParsed.modifier + attrDamageMod + weaponMods.damageBonus),
+                              extraDiceFormulas: extraDiceNormal.map((e) => `${e.count}d${e.sides}`),
+                              hasAtirarParaMatar: isAtirarParaMatarActive,
+                            }
+                          );
+                          return (
+                            <div className="mt-1 text-[11px] font-mono text-cyan-200 bg-cyan-950/35 border border-cyan-800/50 rounded px-2 py-0.5 inline-block">
+                              Dano Médio: <strong>{avgRes.avgNormal}</strong> (Crít{' '}
+                              <strong>{avgRes.avgCrit}</strong>) • Coreografia 2x:{' '}
+                              <strong>{avgRes.choreo2x}</strong> / 3x: <strong>{avgRes.choreo3x}</strong>
+                            </div>
+                          );
+                        })()}
 
                         {hasAFavorita && !isAniqFav && canChangeAniquiladorFavorite && (
                           <button
@@ -3546,7 +3603,7 @@ export function SheetExtras({
                             const golpeDemolidorCost = armedGolpeDemolidor ? 1 : 0;
                             const shurikenExtraPe = isShurikenExtra ? 1 : 0;
 
-                            const totalAttackPe =
+                            const abilitiesPe =
                               tecnicaSecretaCost +
                               weaponActiveCursePeCost +
                               disparoLetalCost +
@@ -3554,6 +3611,11 @@ export function SheetExtras({
                               golpeDemolidorCost +
                               shurikenExtraPe +
                               sahRes.extraAttackPeCost;
+                            const totalAttackPe =
+                              abilitiesPe + (abilitiesPe > 0 ? narrativePeExtra : 0);
+                            if (abilitiesPe > 0 && narrativePeExtra > 0) {
+                              suffixParts.push(`Complexidade +${narrativePeExtra} PE`);
+                            }
                             let remainingAmmoForSg: number | undefined = undefined;
                             let pendingAmmoInventory: RPGItem[] | null = null;
                             if (ammoCountingActive && invMatch && isRanged) {
@@ -4134,7 +4196,7 @@ export function SheetExtras({
                                 if (armedAssassinar) furtivoPe += 3;
                                 const golpeDemolidorCost = armedGolpeDemolidor ? 1 : 0;
                                 const totalAeConfirmPeWithExtras =
-                                  totalAeConfirmPe + furtivoPe + golpeDemolidorCost;
+                                  totalAeConfirmPe + furtivoPe + golpeDemolidorCost + narrativePeExtra;
 
                                 let remainingAmmoForSgAe: number | undefined = undefined;
                                 let pendingAmmoInventoryAe: RPGItem[] | null = null;
@@ -4318,7 +4380,7 @@ export function SheetExtras({
                               }}
                               className="px-3 py-1 bg-red-600 hover:bg-red-500 disabled:bg-zinc-800 disabled:text-zinc-500 disabled:cursor-not-allowed text-white rounded-lg text-xs font-extrabold cursor-pointer shadow"
                             >
-                              <Icon name="zap" /> Confirmar Ataque (-{totalAeConfirmPe} PE)
+                              <Icon name="zap" /> Confirmar Ataque (-{totalAeConfirmPe + narrativePeExtra} PE)
                             </button>
                           </div>
                         </div>
@@ -4400,7 +4462,7 @@ export function SheetExtras({
             const sceneEffectsBar = ordemSheetData?.sceneEffects || [];
             const ritualDtBar = ordemSheetData
               ? getOrdemRitualDT(
-                  ordemSheetData.nex,
+                  ordemNex,
                   effPreBar,
                   ordemSheetData.trail,
                   abilities,
@@ -4410,10 +4472,11 @@ export function SheetExtras({
                 ) + (bonuses.ritualDtBonus || 0)
               : 10;
             const peRitualLimitBar = ordemSheetData
-              ? getOrdemRitualPeLimit(ordemSheetData.nex, ordemSheetData.origin, abilities, effPreBar, ordemSheetData.trail)
+              ? getOrdemRitualPeLimit(ordemNex, ordemSheetData.origin, abilities, effPreBar, ordemSheetData.trail) *
+                (isEuforia ? 2 : 1)
               : 1;
             const peBaseLimitBar = ordemSheetData
-              ? getOrdemPeLimit(ordemSheetData.nex, ordemSheetData.origin, abilities)
+              ? peTurnLimit
               : 1;
             const hasFluxoPoderBar = abilities.some(
               (a) => a.isActive !== false && (a.id === 'ord-pwr-ocu-fluxo-poder' || a.name.toLowerCase().includes('fluxo de poder'))
@@ -4791,40 +4854,147 @@ export function SheetExtras({
           })()}
 
           {(() => {
+            const complexActive = isComplexCastingActive(seriesRules, Boolean(isInCampaign));
+            const unknownActive = isUnknownRitualsActive(seriesRules, Boolean(isInCampaign));
+            const withoutMapActive = isPlayingWithoutMapActive(seriesRules, Boolean(isInCampaign));
+            const ocultismoTrained = Boolean(
+              isOrdemSystem &&
+                (ordemSheetData?.skills || []).some(
+                  (s) => s.id === 'ocultismo' && Number(s.trainingDegree || 0) >= 5
+                )
+            );
+            const hasTatuagemPower = abilities.some(
+              (a) =>
+                a.isActive !== false &&
+                a.name.toLowerCase().includes('tatuagem ritual')
+            );
+            const preparedList = ordemSheetData?.preparedRituals || [];
+            const activeComplexProgress = ordemSheetData?.complexCastProgress;
             const listToRender = activeSubTab === 'powers' ? powerList : spellList;
-            if (listToRender.length === 0) {
-              return (
-                <p className="text-xs text-zinc-500 text-center py-4">
-                  Nenhum {activeSubTab === 'powers' ? 'poder' : spellLabel.toLowerCase()} adicionado na ficha.
-                </p>
-              );
-            }
-
             const effPreRit =
               isOrdemSystem && ordemSheetData
                 ? Number(ordemSheetData.attributes?.pre ?? 1) + (bonuses?.attributes?.['pre'] || 0)
                 : 0;
 
+            const baseProgCircle =
+              ordemSheetData && ordemNex >= 85
+                ? 4
+                : ordemSheetData && ordemNex >= 55
+                ? 3
+                : ordemSheetData && ordemNex >= 25
+                ? 2
+                : 1;
+            const baseRitualPeLimit = ordemSheetData
+              ? (isEuforia ? 2 : 1) *
+                getOrdemRitualPeLimit(
+                  ordemNex,
+                  ordemSheetData.origin,
+                  abilities,
+                  effPreRit,
+                  ordemSheetData.trail
+                )
+              : 20;
+
             const prog =
               system === 'ordem-paranormal' && ordemSheetData
                 ? {
-                    maxCircle:
-                      ordemSheetData.nex >= 85
-                        ? 4
-                        : ordemSheetData.nex >= 55
-                        ? 3
-                        : ordemSheetData.nex >= 25
-                        ? 2
-                        : 1,
-                    peTurnLimit: getOrdemRitualPeLimit(
-                      ordemSheetData.nex,
-                      ordemSheetData.origin,
-                      abilities,
-                      effPreRit,
-                      ordemSheetData.trail
-                    ),
+                    maxCircle: complexActive ? Math.min(4, baseProgCircle + 1) : baseProgCircle,
+                    peTurnLimit: complexActive
+                      ? baseRitualPeLimit + Math.max(0, effPreRit)
+                      : baseRitualPeLimit,
                   }
                 : { maxCircle: 4, peTurnLimit: 20 };
+
+            const spellsE3Header =
+              activeSubTab === 'spells' && isOrdemSystem ? (
+                <div className="space-y-2 mb-2.5">
+                  {unknownActive && ocultismoTrained && onOpenComplexCasting && (
+                    <div className="p-3 rounded-xl bg-red-950/25 border border-red-700/60 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs text-red-200">
+                        <strong>Rituais Desconhecidos (SaH):</strong> você é treinado em Ocultismo e pode conjurar qualquer ritual do Compêndio (DT +5 • risco de Desastre 1d8).
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenComplexCasting('unknown')}
+                        className="px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-600 text-white text-xs font-extrabold cursor-pointer"
+                      >
+                        Conjurar Ritual Desconhecido
+                      </button>
+                    </div>
+                  )}
+
+                  {activeComplexProgress && (
+                    <div className="p-3 rounded-xl bg-purple-950/40 border border-purple-500/70 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-purple-100 font-bold">
+                        Conjuração Complexa em andamento: {activeComplexProgress.ritualName} (Etapa{' '}
+                        {activeComplexProgress.currentStage}/
+                        {Math.max(
+                          1,
+                          3 -
+                            (activeComplexProgress.useAcelerarRitual ? 1 : 0) -
+                            (activeComplexProgress.skipStage1WithTattoo ? 1 : 0)
+                        )})
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onResumeComplexCasting?.()}
+                          className="px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Continuar / Invocar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onCancelComplexCasting?.()}
+                          className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {preparedList.length > 0 && (
+                    <div className="p-2.5 rounded-xl bg-cyan-950/25 border border-cyan-700/60 space-y-1.5">
+                      <span className="text-[11px] font-bold uppercase text-cyan-300 block">
+                        Rituais Preparados (PE/PD travados até disparar)
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {preparedList.map((pr) => (
+                          <div
+                            key={pr.id}
+                            className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-cyan-700/60 flex items-center gap-2 text-xs"
+                          >
+                            <span className="text-cyan-100 font-semibold">
+                              {pr.ritualName} ({pr.formLabel} · {pr.peLocked}{' '}
+                              {vitalsNow?.pdActive ? 'PD' : 'PE'}
+                              {pr.weaponName ? ` · ${pr.weaponName}` : ''})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onReleasePreparedRitual?.(pr.id)}
+                              className="px-2 py-0.5 rounded bg-cyan-700 hover:bg-cyan-600 text-white text-[10px] font-bold cursor-pointer"
+                            >
+                              {pr.mode === 'martial_weapon' ? 'Liberar no ataque' : 'Disparar (reação)'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : null;
+
+            if (listToRender.length === 0) {
+              return (
+                <>
+                  {spellsE3Header}
+                  <p className="text-xs text-zinc-500 text-center py-4">
+                    Nenhum {activeSubTab === 'powers' ? 'poder' : spellLabel.toLowerCase()} adicionado na ficha.
+                  </p>
+                </>
+              );
+            }
 
             const hasPrediletoPower = abilities.some(
               (a) =>
@@ -4837,7 +5007,7 @@ export function SheetExtras({
                 (a) =>
                   a.id === 'trail-graduado-40' ||
                   a.name.toLowerCase().includes('grimório ritualístico') ||
-                  (ordemSheetData?.trail === 'graduado' && (ordemSheetData?.nex ?? 0) >= 40)
+                  (ordemSheetData?.trail === 'graduado' && ordemNex >= 40)
               )
             );
             const hasRitualPotentePower = abilities.some(
@@ -4855,6 +5025,7 @@ export function SheetExtras({
 
             return (
               <div className="flex flex-col gap-2.5">
+                {spellsE3Header}
                 {listToRender.map((ab) => {
                   const isPassive = ab.cost === 0 && !ab.damageFormula;
                   const isOrdemRitual =
@@ -4870,7 +5041,7 @@ export function SheetExtras({
                   const ritualDtValue =
                     isOrdemRitual && ordemSheetData
                       ? getOrdemRitualDT(
-                          ordemSheetData.nex,
+                          ordemNex,
                           effPreRit,
                           ordemSheetData.trail,
                           abilities,
@@ -5042,7 +5213,10 @@ export function SheetExtras({
                       {isOrdemRitual && ritualDef && (
                         <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-purple-200/80 font-mono mt-1">
                           <span>Execução: {ritualDef.execution}</span>
-                          <span>Alcance: {ritualDef.range}</span>
+                          <span>
+                            Alcance: {ritualDef.range}
+                            {withoutMapActive ? ` (${meterToZoneLabel(ritualDef.range, '7zones')})` : ''}
+                          </span>
                           <span>{ritualDef.targetLabel || 'Alvo'}: {ritualDef.target}</span>
                           <span>Duração: {ritualDef.duration}</span>
                           {ritualDef.resistance && (
@@ -5052,6 +5226,21 @@ export function SheetExtras({
                             </span>
                           )}
                         </div>
+                      )}
+                      {isOrdemRitual && complexActive && hasTatuagemPower && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleTattooedRitual?.(ab.id)}
+                          className={`mt-1 px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                            ordemSheetData?.tattooedRitualId === ab.id
+                              ? 'bg-emerald-700/70 text-white border-emerald-400'
+                              : 'bg-zinc-900 text-zinc-400 border-zinc-700 hover:border-emerald-500'
+                          }`}
+                        >
+                          {ordemSheetData?.tattooedRitualId === ab.id
+                            ? '✓ Tatuado (−1 PE / pode pular 1ª Etapa)'
+                            : 'Marcar como Tatuagem Ritualística'}
+                        </button>
                       )}
                       {ab.description && <p className="text-xs text-zinc-400 mt-1">{ab.description}</p>}
                     </div>
@@ -5075,8 +5264,8 @@ export function SheetExtras({
                             const peLimitOk = f.totalCost <= prog.peTurnLimit;
                             const canCastForm = circleOk && affinityOk && peLimitOk;
 
-                            // Se o personagem não cumpre os requisitos para Discente ou Verdadeiro (Círculo, Afinidade ou Limite de PE), o botão não deve nem aparecer!
-                            if (f.mode !== 'normal' && !canCastForm) {
+                            // Se o personagem não cumpre os requisitos para Discente ou Verdadeiro, oculta (sob Conjuração Complexa permite abrir para Conhecimento ignorar 1 req.)
+                            if (f.mode !== 'normal' && !canCastForm && !complexActive) {
                               return null;
                             }
 
@@ -5090,6 +5279,10 @@ export function SheetExtras({
                                 type="button"
                                 onClick={() =>
                                 {
+                                  if (complexActive && onOpenComplexCasting) {
+                                    onOpenComplexCasting('known', ab, f.mode);
+                                    return;
+                                  }
                                   const opts = {
                                     usePoderDoFlagelo: ritualPoderFlagelo,
                                     camuflar: ritualCamuflar,

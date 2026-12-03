@@ -53,6 +53,20 @@ import {
   INJURY_ATTRIBUTE_LABELS,
   OrdemDebilitatingInjury,
   OrdemPermanentLesao,
+  computeNarrativeInitiative,
+  getLockedPreparedRitualsPe,
+  isComplexCastingActive,
+  isNonLethalMadnessActive,
+  computeNarrativeAverageDamage,
+  parseCritMultiplierFromRange,
+  SAH_DISTANCE_ZONES_7,
+  SAH_NARRATIVE_ZONES_4,
+  ResoluteInspirationEntry,
+  isNarrativeCombatActive,
+  isPlayingWithoutMapActive,
+  isResoluteInspirationActive,
+  isDeterminationPointsActive,
+  OrdemSheetData,
 } from '@totalrpg/shared';
 import {
   DMScreenCampaignData,
@@ -74,6 +88,7 @@ import { MonitorDirectorPanel } from './dm/MonitorPanel';
 import { DyingTracker } from './ui/DyingTracker';
 import { RequestInitiativeDialog, ManualInitiativeDialog } from './dm/InitiativeDialogs';
 import { TempVitalBar } from './TempVitalBar';
+import { ResoluteInspirationPanel } from './sheets/SahOptionalRulesPanels';
 import { useTheme } from '../theme/themeEngine';
 
 import { Icon } from './ui/Icon';
@@ -964,7 +979,238 @@ async function handleDeliverItemToCharacter(
   function handleManualInitiativeChange(id: string, newInit: number) {
     setCombatants((prev) => {
       const updated = prev.map((c) => (c.id === id ? { ...c, initiative: newInit } : c));
-      return [...updated].sort((a, b) => b.initiative - a.initiative);
+      return [...updated].sort(
+        (a, b) =>
+          b.initiative - a.initiative ||
+          (a.isNPC === b.isNPC ? 0 : a.isNPC ? 1 : -1)
+      );
+    });
+  }
+
+  function handleBuildNarrativeFixedOrder() {
+    if (!campaign) return;
+    setCombatants((prev) => {
+      const next = [...prev];
+      const baseNameOf = (name: string) => name.replace(/\s*#\d+$/, '').trim().toLowerCase();
+      for (let i = 0; i < next.length; i++) {
+        if (!next[i].isNPC) continue;
+        const threat = threats.find((t) => baseNameOf(t.name) === baseNameOf(next[i].name));
+        if (!threat) continue;
+        next[i] = {
+          ...next[i],
+          initiative: computeNarrativeInitiative(threat.initiativeDice, threat.initiativeBonus),
+        };
+      }
+      for (const char of campaign.characters) {
+        const raw = (char.sheetData || {}) as Partial<OrdemSheetData>;
+        if (deathAtOf(raw)) continue;
+        const progNex = getEffectiveClassProgressionNex(raw, campaign.seriesRules, true);
+        const charBonuses = calculateActiveBonuses(
+          char.system,
+          progNex,
+          Array.isArray(raw.abilities) ? raw.abilities : [],
+          Array.isArray(char.inventory) ? char.inventory : [],
+          Array.isArray((raw as any).conditions) ? (raw as any).conditions : [],
+          Array.isArray(raw.sceneEffects) ? raw.sceneEffects : [],
+          raw,
+          campaign.seriesRules,
+          true
+        );
+        const iniSk = (raw.skills || []).find((s) => s.id === 'iniciativa');
+        const agiVal = Number(raw.attributes?.agi ?? 1) + (charBonuses.attributes['agi'] || 0);
+        const diceCount =
+          agiVal + charBonuses.skillDiceAll + (charBonuses.skillDice['iniciativa'] || 0);
+        const bonusMod =
+          Number(iniSk?.trainingDegree ?? 0) +
+          Number(iniSk?.otherModifier ?? 0) +
+          charBonuses.skillBonusAll +
+          (charBonuses.skillBonus['iniciativa'] || 0);
+        const fixedInit = computeNarrativeInitiative(diceCount, bonusMod);
+
+        const existingIdx = next.findIndex((c) => !c.isNPC && c.characterId === char.id);
+        if (existingIdx >= 0) {
+          next[existingIdx] = { ...next[existingIdx], initiative: fixedInit };
+        } else {
+          next.push({
+            id: Math.random().toString(36).substring(2, 9),
+            characterId: char.id,
+            name: char.name,
+            initiative: fixedInit,
+            isNPC: false,
+          });
+        }
+      }
+      // Empate: personagem de jogador vem antes da ameaça; entre jogadores, decide no dado
+      const tieRoll = new Map(next.map((c) => [c.id, Math.random()]));
+      return next.sort(
+        (a, b) =>
+          b.initiative - a.initiative ||
+          (a.isNPC === b.isNPC
+            ? (tieRoll.get(b.id) || 0) - (tieRoll.get(a.id) || 0)
+            : a.isNPC
+            ? 1
+            : -1)
+      );
+    });
+    setInitFeedback('Ordem fixa aplicada (empate: jogadores antes das ameaças; entre jogadores, sorteio).');
+    setTimeout(() => setInitFeedback(''), 4000);
+  }
+
+  async function handleApplyResoluteFromDM(
+    deadCharName: string,
+    allyId: string,
+    entry: ResoluteInspirationEntry,
+    rollValue: number,
+    healNumbers?: { pv: number; peOrPd: number }
+  ) {
+    const curCamp = latestCampaignRef.current;
+    const ally = curCamp?.characters.find((c) => c.id === allyId);
+    if (!curCamp || !ally) return;
+    const allyRaw = (ally.sheetData || {}) as Record<string, any>;
+    const pdActiveHere = isDeterminationPointsActive(curCamp.seriesRules, true);
+    let nextVitals = [...ally.vitals];
+    let nextEffects: SceneEffect[] = Array.isArray(allyRaw.sceneEffects)
+      ? [...allyRaw.sceneEffects]
+      : [];
+    let nextConditions: ActiveCondition[] = Array.isArray(allyRaw.conditions)
+      ? [...allyRaw.conditions]
+      : [];
+    const nextSheetPatch: Record<string, any> = {};
+
+    const progNex = getEffectiveClassProgressionNex(
+      allyRaw as Partial<OrdemSheetData>,
+      curCamp.seriesRules,
+      true
+    );
+    const allyBonuses = calculateActiveBonuses(
+      ally.system,
+      progNex,
+      Array.isArray(allyRaw.abilities) ? allyRaw.abilities : [],
+      Array.isArray(ally.inventory) ? ally.inventory : [],
+      nextConditions,
+      nextEffects,
+      allyRaw,
+      curCamp.seriesRules,
+      true
+    );
+    const addEffect = (
+      key: string,
+      description: string,
+      extra: Partial<SceneEffect> = {}
+    ) => {
+      nextEffects = [
+        ...nextEffects,
+        {
+          id: `resolute-${key}-${Date.now()}`,
+          name: `${entry.name} (${deadCharName})`,
+          source: 'Inspiração Resoluta',
+          description,
+          ...extra,
+        },
+      ];
+    };
+    const addExtraAction = () =>
+      addEffect('acao', '+1 ação padrão no próximo turno. Remova depois de usar.', {
+        roundsLeft: 2,
+      });
+
+    if (entry.effectKind === 'attack_bonus') {
+      addEffect('ataque', '+5 em ataques até o fim da cena, só contra quem causou a morte. Contra outros alvos, desconte 5.', {
+        modifiers: [
+          { id: 'resolute-atk-5', targetType: 'attack_bonus', targetKey: 'all', value: 5 },
+        ],
+      });
+    } else if (entry.effectKind === 'for_plus_action') {
+      addEffect('forca', '+2 em Força até o fim da cena.', {
+        modifiers: [
+          { id: 'resolute-for-2', targetType: 'attribute', targetKey: 'for', value: 2 },
+        ],
+      });
+      addExtraAction();
+    } else if (entry.effectKind === 'rd_mental') {
+      addEffect('rd', 'RD Mental 10 até o fim da cena.');
+    } else if (entry.effectKind === 'heal_vitals' && healNumbers) {
+      const isEuforia =
+        isNonLethalMadnessActive(curCamp.seriesRules, true) &&
+        allyRaw.nonLethalMadnessEffect?.key === 'euforia_catatonica';
+      const lockedPe = isComplexCastingActive(curCamp.seriesRules, true)
+        ? getLockedPreparedRitualsPe(allyRaw as OrdemSheetData)
+        : 0;
+      const healTo = (current: number, max: number, amount: number) =>
+        Math.max(current, Math.min(Math.max(0, max), current + amount));
+      nextVitals = nextVitals.map((bar) => {
+        const effMax = bar.max + (allyBonuses.vitalMax[bar.id] || 0);
+        if (bar.id === 'pv') {
+          return { ...bar, current: healTo(bar.current, effMax, healNumbers.pv) };
+        }
+        if (bar.id === 'pe' && !pdActiveHere && !isEuforia) {
+          return { ...bar, current: healTo(bar.current, effMax - lockedPe, healNumbers.peOrPd) };
+        }
+        return bar;
+      });
+      if (pdActiveHere && !isEuforia) {
+        const pdSt = resolveOrdemPdState(
+          allyRaw as Partial<OrdemSheetData>,
+          allyBonuses,
+          curCamp.seriesRules,
+          true
+        );
+        const before = clampPdCurrent(allyRaw.pdCurrent, pdSt.effectivePdMax);
+        const allowed =
+          healTo(before, pdSt.effectivePdMax - lockedPe, healNumbers.peOrPd) - before;
+        const rec = applyPdRecovery(
+          { pdCurrent: before, mentalState: pdSt.mentalState },
+          allowed,
+          pdSt.effectivePdMax,
+          { isMonstruoso75Plus: pdSt.isMonstruoso75Plus }
+        );
+        nextSheetPatch.pdCurrent = rec.pdCurrent;
+        nextSheetPatch.pdMentalState = rec.mentalState;
+      }
+    } else if (entry.effectKind === 'unparalyze_action') {
+      const paralysisKeys = ['atordoad', 'paralisad', 'pasmo', 'imovel', 'imóvel'];
+      nextConditions = nextConditions.filter(
+        (c) => !paralysisKeys.some((k) => c.name.toLowerCase().includes(k))
+      );
+      addExtraAction();
+    }
+
+    const updatedSheetData = {
+      ...allyRaw,
+      ...nextSheetPatch,
+      sceneEffects: nextEffects,
+      conditions: nextConditions,
+    };
+
+    const nextCamp: DMScreenCampaignData = {
+      ...curCamp,
+      characters: curCamp.characters.map((c) =>
+        c.id === ally.id ? { ...c, vitals: nextVitals, sheetData: updatedSheetData as any } : c
+      ),
+    };
+    latestCampaignRef.current = nextCamp;
+    setCampaign(nextCamp);
+
+    onBroadcastCharacterPatch?.({
+      characterId: ally.id,
+      vitals: nextVitals,
+      sceneEffects: nextEffects,
+      conditions: nextConditions,
+      ...(nextSheetPatch.pdCurrent !== undefined ? { pdCurrent: nextSheetPatch.pdCurrent } : {}),
+      ...(nextSheetPatch.pdMentalState !== undefined
+        ? { pdMentalState: nextSheetPatch.pdMentalState }
+        : {}),
+    });
+
+    await updateCharacter(ally.id, { vitals: nextVitals, sheetData: updatedSheetData as any });
+    onLogActivity?.({
+      characterId: ally.id,
+      characterName: ally.name,
+      actorLabel: 'Inspiração Resoluta',
+      category: 'ability',
+      summary: `${entry.name} (1d10 = ${rollValue}) vinda de ${deadCharName}`,
+      details: entry.summary,
+      tone: 'warning',
     });
   }
 
@@ -2386,6 +2632,17 @@ async function handleDeliverItemToCharacter(
                       <Icon name="pencil" /> Iniciativa Manual
                     </button>
 
+                    {isNarrativeCombatActive(campaign.seriesRules, true) && (
+                      <button
+                        type="button"
+                        onClick={handleBuildNarrativeFixedOrder}
+                        className="px-3 py-2 bg-cyan-950/70 hover:bg-cyan-800 text-cyan-200 border border-cyan-700 rounded-xl text-xs font-bold transition cursor-pointer"
+                        title="Iniciativa Fixa (Combate Narrativo): bônus + 3×d20; jogadores vencem empate"
+                      >
+                        <Icon name="zap" /> Ordem Fixa (Narrativo)
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => setActiveDMTab('bestiary')}
@@ -2409,6 +2666,28 @@ async function handleDeliverItemToCharacter(
                     )}
                   </div>
                 </div>
+
+                {(isPlayingWithoutMapActive(campaign.seriesRules, true) ||
+                  isNarrativeCombatActive(campaign.seriesRules, true)) && (
+                  <details className="text-[11px] text-zinc-300 bg-zinc-950/60 border border-cyan-900/50 rounded-xl px-3 py-2">
+                    <summary className="cursor-pointer font-bold text-cyan-300">
+                      Referência de Zonas ({isPlayingWithoutMapActive(campaign.seriesRules, true) ? '7 Categorias — Jogando sem Mapa' : '4 Zonas Narrativas'})
+                    </summary>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {(isPlayingWithoutMapActive(campaign.seriesRules, true)
+                        ? SAH_DISTANCE_ZONES_7
+                        : SAH_NARRATIVE_ZONES_4
+                      ).map((z) => (
+                        <span
+                          key={z.id}
+                          className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[10px]"
+                        >
+                          <strong>{z.label}</strong>: {z.rangeMeters}
+                        </span>
+                      ))}
+                    </div>
+                  </details>
+                )}
 
                 {combatants.length === 0 ? (
                   <p className="text-xs text-zinc-500 text-center py-4">
@@ -2628,6 +2907,23 @@ async function handleDeliverItemToCharacter(
                                           ? `+${atk.extraDamage.map((e) => e.formula).join('+')}`
                                           : ''}
                                       </button>
+                                      {isNarrativeCombatActive(campaign.seriesRules, true) && (() => {
+                                        const avgNpc = computeNarrativeAverageDamage(
+                                          atk.damageFormula,
+                                          parseCritMultiplierFromRange(atk.critRange),
+                                          {
+                                            extraDiceFormulas: atk.extraDamage?.map((e) => e.formula),
+                                          }
+                                        );
+                                        return (
+                                          <span
+                                            className="px-1.5 py-0.5 rounded bg-cyan-950/60 text-cyan-200 border border-cyan-800/60 text-[10px] font-mono"
+                                            title="Dano Médio (Combate Narrativo)"
+                                          >
+                                            Médio {avgNpc.avgNormal} / Crít {avgNpc.avgCrit}
+                                          </span>
+                                        );
+                                      })()}
                                     </div>
                                   );
                                 })}
@@ -2897,6 +3193,23 @@ async function handleDeliverItemToCharacter(
                             ))}
                           </div>
                         )}
+
+                        {char.system === 'ordem-paranormal' &&
+                          Boolean(deathAtOf(raw)) &&
+                          isResoluteInspirationActive(campaign.seriesRules, true) && (
+                            <ResoluteInspirationPanel
+                              compact
+                              roundKey={combatants.length > 0 ? roundNumber : null}
+                              deadCharacterName={char.name}
+                              allies={campaign.characters
+                                .filter((c) => c.id !== char.id && !deathAtOf(c.sheetData || {}))
+                                .map((c) => ({ id: c.id, name: c.name }))}
+                              pdActive={pdActiveCard}
+                              onApplyToAlly={(allyId, entry, rollVal, healNums) =>
+                                handleApplyResoluteFromDM(char.name, allyId, entry, rollVal, healNums)
+                              }
+                            />
+                          )}
                       </div>
 
                       <div className="flex flex-col gap-2.5 bg-zinc-950 p-3.5 rounded-xl border border-zinc-800/80">

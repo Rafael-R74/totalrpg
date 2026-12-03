@@ -285,6 +285,17 @@ export async function declineCampaignInvite(inviteId: string): Promise<void> {
   if (!response.ok) throw new Error(data.error || 'Erro ao recusar convite.');
 }
 
+export async function fetchCampaignByCode(
+  inviteCode: string
+): Promise<Omit<InviteData['campaign'], 'dm'>> {
+  const response = await fetch(`${API_URL}/campaigns/by-code/${encodeURIComponent(inviteCode)}`, {
+    headers: getAuthHeader(),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao buscar a mesa pelo código.');
+  return data;
+}
+
 export async function joinCampaignByCode(inviteCode: string, characterId: string): Promise<void> {
   const response = await fetch(`${API_URL}/campaigns/join-code`, {
     method: 'POST',
@@ -606,6 +617,7 @@ export interface TradeTargetCharacter {
   name: string;
   ownerId: string;
   owner: { username: string };
+  isDead?: boolean;
 }
 
 export async function fetchCampaignTradeTargets(campaignId: string): Promise<{

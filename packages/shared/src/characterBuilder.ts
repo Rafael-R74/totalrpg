@@ -1090,6 +1090,10 @@ export interface BuildOrdemCharacterInput {
   originMeta?: OrdemOriginMeta;
   /** Monstruoso (SaH): elemento escolhido no NEX 10% */
   monstruosoElement?: string;
+  /** Idade Variada & Peso da Idade (OPRPG p. 172–174) */
+  ageBracket?: OrdemSheetData['ageBracket'];
+  ageDisadvantages?: string[];
+  ageOriginBenefitFilter?: { keepSkillIds?: string[]; keepOriginPower?: boolean };
 }
 
 export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
@@ -1130,8 +1134,14 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
     cls.id === 'sobrevivente' ? ((input.survivorStage || 1) as SurvivorStage) : 1;
 
   // 1. Marcar perícias treinadas (Origem + Escolhas + Graus Veterano/Expert)
+  // Criança (Página em Branco) / Adolescente (Anos de Formação) podem limitar quais perícias da origem vêm
+  const filteredOriginSkills =
+    (input.ageBracket === 'crianca' || input.ageBracket === 'adolescente') &&
+    input.ageOriginBenefitFilter?.keepSkillIds
+      ? origin.skills.filter((s) => input.ageOriginBenefitFilter!.keepSkillIds!.includes(s))
+      : origin.skills;
   const allTrainedSet = new Set<string>([
-    ...origin.skills,
+    ...filteredOriginSkills,
     ...input.trainedSkillIds,
   ]);
   if (cls.id === 'ocultista') {
@@ -1161,8 +1171,14 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
   const finalProficiencies = [...cls.proficiencies];
   let transcendedCount = 0;
 
+  const includeOriginPower =
+    !((input.ageBracket === 'crianca' || input.ageBracket === 'adolescente') &&
+      input.ageOriginBenefitFilter?.keepOriginPower === false);
+
   const abilities: CharacterAbility[] = [
-    { ...buildOrdemOriginAbility(origin, input.originMeta), isActive: isOriginPassive },
+    ...(includeOriginPower
+      ? [{ ...buildOrdemOriginAbility(origin, input.originMeta), isActive: isOriginPassive }]
+      : []),
     ...cls.initialAbilities.map((ab, idx) => ({
       id: `cls-${cls.id}-${idx}`,
       name: ab.name,
@@ -1593,6 +1609,13 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
     transcendedCount,
     originMeta: input.originMeta ? { ...input.originMeta } : undefined,
     displacement: 9,
+    ...(input.ageBracket ? { ageBracket: input.ageBracket } : {}),
+    ...(input.ageDisadvantages && input.ageDisadvantages.length > 0
+      ? { ageDisadvantages: input.ageDisadvantages }
+      : {}),
+    ...(input.ageOriginBenefitFilter
+      ? { ageOriginBenefitFilter: input.ageOriginBenefitFilter }
+      : {}),
     attributes: { ...input.attributes },
     skills,
     abilities,
@@ -1607,29 +1630,38 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
     [],
     [],
     sheetData,
-    separateActive ? { separateNexAndLevel: true } : undefined,
-    separateActive
+    separateActive || sheetData.ageBracket
+      ? {
+          ...(separateActive ? { separateNexAndLevel: true } : {}),
+          ...(sheetData.ageBracket ? { variedAge: true } : {}),
+        }
+      : undefined,
+    Boolean(separateActive || sheetData.ageBracket)
   );
+
+  const initialPv = Math.max(1, baseVitals.pvMax + (activeBonuses.vitalMax.pv || 0));
+  const initialSan = Math.max(1, baseVitals.sanMax + (activeBonuses.vitalMax.san || 0));
+  const initialPe = Math.max(1, baseVitals.peMax + (activeBonuses.vitalMax.pe || 0));
 
   const vitals: VitalBar[] = [
     {
       id: 'pv',
       label: 'Pontos de Vida',
-      current: baseVitals.pvMax + (activeBonuses.vitalMax.pv || 0),
+      current: initialPv,
       max: baseVitals.pvMax,
       color: '#dc2626',
     },
     {
       id: 'san',
       label: 'Sanidade',
-      current: baseVitals.sanMax + (activeBonuses.vitalMax.san || 0),
+      current: initialSan,
       max: baseVitals.sanMax,
       color: '#2563eb',
     },
     {
       id: 'pe',
       label: 'Pontos de Esforço',
-      current: baseVitals.peMax + (activeBonuses.vitalMax.pe || 0),
+      current: initialPe,
       max: baseVitals.peMax,
       color: '#d97706',
     },

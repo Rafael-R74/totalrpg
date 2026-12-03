@@ -33,6 +33,7 @@ import {
   sendCampaignInvite,
   acceptCampaignInvite,
   declineCampaignInvite,
+  fetchCampaignByCode,
   joinCampaignByCode,
   deleteCharacter,
   removeCharacterFromCampaign,
@@ -377,6 +378,38 @@ export function Dashboard({
     setIsCreatingChar(true);
   }
 
+  function openWizardForCampaign(
+    campaign: Omit<InviteData['campaign'], 'dm'>,
+    requiredNex: number | null,
+    requiredPatent: string | null
+  ) {
+    setWizardLockedSystem(campaign.system);
+    setWizardLockedNex(requiredNex);
+    setWizardLockedPatent(requiredPatent);
+    setWizardAllowedSources(getEffectiveAllowedSources(campaign.allowedSources, campaign.system));
+    setWizardSeriesRules(
+      campaign.system === 'ordem-paranormal'
+        ? normalizeOrdemSeriesRules(campaign.seriesRules, campaign.allowedSources)
+        : null
+    );
+    setIsCreatingChar(true);
+  }
+
+  /** Criar personagem a partir do código: carrega antes as regras da mesa */
+  async function handleCreateCharForCode() {
+    const code = inviteCodeInput.trim();
+    if (!code) {
+      alert('Digite primeiro o código da mesa, para criar o personagem com as regras dela.');
+      return;
+    }
+    try {
+      const campaign = await fetchCampaignByCode(code);
+      openWizardForCampaign(campaign, campaign.requiredNex ?? null, campaign.requiredPatent ?? null);
+    } catch (err: any) {
+      alert(err.message);
+    }
+  }
+
   return (
     <div className="flex flex-col gap-7">
       {isCreatingChar && (
@@ -490,24 +523,11 @@ export function Dashboard({
               <button
                 type="button"
                 onClick={() => {
-                  setWizardLockedSystem(selectedInviteToAccept.campaign.system);
-                  setWizardLockedNex(inviteRequiredNex);
-                  setWizardLockedPatent(inviteRequiredPatent);
-                  setWizardAllowedSources(
-                    getEffectiveAllowedSources(
-                      selectedInviteToAccept.campaign.allowedSources,
-                      selectedInviteToAccept.campaign.system
-                    )
+                  openWizardForCampaign(
+                    selectedInviteToAccept.campaign,
+                    inviteRequiredNex,
+                    inviteRequiredPatent
                   );
-                  setWizardSeriesRules(
-                    selectedInviteToAccept.campaign.system === 'ordem-paranormal'
-                      ? normalizeOrdemSeriesRules(
-                          selectedInviteToAccept.campaign.seriesRules,
-                          selectedInviteToAccept.campaign.allowedSources
-                        )
-                      : null
-                  );
-                  setIsCreatingChar(true);
                 }}
                 className="trpg-btn-secondary w-full"
               >
@@ -582,7 +602,7 @@ export function Dashboard({
             {availableVaultCharacters.length === 0 ? (
               <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-sm text-zinc-300 flex flex-col gap-3">
                 Você não tem personagens livres no cofre.
-                <button type="button" onClick={() => openWizard()} className="trpg-btn-secondary trpg-btn-sm self-start">
+                <button type="button" onClick={handleCreateCharForCode} className="trpg-btn-secondary trpg-btn-sm self-start">
                   <Icon name="plus" size={15} /> Criar personagem
                 </button>
               </div>
@@ -602,7 +622,7 @@ export function Dashboard({
                     </option>
                   ))}
                 </select>
-                <button type="button" onClick={() => openWizard()} className="trpg-btn-quiet trpg-btn-sm self-start">
+                <button type="button" onClick={handleCreateCharForCode} className="trpg-btn-quiet trpg-btn-sm self-start">
                   <Icon name="plus" size={15} /> Criar outro personagem
                 </button>
               </div>
