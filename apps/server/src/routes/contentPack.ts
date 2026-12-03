@@ -1,9 +1,12 @@
 import { Router } from 'express';
-import type { TotalRpgContentPack } from '@totalrpg/shared';
+import fs from 'fs';
+import path from 'path';
+import { getPacksDir } from '../config';
 import { prisma } from '../prisma';
 import { authMiddleware, AuthenticatedRequest } from '../middlewares/authMiddleware';
 import {
   getLoadedContentPackState,
+  isValidContentPack,
   saveImportedContentPack,
 } from '../contentPackService';
 import { resetOrdemCompendiumSync } from './compendium';
@@ -15,31 +18,24 @@ import {
 
 export const contentPackRouter = Router();
 
-const VALID_PACK_SECTIONS: Array<keyof TotalRpgContentPack> = [
-  'compendium',
-  'rituals',
-  'equipmentMods',
-  'equipmentCurses',
-  'origins',
-  'classes',
-  'trails',
-  'insanityEffects',
-  'interludeDishes',
-  'bestiary',
-];
+/**
+ * Fonte dos Sigilos de Conhecimento (efeito "Sinais do Outro Lado" da TV).
+ * Fica na pasta de packs, fora do Git, e só é entregue a quem está logado.
+ */
+const SIGIL_FONT_RELATIVE = path.join('sigilos_de_conhecimento', 'SigilosDeConhecimento.ttf');
 
-function isValidContentPackBody(body: unknown): body is TotalRpgContentPack {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    return false;
+contentPackRouter.get('/sigil-font', authMiddleware as any, (_req, res) => {
+  const fontPath = path.join(getPacksDir(), SIGIL_FONT_RELATIVE);
+  if (!fs.existsSync(fontPath)) {
+    return res.status(404).json({ error: 'Fonte dos sigilos não encontrada na pasta de packs.' });
   }
-  const obj = body as Record<string, unknown>;
-  return VALID_PACK_SECTIONS.some((key) => {
-    const val = obj[key];
-    return val !== undefined && val !== null && typeof val === 'object';
-  });
-}
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.type('font/ttf');
+  return res.sendFile(fontPath);
+});
 
-contentPackRouter.get('/', (_req, res) => {
+// Traz o texto do livro: só para quem está logado
+contentPackRouter.get('/', authMiddleware as any, (_req, res) => {
   return res.json(getLoadedContentPackState());
 });
 
@@ -58,7 +54,7 @@ contentPackRouter.post('/import', authMiddleware as any, async (req: Authenticat
       });
     }
 
-    if (!isValidContentPackBody(req.body)) {
+    if (!isValidContentPack(req.body)) {
       return res.status(400).json({
         error:
           'Arquivo JSON inválido: inclua ao menos uma seção válida de Content Pack (rituals, compendium, origins, etc.).',

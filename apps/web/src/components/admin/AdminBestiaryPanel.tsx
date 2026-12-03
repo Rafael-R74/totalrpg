@@ -13,9 +13,12 @@ import {
   hiddenOrdemBestiaryEntries,
 } from '@totalrpg/shared';
 import { createCompendiumEntry, deleteCompendiumEntry, updateCompendiumEntry } from '../../services/api';
+import { ImageUploadField } from '../ImageUploadField';
+import { ContentSourceFilterBar, SourceTagBadge } from '../ui/ContentSourceFilterBar';
 import { Dialog } from '../ui/Dialog';
 import { ElementBadge, elementChoiceClasses } from '../ui/ElementBadge';
 import { Icon } from '../ui/Icon';
+import { matchesContentSourceFilter } from '@totalrpg/shared';
 
 interface AdminBestiaryPanelProps {
   entries: CompendiumEntryData[];
@@ -83,6 +86,7 @@ export function AdminBestiaryPanel({ entries, onChanged }: AdminBestiaryPanelPro
   const [search, setSearch] = useState('');
   const [elementFilter, setElementFilter] = useState<string>('ALL');
   const [originFilter, setOriginFilter] = useState<'ALL' | BestiaryCatalogEntry['origin']>('ALL');
+  const [sourceFilter, setSourceFilter] = useState<string[]>([]);
   const [showHidden, setShowHidden] = useState(false);
 
   const [editing, setEditing] = useState<{ draft: OrdemBestiaryTemplate; source: BestiaryCatalogEntry | null } | null>(null);
@@ -101,6 +105,7 @@ export function AdminBestiaryPanel({ entries, onChanged }: AdminBestiaryPanelPro
   );
 
   const filtered = catalog.filter(({ template: t, origin }) => {
+    if (!matchesContentSourceFilter(t.sourceId, sourceFilter, undefined, 'ordem-paranormal')) return false;
     if (originFilter !== 'ALL' && origin !== originFilter) return false;
     if (elementFilter !== 'ALL' && t.group !== elementFilter.toLowerCase()) return false;
     const q = search.trim().toLowerCase();
@@ -248,6 +253,12 @@ export function AdminBestiaryPanel({ entries, onChanged }: AdminBestiaryPanelPro
       </div>
 
       <div className="flex flex-col gap-3">
+        <ContentSourceFilterBar
+          system="ordem-paranormal"
+          selectedSources={sourceFilter}
+          onChange={setSourceFilter}
+          compact
+        />
         <input
           type="search"
           value={search}
@@ -309,13 +320,28 @@ export function AdminBestiaryPanel({ entries, onChanged }: AdminBestiaryPanelPro
             const t = item.template;
             return (
               <li key={t.id} className="px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2 bg-zinc-950/30 hover:bg-zinc-900/60">
+                {t.imageUrl ? (
+                  <img
+                    src={t.imageUrl}
+                    alt={t.name}
+                    className="w-11 h-11 rounded-lg object-cover border border-zinc-700 bg-zinc-900 shrink-0"
+                  />
+                ) : (
+                  <div className="w-11 h-11 rounded-lg border border-dashed border-zinc-800 bg-zinc-900/60 flex items-center justify-center text-zinc-600 shrink-0">
+                    <Icon name="ghost" size={16} />
+                  </div>
+                )}
                 <span className="trpg-num text-sm font-semibold text-red-200 bg-red-950/60 border border-red-900 rounded px-2 py-0.5 w-16 text-center shrink-0">
                   VD {t.vd}
                 </span>
                 <div className="min-w-0 flex-1 basis-56">
-                  <p className="text-lg trpg-display text-zinc-100 leading-tight truncate">{t.name}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-lg trpg-display text-zinc-100 leading-tight truncate">{t.name}</p>
+                    <SourceTagBadge sourceId={t.sourceId || 'ordem-base'} system="ordem-paranormal" />
+                  </div>
                   <p className="text-xs text-zinc-500 truncate">
                     {t.creatureType}, {t.size.toLowerCase()}, {t.subGroup}
+                    {t.missionName ? ` • ${t.missionName}` : ''}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -549,6 +575,20 @@ export function AdminBestiaryPanel({ entries, onChanged }: AdminBestiaryPanelPro
               <Field label="Grupo" className="sm:col-span-2">
                 <TextInput value={draft.subGroup} onChange={(v) => patch({ subGroup: v })} placeholder="Criatura Paranormal, Criminosos" />
               </Field>
+              <div className="sm:col-span-4 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                <ImageUploadField
+                  label="Imagem / Retrato da Criatura"
+                  value={draft.imageUrl || ''}
+                  onChange={(v) => patch({ imageUrl: v || undefined })}
+                />
+                <Field label="Ou cole uma URL de imagem">
+                  <TextInput
+                    value={draft.imageUrl || ''}
+                    onChange={(v) => patch({ imageUrl: v.trim() || undefined })}
+                    placeholder="https://... ou /uploads/..."
+                  />
+                </Field>
+              </div>
             </div>
 
             <SectionTitle title="Combate" />

@@ -10,12 +10,20 @@ import {
   SceneEffect,
   CharacterLivePatch,
   calculateActiveBonuses,
+  getEffectiveClassProgressionNex,
+  computeHorrorTensionVignetteIntensity,
   hasDyingCondition,
+  getDyingTurnsToDie,
   isDyingCondition,
   dyingTurnsOf,
   deathAtOf,
   ServerToClientEvents,
   ClientToServerEvents,
+  isOrdemPenaltyFormula,
+  OrdemSeriesRules,
+  resolveOrdemPdState,
+  isDeterminationPointsActive,
+  isPatentEvolutionActive,
 } from '@totalrpg/shared';
 import { DMScreenCampaignData, DMScreenCharacter, fetchDMScreenData } from '../services/api';
 import { CombatantEntry } from './DMScreen';
@@ -29,9 +37,14 @@ import { DyingTracker } from './ui/DyingTracker';
 import { DeathModal } from './ui/DeathModal';
 import { BACKEND_ORIGIN } from '../config';
 import './monitor/monitor.css';
+import { MonitorAtmosphereLayer } from './monitor/MonitorAtmosphereLayer';
 
 const monitorSocket: Socket<ServerToClientEvents, ClientToServerEvents> = io(BACKEND_ORIGIN, {
   autoConnect: false,
+  // Identifica a TV como sendo do mestre: o servidor só manda a cena completa para ele.
+  auth: (cb) => {
+    cb({ token: localStorage.getItem('totalrpg_token') || undefined });
+  },
 });
 
 /** Dados de demonstração só em desenvolvimento (?monitorCampaignId=demo). Arquivo fora do git. */
@@ -357,6 +370,18 @@ export function SecondMonitorScreen({ campaignId, preview = false }: SecondMonit
         if (patch.tempHpMax !== undefined) nextRaw.tempHpMax = patch.tempHpMax;
         if (patch.tempPe !== undefined) nextRaw.tempPe = patch.tempPe;
         if (patch.tempPeMax !== undefined) nextRaw.tempPeMax = patch.tempPeMax;
+        if (patch.pdCurrent !== undefined) nextRaw.pdCurrent = patch.pdCurrent;
+        if (patch.tempPd !== undefined) nextRaw.tempPd = patch.tempPd;
+        if (patch.tempPdMax !== undefined) nextRaw.tempPdMax = patch.tempPdMax;
+        if (patch.pdMentalState !== undefined) nextRaw.pdMentalState = patch.pdMentalState;
+        if (patch.debilitatingInjuries !== undefined)
+          nextRaw.debilitatingInjuries = patch.debilitatingInjuries;
+        if (patch.permanentLesoes !== undefined)
+          nextRaw.permanentLesoes = patch.permanentLesoes;
+        if (patch.lesaoCheckPending !== undefined)
+          nextRaw.lesaoCheckPending = patch.lesaoCheckPending;
+        if (patch.lesaoCheckedInScene !== undefined)
+          nextRaw.lesaoCheckedInScene = patch.lesaoCheckedInScene;
         if (patch.conditions !== undefined) nextRaw.conditions = patch.conditions;
         if (patch.sceneEffects !== undefined) nextRaw.sceneEffects = patch.sceneEffects;
         if (patch.pendingInterlude !== undefined) nextRaw.pendingInterlude = patch.pendingInterlude;
@@ -732,6 +757,24 @@ export function SecondMonitorScreen({ campaignId, preview = false }: SecondMonit
   const systemName =
     campaign.system === 'ordem-paranormal' ? 'Ordem Paranormal' : campaign.system === 'tormenta20' ? 'Tormenta 20' : 'Duna';
   const sceneTitle = director.sceneTitle || campaign.name;
+  const horrorScene = director.horrorScene ?? null;
+  const tensionVignetteIntensity = computeHorrorTensionVignetteIntensity(horrorScene);
+  const effectiveAtmosphere =
+    tensionVignetteIntensity !== null
+      ? {
+          ...(director.atmosphere || {}),
+          vignette: {
+            intensity: Math.max(director.atmosphere?.vignette?.intensity || 0, tensionVignetteIntensity),
+            tint: director.atmosphere?.vignette?.tint || 'red',
+            pulse: true,
+          },
+        }
+      : director.atmosphere;
+  const showHorrorBar =
+    Boolean(horrorScene?.showOnMonitor) &&
+    horrorScene?.activeMode !== undefined &&
+    horrorScene.activeMode !== 'none' &&
+    horrorScene.activeMode !== 'fear';
 
   return (
     <div
@@ -744,6 +787,8 @@ export function SecondMonitorScreen({ campaignId, preview = false }: SecondMonit
           : undefined
       }
     >
+      <MonitorAtmosphereLayer atmosphere={effectiveAtmosphere} />
+
       {!preview && fullscreenLost && !isFullscreen && (
         <div
           className="mon-fs-restore"
@@ -777,7 +822,7 @@ export function SecondMonitorScreen({ campaignId, preview = false }: SecondMonit
           key={deathQueue[0].key}
           name={deathQueue[0].name}
           portraitUrl={deathQueue[0].portraitUrl}
-          detail="Iniciou o terceiro turno morrendo nesta cena."
+          detail="Iniciou o último turno morrendo nesta cena."
           onClose={closeDeath}
           autoCloseMs={9000}
         />
@@ -882,6 +927,170 @@ export function SecondMonitorScreen({ campaignId, preview = false }: SecondMonit
           </button>
         </div>
 
+        {showHorrorBar && horrorScene && (
+          <div className="mon-horror-bar" aria-label="Placar da cena de horror">
+            {horrorScene.activeMode === 'investigation' && (
+              <>
+                <span className="mon-horror-tag is-investigation">
+                  <Icon name="search" size={14} />
+                  {horrorScene.investigation.label || 'Investigação com Urgência'}
+                </span>
+                <div className="mon-horror-metrics">
+                  <span
+                    className={`mon-horror-pill ${
+                      horrorScene.investigation.roundsRemaining <= 1 ? 'is-danger' : 'is-amber'
+                    }`}
+                  >
+                    Rodadas disponíveis:{' '}
+                    <strong>
+                      {horrorScene.investigation.roundsRemaining} / {horrorScene.investigation.roundsTotal}
+                    </strong>
+                  </span>
+                  <div className="mon-horror-dots" aria-hidden>
+                    {Array.from({ length: Math.min(12, Math.max(1, horrorScene.investigation.roundsTotal)) }).map(
+                      (_, idx) => (
+                        <span
+                          key={idx}
+                          className={`mon-horror-dot ${
+                            idx < horrorScene.investigation.roundsRemaining ? 'is-on' : 'is-spent'
+                          }`}
+                        />
+                      )
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {horrorScene.activeMode === 'chase' && (
+              <>
+                <span className="mon-horror-tag is-chase">
+                  <Icon name="footprints" size={14} />
+                  {horrorScene.chase.label || 'Perseguição'} (
+                  {horrorScene.chase.role === 'prey' ? 'Fuga' : 'Caçada'})
+                </span>
+                {horrorScene.chase.trackingMode === 'group' ? (
+                  <div className="mon-horror-metrics">
+                    <span className="mon-horror-pill is-ok">
+                      Sucessos:{' '}
+                      <strong>
+                        {horrorScene.chase.groupScore.successes}/{horrorScene.chase.targetSuccesses}
+                      </strong>
+                    </span>
+                    <span
+                      className={`mon-horror-pill ${
+                        horrorScene.chase.groupScore.failures >= horrorScene.chase.maxFailures - 1
+                          ? 'is-danger'
+                          : 'is-warn'
+                      }`}
+                    >
+                      Falhas:{' '}
+                      <strong>
+                        {horrorScene.chase.groupScore.failures}/{horrorScene.chase.maxFailures}
+                      </strong>
+                    </span>
+                  </div>
+                ) : (
+                  <div className="mon-horror-chips mon-scroll-x">
+                    {campaign.characters.map((ch) => {
+                      const sc = horrorScene.chase.perCharacter[ch.id] || { successes: 0, failures: 0 };
+                      const escaped = sc.successes >= horrorScene.chase.targetSuccesses;
+                      const caught = sc.failures >= horrorScene.chase.maxFailures;
+                      return (
+                        <span
+                          key={ch.id}
+                          className={`mon-horror-char ${escaped ? 'is-ok' : caught ? 'is-danger' : ''}`}
+                        >
+                          {ch.portraitUrl && <img src={ch.portraitUrl} alt="" className="mon-horror-avatar" />}
+                          <span className="mon-horror-name">{ch.name}</span>
+                          <span className="mon-horror-score is-ok">
+                            ✓{sc.successes}/{horrorScene.chase.targetSuccesses}
+                          </span>
+                          <span className="mon-horror-score is-danger">
+                            ✕{sc.failures}/{horrorScene.chase.maxFailures}
+                          </span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+
+            {horrorScene.activeMode === 'stealth' && (
+              <>
+                <span className="mon-horror-tag is-stealth">
+                  <Icon name="eye-off" size={14} />
+                  {horrorScene.stealth.label || 'Furtividade'}
+                </span>
+                {horrorScene.stealth.trackingMode === 'group' ? (() => {
+                  const summedVis = campaign.characters.reduce(
+                    (sum, ch) => sum + (horrorScene.stealth.perCharacter[ch.id]?.visibility || 0),
+                    0
+                  );
+                  const groupVis = Math.max(horrorScene.stealth.groupScore.visibility, summedVis);
+                  return (
+                    <div className="mon-horror-metrics">
+                      <span
+                        className={`mon-horror-pill ${
+                          groupVis >= horrorScene.stealth.groupThreshold
+                            ? 'is-danger'
+                            : groupVis >= Math.max(1, horrorScene.stealth.groupThreshold - 1)
+                            ? 'is-warn'
+                            : 'is-ok'
+                        }`}
+                      >
+                        Visibilidade do Grupo:{' '}
+                        <strong>
+                          {groupVis} / {horrorScene.stealth.groupThreshold}
+                        </strong>
+                      </span>
+                      {horrorScene.stealth.targetAdvances > 0 && (
+                        <span className="mon-horror-pill is-amber">
+                          Avanços:{' '}
+                          <strong>
+                            {horrorScene.stealth.groupScore.advances}/{horrorScene.stealth.targetAdvances}
+                          </strong>
+                        </span>
+                      )}
+                    </div>
+                  );
+                })() : (
+                  <div className="mon-horror-chips mon-scroll-x">
+                    {campaign.characters.map((ch) => {
+                      const st = horrorScene.stealth.perCharacter[ch.id] || { visibility: 0, advances: 0 };
+                      const spotted = st.visibility >= 3;
+                      return (
+                        <span
+                          key={ch.id}
+                          className={`mon-horror-char ${
+                            spotted ? 'is-danger' : st.visibility >= 2 ? 'is-warn' : ''
+                          }`}
+                        >
+                          {ch.portraitUrl && <img src={ch.portraitUrl} alt="" className="mon-horror-avatar" />}
+                          <span className="mon-horror-name">{ch.name}</span>
+                          <span
+                            className={`mon-horror-score ${
+                              spotted ? 'is-danger' : st.visibility >= 1 ? 'is-warn' : 'is-ok'
+                            }`}
+                          >
+                            Vis. {st.visibility}/3
+                          </span>
+                          {horrorScene.stealth.targetAdvances > 0 && (
+                            <span className="mon-horror-score is-amber">
+                              Av. {st.advances}/{horrorScene.stealth.targetAdvances}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
         {showTurnRail && (
           <div className="mon-rail" aria-label="Ordem de turnos">
             <div className="mon-round">
@@ -941,6 +1150,7 @@ export function SecondMonitorScreen({ campaignId, preview = false }: SecondMonit
                   inCombat={showTurnRail && combatants.some((c) => c.characterId === char.id)}
                   isTurn={Boolean(activeTurnCombatant && activeTurnCombatant.characterId === char.id)}
                   compact={partyDensity >= 4}
+                  seriesRules={(campaign as any)?.seriesRules}
                 />
               ))}
             </div>
@@ -1081,16 +1291,21 @@ function PartyCard({
   isTurn,
   compact,
   inCombat,
+  seriesRules,
 }: {
   char: DMScreenCharacter;
   isTurn: boolean;
   compact: boolean;
   inCombat: boolean;
+  seriesRules?: Partial<OrdemSeriesRules> | null;
 }) {
   const raw = (char.sheetData || {}) as Record<string, any>;
   const abilities: CharacterAbility[] = Array.isArray(raw.abilities) ? raw.abilities : [];
   const conditions: ActiveCondition[] = Array.isArray(raw.conditions) ? raw.conditions : [];
-  const levelOrNex = char.system === 'ordem-paranormal' ? Number(raw.nex ?? 5) : Number(raw.level ?? 1);
+  const isOrdem = char.system === 'ordem-paranormal';
+  const levelOrNex = isOrdem
+    ? getEffectiveClassProgressionNex(raw as any, seriesRules, true)
+    : Number(raw.level ?? 1);
 
   const bonuses = calculateActiveBonuses(
     char.system,
@@ -1098,14 +1313,21 @@ function PartyCard({
     abilities,
     char.inventory || [],
     conditions,
-    Array.isArray(raw.sceneEffects) ? (raw.sceneEffects as SceneEffect[]) : []
+    Array.isArray(raw.sceneEffects) ? (raw.sceneEffects as SceneEffect[]) : [],
+    isOrdem ? (raw as any) : undefined,
+    isOrdem ? seriesRules : undefined,
+    true
   );
+
+  const pdActive = isOrdem && isDeterminationPointsActive(seriesRules, true, raw as any);
+  const pdState = pdActive
+    ? resolveOrdemPdState(raw as any, bonuses, seriesRules, true)
+    : null;
 
   const pvBar = char.vitals.find((b) => b.id === 'pv');
   const pvMax = pvBar ? Math.max(1, pvBar.max + (bonuses.vitalMax['pv'] || 0)) : 1;
   const pvCurrent = pvBar ? pvBar.current : 1;
   // Ordem: morrendo é a condição (p. 311), que o mestre pode retirar; outros sistemas: 0 PV.
-  const isOrdem = char.system === 'ordem-paranormal';
   const deathAt = isOrdem ? deathAtOf(raw) : null;
   const isDying = !deathAt && (isOrdem ? hasDyingCondition(conditions) : pvCurrent <= 0);
   const dyingTurns = dyingTurnsOf(raw);
@@ -1116,7 +1338,11 @@ function PartyCard({
 
   const meta =
     char.system === 'ordem-paranormal'
-      ? `${raw.characterClass || 'Combatente'}, NEX ${levelOrNex}%`
+      ? `${raw.characterClass || 'Combatente'}, ${
+          isPatentEvolutionActive(raw as any, seriesRules, true)
+            ? raw.patent || 'Recruta'
+            : `NEX ${levelOrNex}%`
+        }`
       : `${raw.race || 'Humano'} ${raw.characterClass || 'Guerreiro'}, nível ${levelOrNex}`;
 
   return (
@@ -1136,7 +1362,7 @@ function PartyCard({
       </div>
 
       <div className="mon-vitals">
-        {char.vitals.map((bar) => {
+        {(pdActive ? char.vitals.filter((b) => b.id === 'pv') : char.vitals).map((bar) => {
           const effectiveMax = Math.max(1, bar.max + (bonuses.vitalMax[bar.id] || 0));
           const pct = Math.max(0, Math.min(100, (bar.current / effectiveMax) * 100));
           const tempAmount = bar.id === 'pv' ? Number(raw.tempHp || 0) : bar.id === 'pe' ? Number(raw.tempPe || 0) : 0;
@@ -1168,17 +1394,62 @@ function PartyCard({
             </div>
           );
         })}
+
+        {pdActive && pdState && (
+          <div className="mon-vital">
+            <span className="mon-vital-label" title="Pontos de Determinação">
+              PD
+            </span>
+            <div
+              className="trpg-meter"
+              role="meter"
+              aria-label="Pontos de Determinação"
+              aria-valuemin={0}
+              aria-valuemax={pdState.effectivePdMax}
+              aria-valuenow={pdState.pdCurrent}
+            >
+              <div
+                className="trpg-meter-fill"
+                style={{
+                  width: `${Math.max(
+                    0,
+                    Math.min(100, (pdState.pdCurrent / Math.max(1, pdState.effectivePdMax)) * 100)
+                  )}%`,
+                  background: 'var(--trpg-pe)',
+                }}
+              />
+            </div>
+            <span className="mon-vital-value">
+              <strong>{pdState.pdCurrent}</strong>
+              <span> / {pdState.effectivePdMax}</span>
+            </span>
+            {pdState.tempPd > 0 && (
+              <div className="mon-vital-temp">
+                <TempVitalBar current={pdState.tempPd} max={pdState.tempPdMax} barId="pe" size="xs" />
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      {showTracker && <DyingTracker turns={dyingTurns} dead={Boolean(deathAt)} className="mon-dying" />}
+      {showTracker && <DyingTracker max={getDyingTurnsToDie(raw?.abilities)} turns={dyingTurns} dead={Boolean(deathAt)} className="mon-dying" />}
 
-      {((isDying && !showTracker) || isBloodied || chipConditions.length > 0) && (
+      {((isDying && !showTracker) ||
+        isBloodied ||
+        pdState?.isEnlouquecendo ||
+        pdState?.isPerturbado ||
+        chipConditions.length > 0) && (
         <div className="mon-chips">
           {isDying && !showTracker && (
             <span className="mon-chip is-critical">
               <Icon name="skull" /> Morrendo
             </span>
           )}
+          {pdState?.isEnlouquecendo ? (
+            <span className="mon-chip is-critical">Enlouquecendo</span>
+          ) : pdState?.isPerturbado ? (
+            <span className="mon-chip is-danger">Perturbado</span>
+          ) : null}
           {isBloodied && <span className="mon-chip is-danger">Machucado</span>}
           {chipConditions.map((cond) => (
             <span key={cond.id} className="mon-chip" title={cond.name}>
@@ -1283,7 +1554,7 @@ function BatchOverlay({
           {rollsToShow.map((r, idx) => {
             const isSpinning = Boolean(spinning[r.id]);
             const shotNum = r.batchShotNumber || idx + 1;
-            const isZeroPenalty = r.formula.includes('2d20 (menor)');
+            const isZeroPenalty = isOrdemPenaltyFormula(r.formula);
             const keptNatural = isZeroPenalty ? Math.min(...r.rolls) : Math.max(...r.rolls);
             const isCrit = isDamagePhase
               ? Boolean(r.batchIsCrit)

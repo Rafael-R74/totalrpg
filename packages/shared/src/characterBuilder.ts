@@ -31,11 +31,33 @@ import {
   ORDEM_RITUAL_MECHANICS,
 } from './ordemRituals';
 import { ORDEM_COMPENDIUM_ENTRIES } from './ordemCompendiumData';
+import { applyGeneralPowerSkillGrants } from './sahRules';
 import {
   isOrdemCompendiumItemParanormal,
   isOrdemItemWeaponEntry,
   inferOrdemItemKind,
 } from './ordemEquipmentData';
+import {
+  SurvivorStage,
+  SurvivorTrailId,
+  buildLearnedRitualAbility,
+  buildSurvivorTrailAbility,
+  calculateSurvivorOrRecruitedBaseVitals,
+  getSurvivorTrailDef,
+  SAH_CICATRIZADO_ABILITY_DEF,
+} from './sahSurvivor';
+import {
+  experienceLevelToEquivalentNex,
+  getOrdemWeaponAmmoSpec,
+  nexToExperienceLevel,
+} from './sahSeriesRulesMechanics';
+import {
+  calculatePatentEvolutionBasePv,
+  getPatentEvolutionTier,
+  getPatentUnlockedTrailPowers,
+  skippedTrail65Power,
+} from './sahPatentEvolution';
+import { calculateOrdemBasePdMax } from './sahSeriesRulesE2';
 
 export interface OrdemVitalsCalcInput {
   characterClass: OrdemSheetData['characterClass'];
@@ -43,6 +65,12 @@ export interface OrdemVitalsCalcInput {
   nex: number;
   originIdOrName?: string;
   transcendedCount?: number;
+  survivorStage?: number;
+  recruitedFromSurvivorStage?: number;
+  permanentPvSacrificed?: number;
+  permanentPeSacrificed?: number;
+  patentEvolution?: boolean;
+  patent?: string;
 }
 
 export function calculateOrdemBaseVitals(input: OrdemVitalsCalcInput): {
@@ -56,6 +84,43 @@ export function calculateOrdemBaseVitals(input: OrdemVitalsCalcInput): {
   const origin = ORDEM_ORIGINS.find(
     (o) => o.id === normOrigin || o.name.toLowerCase() === normOrigin
   );
+
+  if (
+    input.characterClass === 'sobrevivente' ||
+    (input.recruitedFromSurvivorStage && input.recruitedFromSurvivorStage >= 1)
+  ) {
+    return calculateSurvivorOrRecruitedBaseVitals({
+      characterClass: input.characterClass,
+      attributes: input.attributes,
+      nex: input.nex,
+      stage: input.survivorStage || 1,
+      recruitedFromSurvivorStage: input.recruitedFromSurvivorStage,
+      halvesInitialSanity: origin?.halvesInitialSanity,
+      extraPeOddNex: origin?.extraPeOddNex,
+      transcendedCount: input.transcendedCount,
+      permanentPvSacrificed: input.permanentPvSacrificed,
+      permanentPeSacrificed: input.permanentPeSacrificed,
+      classPerNex: {
+        pvPerNex: cls.pvPerNex,
+        pePerNex: cls.pePerNex,
+        sanPerNex: cls.sanPerNex,
+      },
+    });
+  }
+
+  if (input.patentEvolution && input.characterClass !== 'mundano') {
+    const pvPat = calculatePatentEvolutionBasePv(
+      input.characterClass,
+      input.attributes.vig,
+      input.patent,
+      input.permanentPvSacrificed || 0
+    );
+    return {
+      pvMax: pvPat,
+      peMax: Math.max(1, cls.basePe + input.attributes.pre),
+      sanMax: Math.max(1, origin?.halvesInitialSanity ? Math.floor(cls.baseSan / 2) : cls.baseSan),
+    };
+  }
 
   const totalSteps =
     input.nex <= 5 ? 1 : input.nex === 99 ? 20 : Math.max(1, Math.floor(input.nex / 5));
@@ -152,7 +217,7 @@ export function getOrdemRitualDT(
   const peLimitForDt =
     nex <= 0 ? 1 : nex === 99 ? 20 : Math.max(1, Math.floor(nex / 5));
   const graduadoBonus =
-    (trailId === 'graduado' && nex >= 65) ||
+    (trailId === 'graduado' && nex >= 65 && !skippedTrail65Power(trailId, abilities)) ||
     (abilities || []).some(
       (a) =>
         a.isActive !== false &&
@@ -372,6 +437,7 @@ export function checkOrdemPowerRequirements(
     { token: 'enganação', skillId: 'enganacao', label: 'Treinado em Enganação' },
     { token: 'investigação', skillId: 'investigacao', label: 'Treinado em Investigação' },
     { token: 'vontade', skillId: 'vontade', label: 'Treinado em Vontade' },
+    { token: 'diplomacia', skillId: 'diplomacia', label: 'Treinado em Diplomacia' },
   ];
   if (lowerReq.includes('treinado')) {
     if (lowerReq.includes('luta ou pontaria')) {
@@ -1020,7 +1086,7 @@ export function buildParanormalInventionItem(ritualChoiceId?: string): RPGItem |
 
 export interface BuildOrdemCharacterInput {
   originId: string;
-  characterClass: 'combatente' | 'especialista' | 'ocultista' | 'mundano';
+  characterClass: 'combatente' | 'especialista' | 'ocultista' | 'mundano' | 'sobrevivente';
   attributes: OrdemAttributes;
   trainedSkillIds: string[];
   peritoSkillIds?: string[];
@@ -1031,13 +1097,30 @@ export interface BuildOrdemCharacterInput {
   workToolWeaponName?: string;
   favoriteToolItemId?: string;   // Engenheiro — Ferramenta Favorita
   nex?: number;
+  level?: number;
+  useSeparateNexAndLevel?: boolean;
   patent?: string;
   trailId?: string;
+  survivorStage?: SurvivorStage;
+  survivorTrailId?: SurvivorTrailId;
+  entendidoSkillIds?: string[];
+  iniciadoRitualId?: string;
+  cicatrizadoElement?: OrdemSheetData['cicatrizadoElement'];
   affinity?: string;
   chosenClassPowerIds?: string[];
   versatilityTrailId?: string;
   skillTrainingDegrees?: Record<string, 5 | 10 | 15>;
   originMeta?: OrdemOriginMeta;
+  /** Monstruoso (SaH): elemento escolhido no NEX 10% */
+  monstruosoElement?: string;
+  /** Idade Variada & Peso da Idade (OPRPG p. 172–174) */
+  ageBracket?: OrdemSheetData['ageBracket'];
+  ageDisadvantages?: string[];
+  ageOriginBenefitFilter?: { keepSkillIds?: string[]; keepOriginPower?: boolean };
+  /** Evolução por Patentes (SaH p. 108–112) */
+  usePatentEvolution?: boolean;
+  eliteTrailPowerNex?: 65 | 99;
+  ocultistaInitialSkillChoice?: 'ocultismo' | 'vontade';
 }
 
 export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
@@ -1051,27 +1134,69 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
     ORDEM_ORIGINS.find((o) => o.id === input.originId) || ORDEM_ORIGINS[0];
   const cls =
     ORDEM_CLASSES.find((c) => c.id === input.characterClass) || ORDEM_CLASSES[0];
-  const nex = input.nex ?? cls.initialNex;
-  const patent = input.patent || (cls.id === 'mundano' ? 'Mundano' : 'Recruta');
+  const patent =
+    input.patent || (cls.id === 'mundano' || cls.id === 'sobrevivente' ? 'Mundano' : 'Recruta');
+  const patentEvoActive =
+    Boolean(input.usePatentEvolution) && cls.id !== 'sobrevivente' && cls.id !== 'mundano';
+  const patentTier = getPatentEvolutionTier(patent);
+  const separateActive =
+    (Boolean(input.useSeparateNexAndLevel) || patentEvoActive) &&
+    cls.id !== 'sobrevivente' &&
+    cls.id !== 'mundano';
+  const effectiveLevel = patentEvoActive
+    ? patentTier.equivalentLevel
+    : separateActive
+    ? Math.max(
+        1,
+        Math.min(20, Math.trunc(input.level ?? nexToExperienceLevel(input.nex ?? cls.initialNex)))
+      )
+    : undefined;
+  const nex =
+    cls.id === 'sobrevivente' || cls.id === 'mundano'
+      ? 0
+      : input.nex ?? (separateActive ? 0 : cls.initialNex);
+  // Progressão mundana/classe: sob Patentes, usa equivalente do Limite de PD; sob NEX & Exp, usa Nível
+  const progNex =
+    cls.id === 'sobrevivente' || cls.id === 'mundano'
+      ? 0
+      : patentEvoActive
+      ? patentTier.equivalentNex
+      : separateActive
+      ? experienceLevelToEquivalentNex(effectiveLevel!)
+      : nex;
+  const survivorStage: SurvivorStage =
+    cls.id === 'sobrevivente' ? ((input.survivorStage || 1) as SurvivorStage) : 1;
 
   // 1. Marcar perícias treinadas (Origem + Escolhas + Graus Veterano/Expert)
+  // Criança (Página em Branco) / Adolescente (Anos de Formação) podem limitar quais perícias da origem vêm
+  const filteredOriginSkills =
+    (input.ageBracket === 'crianca' || input.ageBracket === 'adolescente') &&
+    input.ageOriginBenefitFilter?.keepSkillIds
+      ? origin.skills.filter((s) => input.ageOriginBenefitFilter!.keepSkillIds!.includes(s))
+      : origin.skills;
   const allTrainedSet = new Set<string>([
-    ...origin.skills,
+    ...filteredOriginSkills,
     ...input.trainedSkillIds,
   ]);
   if (cls.id === 'ocultista') {
-    allTrainedSet.add('ocultismo');
-    allTrainedSet.add('vontade');
+    if (patentEvoActive) {
+      allTrainedSet.add(input.ocultistaInitialSkillChoice === 'vontade' ? 'vontade' : 'ocultismo');
+    } else {
+      allTrainedSet.add('ocultismo');
+      allTrainedSet.add('vontade');
+    }
   }
 
   const skills = base.sheetData.skills.map((sk) => {
     const isTrained = allTrainedSet.has(sk.id);
     const customDeg = input.skillTrainingDegrees?.[sk.id];
+    const minExpertNex = patentEvoActive ? 75 : 70;
+    const minVetNex = patentEvoActive ? 30 : 35;
     const validDeg: 0 | 5 | 10 | 15 = !isTrained
       ? 0
-      : customDeg === 15 && nex >= 70
+      : customDeg === 15 && progNex >= minExpertNex
       ? 15
-      : customDeg && customDeg >= 10 && nex >= 35
+      : customDeg && customDeg >= 10 && progNex >= minVetNex
       ? 10
       : 5;
     return {
@@ -1086,8 +1211,14 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
   const finalProficiencies = [...cls.proficiencies];
   let transcendedCount = 0;
 
+  const includeOriginPower =
+    !((input.ageBracket === 'crianca' || input.ageBracket === 'adolescente') &&
+      input.ageOriginBenefitFilter?.keepOriginPower === false);
+
   const abilities: CharacterAbility[] = [
-    { ...buildOrdemOriginAbility(origin, input.originMeta), isActive: isOriginPassive },
+    ...(includeOriginPower
+      ? [{ ...buildOrdemOriginAbility(origin, input.originMeta), isActive: isOriginPassive }]
+      : []),
     ...cls.initialAbilities.map((ab, idx) => ({
       id: `cls-${cls.id}-${idx}`,
       name: ab.name,
@@ -1172,7 +1303,7 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
       !extraAttacksFromGrants.some((a) => a.isUnarmed)
     ) {
       const lutaSk = skills.find((s) => s.id === 'luta');
-      const dieSides = nex >= 70 ? 10 : nex >= 35 ? 8 : 6;
+      const dieSides = progNex >= 70 ? 10 : progNex >= 35 ? 8 : 6;
       extraAttacksFromGrants.push({
         id: `atk-unarmed-${Math.random().toString(36).slice(2, 7)}`,
         name: 'Ataque Desarmado (Artista Marcial)',
@@ -1188,19 +1319,67 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
     }
   }
 
-  // Se tiver trilha e NEX >= 10, adiciona poderes da trilha até o NEX
-  if (input.trailId && nex >= 10) {
+  // Se Sobrevivente com estágio >= 2, adiciona poderes de trilha e Cicatrizado conforme o estágio
+  if (cls.id === 'sobrevivente' && survivorStage >= 2 && input.survivorTrailId) {
+    const sTrail = getSurvivorTrailDef(input.survivorTrailId);
+    if (sTrail) {
+      abilities.push(buildSurvivorTrailAbility(sTrail, 2, survivorStage));
+      if (survivorStage >= 4) {
+        abilities.push(buildSurvivorTrailAbility(sTrail, 4, survivorStage));
+        if (sTrail.id === 'esoterico' && input.iniciadoRitualId) {
+          const rit = buildLearnedRitualAbility(
+            input.iniciadoRitualId,
+            ORDEM_COMPENDIUM_ENTRIES,
+            'rit-surv-iniciado'
+          );
+          if (rit) abilities.push(rit);
+        }
+      }
+    }
+    if (survivorStage >= 5 && input.cicatrizadoElement) {
+      abilities.push({
+        id: SAH_CICATRIZADO_ABILITY_DEF.id,
+        name: `${SAH_CICATRIZADO_ABILITY_DEF.name} — ${input.cicatrizadoElement}`,
+        category: 'classe',
+        cost: 0,
+        element: input.cicatrizadoElement,
+        chosenElement: input.cicatrizadoElement,
+        description: SAH_CICATRIZADO_ABILITY_DEF.description,
+        isActive: true,
+        sourceId: 'sobrevivendo-ao-horror',
+        modifiers: [],
+      });
+    }
+  }
+
+  // Se tiver trilha: sob Patentes desbloqueia em Agente Especial (10), Oficial (40) e Elite (65 OU 99)
+  const unlockedPatentTrailPowers = patentEvoActive
+    ? getPatentUnlockedTrailPowers(patent, input.eliteTrailPowerNex || 65)
+    : null;
+  if (
+    input.trailId &&
+    (unlockedPatentTrailPowers ? unlockedPatentTrailPowers.length > 0 : progNex >= 10)
+  ) {
     const trail = ORDEM_TRAILS.find((t) => t.id === input.trailId);
     if (trail) {
       for (const tp of trail.powers) {
-        if (nex >= tp.nex) {
+        const powerUnlocked = unlockedPatentTrailPowers
+          ? unlockedPatentTrailPowers.includes(tp.nex)
+          : progNex >= tp.nex;
+        if (powerUnlocked) {
           abilities.push({
             id: `trail-${trail.id}-${tp.nex}`,
-            name: `Trilha ${trail.name} (${tp.nex}%): ${tp.name}`,
+            name: `Trilha ${
+              trail.id === 'monstruoso' && input.monstruosoElement ? `${trail.name} de ${input.monstruosoElement}` : trail.name
+            } (${tp.nex}%): ${tp.name}`,
             category: 'classe',
             cost: tp.cost,
             description: tp.description,
-            isActive: tp.cost === 0,
+            isActive: tp.cost === 0 || (tp.modifiers || []).length > 0,
+            // Monstruoso (SaH): elemento escolhido na criação
+            ...(trail.id === 'monstruoso' && tp.nex === 10 && input.monstruosoElement
+              ? { chosenElement: input.monstruosoElement }
+              : {}),
             modifiers: tp.modifiers || [],
           });
         }
@@ -1211,7 +1390,7 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
       ) {
         finalProficiencies.push('Armas de fogo (balas longas)');
       }
-      if (trail.id === 'graduado' && nex >= 40) {
+      if (trail.id === 'graduado' && (patentEvoActive ? patentTier.rank >= 4 : progNex >= 40)) {
         extraInventoryFromGrants.push({
           id: 'item-grimorio-ritualistico',
           name: 'Grimório Ritualístico',
@@ -1222,7 +1401,10 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
             'Grimório especial de Ocultista Graduado (40%): armazena seus rituais extras (até seu Intelecto).',
         });
       }
-      if (cls.id === 'ocultista' && nex === 99) {
+      if (
+        cls.id === 'ocultista' &&
+        (unlockedPatentTrailPowers ? unlockedPatentTrailPowers.includes(99) : progNex === 99)
+      ) {
         const trail99Map: Record<string, string> = {
           conduite: 'ord-rit-canalizar-medo',
           flagelador: 'ord-rit-medo-tangivel',
@@ -1251,8 +1433,8 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
     }
   }
 
-  // Versatilidade (NEX 50%): 1º poder (10%) de outra trilha
-  if (input.versatilityTrailId && nex >= 50) {
+  // Versatilidade (NEX 50% / Nível 10): 1º poder (10%) de outra trilha
+  if (input.versatilityTrailId && progNex >= 50) {
     const versTrail = ORDEM_TRAILS.find((t) => t.id === input.versatilityTrailId);
     const p10 = versTrail?.powers.find((p) => p.nex === 10);
     if (versTrail && p10) {
@@ -1371,6 +1553,7 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
       itemEntry.name.toLowerCase().includes('utensilio');
     const isVestimenta = itemEntry.name.toLowerCase().includes('vestimenta');
 
+    const invAmmoSpec = isWeapon ? getOrdemWeaponAmmoSpec(itemEntry.name) : null;
     const invItem: RPGItem = {
       id: `init-item-${itemEntry.id}-${Math.random().toString(36).slice(2, 6)}`,
       name: itemEntry.name,
@@ -1386,6 +1569,7 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
       itemKind,
       sourceId: itemEntry.metadata?.sourceId || 'ordem-base',
       remainingCharges: itemEntry.metadata?.uses,
+      ...(invAmmoSpec?.capacity != null ? { currentAmmo: invAmmoSpec.capacity } : {}),
       accessoryConfig:
         isUtensilio || isVestimenta
           ? { accessoryType: isVestimenta ? 'vestimenta' : 'utensilio' }
@@ -1433,18 +1617,54 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
   const baseVitals = calculateOrdemBaseVitals({
     characterClass: cls.id,
     attributes: input.attributes,
-    nex,
+    nex: progNex,
     originIdOrName: origin.id,
-    transcendedCount,
+    transcendedCount: separateActive ? 0 : transcendedCount,
+    survivorStage: cls.id === 'sobrevivente' ? survivorStage : undefined,
+    patentEvolution: patentEvoActive,
+    patent,
   });
+
+  // Poderes gerais (SaH): "treina a perícia ou, se já for treinado, +2"
+  const generalGrants = applyGeneralPowerSkillGrants([], abilities, skills);
+  abilities.splice(0, abilities.length, ...generalGrants.abilities);
+  skills.splice(0, skills.length, ...generalGrants.skills);
 
   const sheetData: OrdemSheetData = {
     origin: origin.name,
     characterClass: cls.id,
     nex,
+    ...(separateActive && !patentEvoActive ? { useSeparateNexAndLevel: true, level: effectiveLevel } : {}),
+    ...(patentEvoActive
+      ? {
+          usePatentEvolution: true,
+          ...(input.eliteTrailPowerNex ? { eliteTrailPowerNex: input.eliteTrailPowerNex } : {}),
+          ...(input.ocultistaInitialSkillChoice
+            ? { ocultistaInitialSkillChoice: input.ocultistaInitialSkillChoice }
+            : {}),
+        }
+      : {}),
     patent,
-    trail: input.trailId || undefined,
+    trail:
+      cls.id === 'sobrevivente'
+        ? input.survivorTrailId || undefined
+        : input.trailId || undefined,
+    ...(cls.id === 'sobrevivente'
+      ? {
+          survivorStage,
+          survivorTrail: input.survivorTrailId || undefined,
+          entendidoSkills:
+            survivorStage >= 4 && input.survivorTrailId === 'esperto'
+              ? (input.entendidoSkillIds || []).slice(0, 2)
+              : undefined,
+          cicatrizadoElement:
+            survivorStage >= 5 ? input.cicatrizadoElement : undefined,
+        }
+      : {}),
     affinity: nex >= 50 && input.affinity ? input.affinity : undefined,
+    ...(separateActive && nex >= 50 && input.affinity
+      ? { nexProgElement: input.affinity as OrdemSheetData['nexProgElement'] }
+      : {}),
     prestigePoints:
       ORDEM_PATENTS.find((p) => p.name.toLowerCase() === patent.toLowerCase())?.minPrestige ?? 0,
     peritoSkills: input.peritoSkillIds || [],
@@ -1452,6 +1672,13 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
     transcendedCount,
     originMeta: input.originMeta ? { ...input.originMeta } : undefined,
     displacement: 9,
+    ...(input.ageBracket ? { ageBracket: input.ageBracket } : {}),
+    ...(input.ageDisadvantages && input.ageDisadvantages.length > 0
+      ? { ageDisadvantages: input.ageDisadvantages }
+      : {}),
+    ...(input.ageOriginBenefitFilter
+      ? { ageOriginBenefitFilter: input.ageOriginBenefitFilter }
+      : {}),
     attributes: { ...input.attributes },
     skills,
     abilities,
@@ -1460,31 +1687,58 @@ export function buildOrdemCharacter(input: BuildOrdemCharacterInput): {
 
   const activeBonuses = calculateActiveBonuses(
     'ordem-paranormal',
-    nex,
+    progNex,
     abilities,
     inventory,
-    []
+    [],
+    [],
+    sheetData,
+    separateActive || sheetData.ageBracket || patentEvoActive
+      ? {
+          ...(separateActive ? { separateNexAndLevel: true } : {}),
+          ...(patentEvoActive ? { patentEvolution: true, determinationPoints: true } : {}),
+          ...(sheetData.ageBracket ? { variedAge: true } : {}),
+        }
+      : undefined,
+    Boolean(separateActive || sheetData.ageBracket || patentEvoActive)
   );
+
+  if (patentEvoActive) {
+    const initialPd = calculateOrdemBasePdMax(
+      sheetData,
+      { patentEvolution: true, determinationPoints: true },
+      true
+    );
+    sheetData.pdCurrent = Math.max(
+      1,
+      initialPd + (activeBonuses.vitalMax.pe || 0) + (activeBonuses.vitalMax.pd || 0)
+    );
+    sheetData.pdMentalState = 'sao';
+  }
+
+  const initialPv = Math.max(1, baseVitals.pvMax + (activeBonuses.vitalMax.pv || 0));
+  const initialSan = Math.max(1, baseVitals.sanMax + (activeBonuses.vitalMax.san || 0));
+  const initialPe = Math.max(1, baseVitals.peMax + (activeBonuses.vitalMax.pe || 0));
 
   const vitals: VitalBar[] = [
     {
       id: 'pv',
       label: 'Pontos de Vida',
-      current: baseVitals.pvMax + (activeBonuses.vitalMax.pv || 0),
+      current: initialPv,
       max: baseVitals.pvMax,
       color: '#dc2626',
     },
     {
       id: 'san',
       label: 'Sanidade',
-      current: baseVitals.sanMax + (activeBonuses.vitalMax.san || 0),
+      current: initialSan,
       max: baseVitals.sanMax,
       color: '#2563eb',
     },
     {
       id: 'pe',
       label: 'Pontos de Esforço',
-      current: baseVitals.peMax + (activeBonuses.vitalMax.pe || 0),
+      current: initialPe,
       max: baseVitals.peMax,
       color: '#d97706',
     },
@@ -1651,13 +1905,16 @@ export function classifyOrdemWeapon(
     'cartuchos',
   ];
 
-  const hasFirearmKeyword = firearmKeywords.some(
-    (kw) => nameLower.includes(kw) || descLower.includes(kw) || dmgLower.includes(kw)
-  );
+  const hasFirearmKeyword =
+    !nameLower.includes('pregador pneumático') &&
+    !nameLower.includes('pregador pneumatico') &&
+    firearmKeywords.some(
+      (kw) => nameLower.includes(kw) || descLower.includes(kw) || dmgLower.includes(kw)
+    );
 
   const isFirearm = Boolean(explicitIsFirearm) || hasFirearmKeyword;
 
-  // 2. Armas de Disparo (à distância, mas não de fogo: arcos, bestas, balestras)
+  // 2. Armas de Disparo (à distância, mas não de fogo: arcos, bestas, balestras, estilingue, shuriken)
   const disparoKeywords = [
     'disparo',
     'arma de disparo',
@@ -1669,6 +1926,9 @@ export function classifyOrdemWeapon(
     'virote',
     'virotes',
     'estilingue',
+    'pregador pneumático',
+    'pregador pneumatico',
+    'shuriken',
     'funda',
   ];
 
@@ -1706,8 +1966,11 @@ export function classifyOrdemWeapon(
     nameLower.includes('punhal') ||
     nameLower.includes('faca');
 
-  // 6. Arco Composto (única arma de disparo que soma Força no dano pelas regras oficiais)
-  const isArcoComposto = nameLower.includes('arco composto') || descLower.includes('arco composto');
+  // 6. Arco Composto e Estilingue (SaH p. 37): armas de disparo que somam Força no dano pelas regras oficiais
+  const isArcoComposto =
+    nameLower.includes('arco composto') ||
+    descLower.includes('arco composto') ||
+    nameLower.includes('estilingue');
 
   const skillId: 'pontaria' | 'luta' = isRanged ? 'pontaria' : 'luta';
 

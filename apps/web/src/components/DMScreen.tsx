@@ -5,6 +5,16 @@ import {
   DiceRollResult,
   CompendiumEntryData,
   ActiveCondition,
+  SceneEffect,
+  OrdemAttributes,
+  SceneTableApplyPreset,
+  buildOrdemAttributeSkillBonusModifiers,
+  matchesContentSourceFilter,
+  rollPresetRounds,
+  tickHorrorRound,
+  removeSceneEndingConditions,
+  hasHorrorRoundTimers,
+  TRAUMA_ATTRIBUTE_BY_D6,
   CharacterAbility,
   RPGItem,
   VitalBar,
@@ -27,24 +37,62 @@ import {
   dyingTurnsOf,
   deathAtOf,
   DYING_TURNS_TO_DIE,
+  getDyingTurnsToDie,
+  OrdemSeriesRules,
+  countActiveSeriesRules,
+  resolveOrdemPdState,
+  isPdBelowHalf,
+  applyPdLoss,
+  clampPdCurrent,
+  getEffectiveClassProgressionNex,
+  getOrdemDiceRollCount,
+  applyPdSpend,
+  applyPdMentalDamage,
+  applyPdRecovery,
+  rollInjuryAttribute1d6,
+  INJURY_ATTRIBUTE_LABELS,
+  OrdemDebilitatingInjury,
+  OrdemPermanentLesao,
+  computeNarrativeInitiative,
+  getLockedPreparedRitualsPe,
+  isComplexCastingActive,
+  isNonLethalMadnessActive,
+  computeNarrativeAverageDamage,
+  parseCritMultiplierFromRange,
+  SAH_DISTANCE_ZONES_7,
+  SAH_NARRATIVE_ZONES_4,
+  ResoluteInspirationEntry,
+  isNarrativeCombatActive,
+  isPlayingWithoutMapActive,
+  isResoluteInspirationActive,
+  isDeterminationPointsActive,
+  isPatentEvolutionActive,
+  OrdemSheetData,
+  SAH_MISSION_PRESTIGE_EVENTS,
+  computeMissionPrestigeDelta,
+  getNextPatentEvolutionTier,
 } from '@totalrpg/shared';
 import {
   DMScreenCampaignData,
   DMScreenCharacter,
   fetchDMScreenData,
   updateCampaignPermissions,
+  updateCampaignSeriesRules,
   updateCampaignDMData,
   updateCharacter,
   fetchCompendium,
   removeCharacterFromCampaign
 } from '../services/api';
 import { BestiaryManager } from './dm/BestiaryManager';
+import { HorrorSceneDirector } from './dm/HorrorSceneDirector';
+import { SeriesRulesDialog } from './dm/SeriesRulesDialog';
 import { LootAndMerchantsManager, CampaignStoredItem } from './dm/LootAndMerchantsManager';
 import { NotesAndPostItsManager, FloatingPostItsLayer } from './dm/NotesAndPostItsManager';
 import { MonitorDirectorPanel } from './dm/MonitorPanel';
 import { DyingTracker } from './ui/DyingTracker';
 import { RequestInitiativeDialog, ManualInitiativeDialog } from './dm/InitiativeDialogs';
 import { TempVitalBar } from './TempVitalBar';
+import { ResoluteInspirationPanel } from './sheets/SahOptionalRulesPanels';
 import { useTheme } from '../theme/themeEngine';
 
 import { Icon } from './ui/Icon';
@@ -71,6 +119,8 @@ export interface CombatantEntry {
 
 interface DMScreenProps {
   campaignId: string;
+  /** Admin pode trocar também a imagem padrão das criaturas do Bestiário */
+  isAdmin?: boolean;
   rollHistory: DiceRollResult[];
   liveActivityLog?: SessionActivityLogEntry[];
   onClearRolls: () => void;
@@ -212,6 +262,7 @@ function mergeActivityLogs(
 
 export function DMScreen({
   campaignId,
+  isAdmin = false,
   rollHistory,
   liveActivityLog = [],
   onClearRolls,
@@ -249,7 +300,9 @@ export function DMScreen({
   const recentBatchPatchAtRef = useRef<number>(0);
   const reloadDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [activeDMTab, setActiveDMTab] = useState<'table' | 'bestiary' | 'loot' | 'notes' | 'monitor' | 'activity'>('table');
+  const [activeDMTab, setActiveDMTab] = useState<
+    'table' | 'bestiary' | 'horror' | 'loot' | 'notes' | 'monitor' | 'activity'
+  >('table');
   const [sessionActivityLog, setSessionActivityLog] = useState<SessionActivityLogEntry[]>([]);
   const [rightPanelFeedTab, setRightPanelFeedTab] = useState<'activity' | 'rolls'>('activity');
   const [quickActivityFilter, setQuickActivityFilter] = useState<'all' | 'vital' | 'ability' | 'items'>('all');
@@ -261,6 +314,14 @@ export function DMScreen({
   const [initFeedback, setInitFeedback] = useState('');
   const [sceneEndToast, setSceneEndToast] = useState('');
   const [isDMInterludeModalOpen, setIsDMInterludeModalOpen] = useState(false);
+  const [isSeriesRulesModalOpen, setIsSeriesRulesModalOpen] = useState(false);
+  const [isSavingSeriesRules, setIsSavingSeriesRules] = useState(false);
+  const [missionCaseSolved, setMissionCaseSolved] = useState(false);
+  const [missionExtraClues, setMissionExtraClues] = useState(0);
+  const [missionInnocentDeaths, setMissionInnocentDeaths] = useState(0);
+  const [missionPartyDeaths, setMissionPartyDeaths] = useState(0);
+  const [missionManualDelta, setMissionManualDelta] = useState(0);
+  const [isApplyingMissionPrestige, setIsApplyingMissionPrestige] = useState(false);
   const [dmInterludeMode, setDmInterludeMode] = useState<'all' | 'individual'>('all');
   const [dmInterludeGlobalComfort, setDmInterludeGlobalComfort] = useState<0.5 | 1 | 2 | 3>(1);
   const [dmInterludePerCharComfort, setDmInterludePerCharComfort] = useState<
@@ -324,7 +385,8 @@ export function DMScreen({
       // (com fallback inteligente para migrar dados que estavam no localStorage anteriormente)
       if (!silent || !isHydratedRef.current) {
         const dbCombat =
-          data.combatState && Array.isArray(data.combatState.combatants)
+          data.combatState &&
+          (Array.isArray(data.combatState.combatants) || Boolean(data.combatState.director))
             ? data.combatState
             : JSON.parse(localStorage.getItem(`totalrpg_combat_${campaignId}`) || '{}');
 
@@ -420,9 +482,22 @@ export function DMScreen({
           if (patch.tempHpMax !== undefined) nextRaw.tempHpMax = patch.tempHpMax;
           if (patch.tempPe !== undefined) nextRaw.tempPe = patch.tempPe;
           if (patch.tempPeMax !== undefined) nextRaw.tempPeMax = patch.tempPeMax;
+          if (patch.pdCurrent !== undefined) nextRaw.pdCurrent = patch.pdCurrent;
+          if (patch.tempPd !== undefined) nextRaw.tempPd = patch.tempPd;
+          if (patch.tempPdMax !== undefined) nextRaw.tempPdMax = patch.tempPdMax;
+          if (patch.pdMentalState !== undefined) nextRaw.pdMentalState = patch.pdMentalState;
+          if (patch.debilitatingInjuries !== undefined)
+            nextRaw.debilitatingInjuries = patch.debilitatingInjuries;
+          if (patch.permanentLesoes !== undefined)
+            nextRaw.permanentLesoes = patch.permanentLesoes;
+          if (patch.lesaoCheckPending !== undefined)
+            nextRaw.lesaoCheckPending = patch.lesaoCheckPending;
+          if (patch.lesaoCheckedInScene !== undefined)
+            nextRaw.lesaoCheckedInScene = patch.lesaoCheckedInScene;
           if (patch.conditions !== undefined) nextRaw.conditions = patch.conditions;
           if (patch.sceneEffects !== undefined) nextRaw.sceneEffects = patch.sceneEffects;
           if (patch.pendingInterlude !== undefined) nextRaw.pendingInterlude = patch.pendingInterlude;
+          if (patch.prestigePoints !== undefined) nextRaw.prestigePoints = patch.prestigePoints;
         if (patch.dyingTurns !== undefined) nextRaw.dyingTurns = patch.dyingTurns;
         if (patch.deathAt !== undefined) nextRaw.deathAt = patch.deathAt;
           return {
@@ -520,6 +595,8 @@ export function DMScreen({
       sceneSubtitle: '',
       backgroundUrl: '',
       scenePalette: null,
+      atmosphere: null,
+      horrorScene: prev.horrorScene ? { ...prev.horrorScene, activeMode: 'none' } : null,
     }));
     setPostIts((prev) =>
       prev.some((p) => p.sharedOnMonitor) ? prev.map((p) => ({ ...p, sharedOnMonitor: false })) : prev
@@ -913,7 +990,238 @@ async function handleDeliverItemToCharacter(
   function handleManualInitiativeChange(id: string, newInit: number) {
     setCombatants((prev) => {
       const updated = prev.map((c) => (c.id === id ? { ...c, initiative: newInit } : c));
-      return [...updated].sort((a, b) => b.initiative - a.initiative);
+      return [...updated].sort(
+        (a, b) =>
+          b.initiative - a.initiative ||
+          (a.isNPC === b.isNPC ? 0 : a.isNPC ? 1 : -1)
+      );
+    });
+  }
+
+  function handleBuildNarrativeFixedOrder() {
+    if (!campaign) return;
+    setCombatants((prev) => {
+      const next = [...prev];
+      const baseNameOf = (name: string) => name.replace(/\s*#\d+$/, '').trim().toLowerCase();
+      for (let i = 0; i < next.length; i++) {
+        if (!next[i].isNPC) continue;
+        const threat = threats.find((t) => baseNameOf(t.name) === baseNameOf(next[i].name));
+        if (!threat) continue;
+        next[i] = {
+          ...next[i],
+          initiative: computeNarrativeInitiative(threat.initiativeDice, threat.initiativeBonus),
+        };
+      }
+      for (const char of campaign.characters) {
+        const raw = (char.sheetData || {}) as Partial<OrdemSheetData>;
+        if (deathAtOf(raw)) continue;
+        const progNex = getEffectiveClassProgressionNex(raw, campaign.seriesRules, true);
+        const charBonuses = calculateActiveBonuses(
+          char.system,
+          progNex,
+          Array.isArray(raw.abilities) ? raw.abilities : [],
+          Array.isArray(char.inventory) ? char.inventory : [],
+          Array.isArray((raw as any).conditions) ? (raw as any).conditions : [],
+          Array.isArray(raw.sceneEffects) ? raw.sceneEffects : [],
+          raw,
+          campaign.seriesRules,
+          true
+        );
+        const iniSk = (raw.skills || []).find((s) => s.id === 'iniciativa');
+        const agiVal = Number(raw.attributes?.agi ?? 1) + (charBonuses.attributes['agi'] || 0);
+        const diceCount =
+          agiVal + charBonuses.skillDiceAll + (charBonuses.skillDice['iniciativa'] || 0);
+        const bonusMod =
+          Number(iniSk?.trainingDegree ?? 0) +
+          Number(iniSk?.otherModifier ?? 0) +
+          charBonuses.skillBonusAll +
+          (charBonuses.skillBonus['iniciativa'] || 0);
+        const fixedInit = computeNarrativeInitiative(diceCount, bonusMod);
+
+        const existingIdx = next.findIndex((c) => !c.isNPC && c.characterId === char.id);
+        if (existingIdx >= 0) {
+          next[existingIdx] = { ...next[existingIdx], initiative: fixedInit };
+        } else {
+          next.push({
+            id: Math.random().toString(36).substring(2, 9),
+            characterId: char.id,
+            name: char.name,
+            initiative: fixedInit,
+            isNPC: false,
+          });
+        }
+      }
+      // Empate: personagem de jogador vem antes da ameaça; entre jogadores, decide no dado
+      const tieRoll = new Map(next.map((c) => [c.id, Math.random()]));
+      return next.sort(
+        (a, b) =>
+          b.initiative - a.initiative ||
+          (a.isNPC === b.isNPC
+            ? (tieRoll.get(b.id) || 0) - (tieRoll.get(a.id) || 0)
+            : a.isNPC
+            ? 1
+            : -1)
+      );
+    });
+    setInitFeedback('Ordem fixa aplicada (empate: jogadores antes das ameaças; entre jogadores, sorteio).');
+    setTimeout(() => setInitFeedback(''), 4000);
+  }
+
+  async function handleApplyResoluteFromDM(
+    deadCharName: string,
+    allyId: string,
+    entry: ResoluteInspirationEntry,
+    rollValue: number,
+    healNumbers?: { pv: number; peOrPd: number }
+  ) {
+    const curCamp = latestCampaignRef.current;
+    const ally = curCamp?.characters.find((c) => c.id === allyId);
+    if (!curCamp || !ally) return;
+    const allyRaw = (ally.sheetData || {}) as Record<string, any>;
+    const pdActiveHere = isDeterminationPointsActive(curCamp.seriesRules, true, allyRaw as any);
+    let nextVitals = [...ally.vitals];
+    let nextEffects: SceneEffect[] = Array.isArray(allyRaw.sceneEffects)
+      ? [...allyRaw.sceneEffects]
+      : [];
+    let nextConditions: ActiveCondition[] = Array.isArray(allyRaw.conditions)
+      ? [...allyRaw.conditions]
+      : [];
+    const nextSheetPatch: Record<string, any> = {};
+
+    const progNex = getEffectiveClassProgressionNex(
+      allyRaw as Partial<OrdemSheetData>,
+      curCamp.seriesRules,
+      true
+    );
+    const allyBonuses = calculateActiveBonuses(
+      ally.system,
+      progNex,
+      Array.isArray(allyRaw.abilities) ? allyRaw.abilities : [],
+      Array.isArray(ally.inventory) ? ally.inventory : [],
+      nextConditions,
+      nextEffects,
+      allyRaw,
+      curCamp.seriesRules,
+      true
+    );
+    const addEffect = (
+      key: string,
+      description: string,
+      extra: Partial<SceneEffect> = {}
+    ) => {
+      nextEffects = [
+        ...nextEffects,
+        {
+          id: `resolute-${key}-${Date.now()}`,
+          name: `${entry.name} (${deadCharName})`,
+          source: 'Inspiração Resoluta',
+          description,
+          ...extra,
+        },
+      ];
+    };
+    const addExtraAction = () =>
+      addEffect('acao', '+1 ação padrão no próximo turno. Remova depois de usar.', {
+        roundsLeft: 2,
+      });
+
+    if (entry.effectKind === 'attack_bonus') {
+      addEffect('ataque', '+5 em ataques até o fim da cena, só contra quem causou a morte. Contra outros alvos, desconte 5.', {
+        modifiers: [
+          { id: 'resolute-atk-5', targetType: 'attack_bonus', targetKey: 'all', value: 5 },
+        ],
+      });
+    } else if (entry.effectKind === 'for_plus_action') {
+      addEffect('forca', '+2 em Força até o fim da cena.', {
+        modifiers: [
+          { id: 'resolute-for-2', targetType: 'attribute', targetKey: 'for', value: 2 },
+        ],
+      });
+      addExtraAction();
+    } else if (entry.effectKind === 'rd_mental') {
+      addEffect('rd', 'RD Mental 10 até o fim da cena.');
+    } else if (entry.effectKind === 'heal_vitals' && healNumbers) {
+      const isEuforia =
+        isNonLethalMadnessActive(curCamp.seriesRules, true) &&
+        allyRaw.nonLethalMadnessEffect?.key === 'euforia_catatonica';
+      const lockedPe = isComplexCastingActive(curCamp.seriesRules, true)
+        ? getLockedPreparedRitualsPe(allyRaw as OrdemSheetData)
+        : 0;
+      const healTo = (current: number, max: number, amount: number) =>
+        Math.max(current, Math.min(Math.max(0, max), current + amount));
+      nextVitals = nextVitals.map((bar) => {
+        const effMax = bar.max + (allyBonuses.vitalMax[bar.id] || 0);
+        if (bar.id === 'pv') {
+          return { ...bar, current: healTo(bar.current, effMax, healNumbers.pv) };
+        }
+        if (bar.id === 'pe' && !pdActiveHere && !isEuforia) {
+          return { ...bar, current: healTo(bar.current, effMax - lockedPe, healNumbers.peOrPd) };
+        }
+        return bar;
+      });
+      if (pdActiveHere && !isEuforia) {
+        const pdSt = resolveOrdemPdState(
+          allyRaw as Partial<OrdemSheetData>,
+          allyBonuses,
+          curCamp.seriesRules,
+          true
+        );
+        const before = clampPdCurrent(allyRaw.pdCurrent, pdSt.effectivePdMax);
+        const allowed =
+          healTo(before, pdSt.effectivePdMax - lockedPe, healNumbers.peOrPd) - before;
+        const rec = applyPdRecovery(
+          { pdCurrent: before, mentalState: pdSt.mentalState },
+          allowed,
+          pdSt.effectivePdMax,
+          { isMonstruoso75Plus: pdSt.isMonstruoso75Plus }
+        );
+        nextSheetPatch.pdCurrent = rec.pdCurrent;
+        nextSheetPatch.pdMentalState = rec.mentalState;
+      }
+    } else if (entry.effectKind === 'unparalyze_action') {
+      const paralysisKeys = ['atordoad', 'paralisad', 'pasmo', 'imovel', 'imóvel'];
+      nextConditions = nextConditions.filter(
+        (c) => !paralysisKeys.some((k) => c.name.toLowerCase().includes(k))
+      );
+      addExtraAction();
+    }
+
+    const updatedSheetData = {
+      ...allyRaw,
+      ...nextSheetPatch,
+      sceneEffects: nextEffects,
+      conditions: nextConditions,
+    };
+
+    const nextCamp: DMScreenCampaignData = {
+      ...curCamp,
+      characters: curCamp.characters.map((c) =>
+        c.id === ally.id ? { ...c, vitals: nextVitals, sheetData: updatedSheetData as any } : c
+      ),
+    };
+    latestCampaignRef.current = nextCamp;
+    setCampaign(nextCamp);
+
+    onBroadcastCharacterPatch?.({
+      characterId: ally.id,
+      vitals: nextVitals,
+      sceneEffects: nextEffects,
+      conditions: nextConditions,
+      ...(nextSheetPatch.pdCurrent !== undefined ? { pdCurrent: nextSheetPatch.pdCurrent } : {}),
+      ...(nextSheetPatch.pdMentalState !== undefined
+        ? { pdMentalState: nextSheetPatch.pdMentalState }
+        : {}),
+    });
+
+    await updateCharacter(ally.id, { vitals: nextVitals, sheetData: updatedSheetData as any });
+    onLogActivity?.({
+      characterId: ally.id,
+      characterName: ally.name,
+      actorLabel: 'Inspiração Resoluta',
+      category: 'ability',
+      summary: `${entry.name} (1d10 = ${rollValue}) vinda de ${deadCharName}`,
+      details: entry.summary,
+      tone: 'warning',
     });
   }
 
@@ -928,6 +1236,12 @@ async function handleDeliverItemToCharacter(
       deathAt?: number | null;
       conditions?: ActiveCondition[];
       vitals?: VitalBar[];
+      lesaoCheckPending?: boolean;
+      lesaoCheckedInScene?: boolean;
+      pdCurrent?: number;
+      tempPd?: number;
+      tempPdMax?: number;
+      pdMentalState?: 'sao' | 'perturbado' | 'enlouquecendo';
     }
   ) {
     const current = latestCampaignRef.current?.characters.find((c) => c.id === charId);
@@ -937,6 +1251,14 @@ async function handleDeliverItemToCharacter(
     if (next.dyingTurns !== undefined) nextSheetData.dyingTurns = next.dyingTurns;
     if (next.deathAt !== undefined) nextSheetData.deathAt = next.deathAt;
     if (next.conditions !== undefined) nextSheetData.conditions = next.conditions;
+    if (next.lesaoCheckPending !== undefined)
+      nextSheetData.lesaoCheckPending = next.lesaoCheckPending;
+    if (next.lesaoCheckedInScene !== undefined)
+      nextSheetData.lesaoCheckedInScene = next.lesaoCheckedInScene;
+    if (next.pdCurrent !== undefined) nextSheetData.pdCurrent = next.pdCurrent;
+    if (next.tempPd !== undefined) nextSheetData.tempPd = next.tempPd;
+    if (next.tempPdMax !== undefined) nextSheetData.tempPdMax = next.tempPdMax;
+    if (next.pdMentalState !== undefined) nextSheetData.pdMentalState = next.pdMentalState;
 
     const prevCampaign = latestCampaignRef.current;
     if (prevCampaign) {
@@ -961,6 +1283,14 @@ async function handleDeliverItemToCharacter(
       ...(next.deathAt !== undefined ? { deathAt: next.deathAt } : {}),
       ...(next.conditions !== undefined ? { conditions: next.conditions } : {}),
       ...(next.vitals ? { vitals: next.vitals } : {}),
+      ...(next.lesaoCheckPending !== undefined ? { lesaoCheckPending: next.lesaoCheckPending } : {}),
+      ...(next.lesaoCheckedInScene !== undefined
+        ? { lesaoCheckedInScene: next.lesaoCheckedInScene }
+        : {}),
+      ...(next.pdCurrent !== undefined ? { pdCurrent: next.pdCurrent } : {}),
+      ...(next.tempPd !== undefined ? { tempPd: next.tempPd } : {}),
+      ...(next.tempPdMax !== undefined ? { tempPdMax: next.tempPdMax } : {}),
+      ...(next.pdMentalState !== undefined ? { pdMentalState: next.pdMentalState } : {}),
     });
     try {
       await updateCharacter(charId, {
@@ -980,22 +1310,66 @@ async function handleDeliverItemToCharacter(
     if (!char || char.system !== 'ordem-paranormal') return;
     const raw = (char.sheetData || {}) as Record<string, any>;
     if (!hasDyingCondition(raw.conditions) || deathAtOf(raw)) return;
-    const turns = Math.min(DYING_TURNS_TO_DIE, dyingTurnsOf(raw) + 1);
-    const dies = turns >= DYING_TURNS_TO_DIE;
+    const turnsToDie = getDyingTurnsToDie(raw.abilities);
+    const turns = Math.min(turnsToDie, dyingTurnsOf(raw) + 1);
+    const dies = turns >= turnsToDie;
     const isConsciousApego =
       hasApegoAngustiado(raw.abilities) &&
       !(Array.isArray(raw.conditions) && raw.conditions.some(isUnconsciousCondition));
-    const nextVitals = isConsciousApego
-      ? char.vitals.map((v) =>
+    const seriesRules = latestCampaignRef.current?.seriesRules;
+    const pdActive = isDeterminationPointsActive(seriesRules, true, raw as any);
+    const injuriesActive = Boolean(seriesRules?.injuries);
+
+    let apegoPdPatch: Record<string, any> = {};
+    let nextVitals: VitalBar[] | undefined;
+    if (isConsciousApego) {
+      if (pdActive) {
+        const bonusesForPd = calculateActiveBonuses(
+          char.system,
+          getEffectiveClassProgressionNex(raw as any, seriesRules, true),
+          Array.isArray(raw.abilities) ? raw.abilities : [],
+          char.inventory || [],
+          Array.isArray(raw.conditions) ? raw.conditions : [],
+          Array.isArray(raw.sceneEffects) ? raw.sceneEffects : [],
+          raw as any,
+          seriesRules,
+          true
+        );
+        const pdState = resolveOrdemPdState(raw as any, bonusesForPd, seriesRules, true);
+        const dmg = applyPdLoss(
+          {
+            pdCurrent: pdState.pdCurrent,
+            tempPd: pdState.tempPd,
+            tempPdMax: pdState.tempPdMax,
+            mentalState: pdState.mentalState,
+          },
+          2,
+          { isMonstruoso99: pdState.isMonstruoso99 }
+        );
+        apegoPdPatch = {
+          pdCurrent: dmg.pdCurrent,
+          tempPd: dmg.tempPd,
+          tempPdMax: dmg.tempPdMax,
+          pdMentalState: dmg.mentalState,
+        };
+      } else {
+        nextVitals = char.vitals.map((v) =>
           v.id === 'san' ? { ...v, current: Math.max(0, v.current - 2) } : v
-        )
-      : undefined;
+        );
+      }
+    }
+
+    const triggersLesaoPrompt =
+      injuriesActive && turns === 2 && !dies && !raw.lesaoCheckedInScene;
 
     updateDyingState(char.id, {
       dyingTurns: turns,
       ...(dies ? { deathAt: Date.now() } : {}),
       ...(nextVitals ? { vitals: nextVitals } : {}),
+      ...apegoPdPatch,
+      ...(triggersLesaoPrompt ? { lesaoCheckPending: true } : {}),
     });
+    const apegoTag = isConsciousApego ? (pdActive ? '-2 PD' : '-2 SAN') : '';
     onLogActivity?.({
       characterId: char.id,
       characterName: char.name,
@@ -1003,12 +1377,12 @@ async function handleDeliverItemToCharacter(
       category: 'condition',
       summary: dies
         ? `Morreu: iniciou o terceiro turno morrendo nesta cena${
-            isConsciousApego ? ' (-2 SAN por Apego Angustiado)' : ''
+            isConsciousApego ? ` (${apegoTag} por Apego Angustiado)` : ''
           }`
-        : `Iniciou o turno morrendo (${turns} de ${DYING_TURNS_TO_DIE})${
-            isConsciousApego ? ' • Apego Angustiado (-2 SAN)' : ''
-          }`,
-      costText: isConsciousApego ? '-2 SAN' : undefined,
+        : `Iniciou o turno morrendo (${turns} de ${turnsToDie})${
+            isConsciousApego ? ` • Apego Angustiado (${apegoTag})` : ''
+          }${triggersLesaoPrompt ? ' • Teste de Lesão (Vigor DT 10) liberado' : ''}`,
+      costText: isConsciousApego ? apegoTag : undefined,
       tone: 'danger',
     });
   }
@@ -1030,7 +1404,10 @@ async function handleDeliverItemToCharacter(
 
   /** Desfaz uma morte marcada por engano: volta para 2 de 3 e continua morrendo. */
   function handleUndoDeath(char: DMScreenCharacter) {
-    updateDyingState(char.id, { deathAt: null, dyingTurns: DYING_TURNS_TO_DIE - 1 });
+    updateDyingState(char.id, {
+      deathAt: null,
+      dyingTurns: getDyingTurnsToDie((char.sheetData as any)?.abilities) - 1,
+    });
     onLogActivity?.({
       characterId: char.id,
       characterName: char.name,
@@ -1086,6 +1463,8 @@ async function handleDeliverItemToCharacter(
       allowEditAbilities: campaign.allowEditAbilities,
       allowEditAttributes: campaign.allowEditAttributes,
       allowTrade: campaign.allowTrade,
+      allowedSources: (campaign as any).allowedSources ?? null,
+      seriesRules: campaign.seriesRules ?? null,
       [key]: newValue,
     };
 
@@ -1109,7 +1488,9 @@ async function handleDeliverItemToCharacter(
     const conditions: ActiveCondition[] = Array.isArray(rawSheet.conditions) ? rawSheet.conditions : [];
     const sceneEffects = Array.isArray(rawSheet.sceneEffects) ? rawSheet.sceneEffects : [];
     const levelOrNex =
-      targetChar.system === 'ordem-paranormal' ? Number(rawSheet.nex ?? 5) : Number(rawSheet.level ?? 1);
+      targetChar.system === 'ordem-paranormal'
+        ? getEffectiveClassProgressionNex(rawSheet as any, activeCampaign?.seriesRules, true)
+        : Number(rawSheet.level ?? 1);
 
     const bonuses = calculateActiveBonuses(
       targetChar.system,
@@ -1117,7 +1498,10 @@ async function handleDeliverItemToCharacter(
       abilities,
       targetChar.inventory || [],
       conditions,
-      sceneEffects
+      sceneEffects,
+      targetChar.system === 'ordem-paranormal' ? (rawSheet as any) : undefined,
+      targetChar.system === 'ordem-paranormal' ? activeCampaign?.seriesRules : undefined,
+      true
     );
 
     const prevTempHp = Number(rawSheet.tempHp || 0);
@@ -1249,6 +1633,183 @@ async function handleDeliverItemToCharacter(
     }, 200);
   }
 
+  async function mutateDMSheetWithSync(
+    char: DMScreenCharacter,
+    buildNext: (
+      rawSheet: Record<string, any>
+    ) => {
+      nextSheet: Record<string, any>;
+      patch: Partial<CharacterLivePatch>;
+      log?: { category: SessionActivityCategory; summary: string; costText?: string; tone?: SessionActivityLogEntry['tone'] };
+    }
+  ) {
+    const activeCampaign = latestCampaignRef.current;
+    const targetChar = activeCampaign?.characters.find((c) => c.id === char.id) || char;
+    const rawSheet = (targetChar.sheetData || {}) as Record<string, any>;
+    const { nextSheet, patch, log } = buildNext(rawSheet);
+
+    if (activeCampaign) {
+      const nextCampaign: DMScreenCampaignData = {
+        ...activeCampaign,
+        characters: activeCampaign.characters.map((c) =>
+          c.id === targetChar.id ? { ...c, sheetData: nextSheet as any } : c
+        ),
+      };
+      latestCampaignRef.current = nextCampaign;
+      setCampaign(nextCampaign);
+    }
+
+    onBroadcastCharacterPatch?.({
+      characterId: targetChar.id,
+      ...patch,
+    });
+    if (log) {
+      onLogActivity?.({
+        characterId: targetChar.id,
+        characterName: targetChar.name,
+        actorLabel: 'Mestre',
+        ...log,
+      });
+    }
+    try {
+      await updateCharacter(targetChar.id, { sheetData: nextSheet as any });
+      onBroadcastCharacterSync(targetChar.id);
+    } catch (err: any) {
+      alert(err.message);
+    }
+  }
+
+  function handleDMPdAdjust(char: DMScreenCharacter, effectivePdMax: number, isMonstruoso75Plus: boolean, delta: number) {
+    mutateDMSheetWithSync(char, (raw) => {
+      const curPd = clampPdCurrent(raw.pdCurrent, effectivePdMax);
+      const curState = raw.pdMentalState || 'sao';
+      if (delta < 0) {
+        const res = applyPdSpend(
+          { pdCurrent: curPd, tempPd: Number(raw.tempPd || 0), tempPdMax: Number(raw.tempPdMax || 0), mentalState: curState },
+          Math.abs(delta)
+        );
+        return {
+          nextSheet: { ...raw, pdCurrent: res.pdCurrent, tempPd: res.tempPd, tempPdMax: res.tempPdMax },
+          patch: { pdCurrent: res.pdCurrent, tempPd: res.tempPd, tempPdMax: res.tempPdMax },
+        };
+      }
+      const rec = applyPdRecovery({ pdCurrent: curPd, mentalState: curState }, delta, effectivePdMax, { isMonstruoso75Plus });
+      return {
+        nextSheet: { ...raw, pdCurrent: rec.pdCurrent, pdMentalState: rec.mentalState },
+        patch: { pdCurrent: rec.pdCurrent, pdMentalState: rec.mentalState },
+      };
+    });
+  }
+
+  function handleDMPdMentalDamage(
+    char: DMScreenCharacter,
+    effectivePdMax: number,
+    opts: { isMonstruoso75Plus: boolean; isMonstruoso99: boolean },
+    damage: number
+  ) {
+    mutateDMSheetWithSync(char, (raw) => {
+      const curPd = clampPdCurrent(raw.pdCurrent, effectivePdMax);
+      const res = applyPdMentalDamage(
+        { pdCurrent: curPd, tempPd: Number(raw.tempPd || 0), tempPdMax: Number(raw.tempPdMax || 0), mentalState: raw.pdMentalState || 'sao' },
+        damage,
+        effectivePdMax,
+        opts
+      );
+      return {
+        nextSheet: { ...raw, pdCurrent: res.pdCurrent, tempPd: res.tempPd, tempPdMax: res.tempPdMax, pdMentalState: res.mentalState },
+        patch: { pdCurrent: res.pdCurrent, tempPd: res.tempPd, tempPdMax: res.tempPdMax, pdMentalState: res.mentalState },
+        log: {
+          category: 'vital',
+          summary: `Aplicou ${damage} de dano mental em PD${res.triggeredEnlouquecendo ? ' → ENLOUQUECENDO!' : res.triggeredPerturbado ? ' → PERTURBADO!' : ''}`,
+          costText: `-${damage} PD`,
+          tone: 'purple',
+        },
+      };
+    });
+  }
+
+  function handleDMAddDebInjury(char: DMScreenCharacter, forcedAttr?: keyof OrdemAttributes) {
+    const d6 = Math.floor(Math.random() * 6) + 1;
+    const attr = forcedAttr ?? rollInjuryAttribute1d6(d6);
+    if (!attr) {
+      onLogActivity?.({
+        characterId: char.id,
+        characterName: char.name,
+        actorLabel: 'Mestre',
+        category: 'condition',
+        summary: 'Dano Massivo (1d6 = 6): Ferimento superficial (sem efeito mecânico)',
+        tone: 'success',
+      });
+      return;
+    }
+    const newItem: OrdemDebilitatingInjury = {
+      id: `debinj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      attribute: attr,
+      treatedInInterlude: false,
+      createdAt: Date.now(),
+      ...(forcedAttr ? {} : { note: `1d6=${d6}` }),
+    };
+    mutateDMSheetWithSync(char, (raw) => {
+      const list: OrdemDebilitatingInjury[] = Array.isArray(raw.debilitatingInjuries) ? raw.debilitatingInjuries : [];
+      const nextList = [...list, newItem];
+      return {
+        nextSheet: { ...raw, debilitatingInjuries: nextList },
+        patch: { debilitatingInjuries: nextList },
+        log: {
+          category: 'condition',
+          summary: `Ferimento Debilitante em ${INJURY_ATTRIBUTE_LABELS[attr]} (-1d20${attr === 'vig' ? ' e -PV máx' : ''})${forcedAttr ? '' : ` [1d6=${d6}]`}`,
+          tone: 'danger',
+        },
+      };
+    });
+  }
+
+  function handleDMRollLesao(char: DMScreenCharacter, vigDice: number) {
+    const rolls = Array.from(
+      { length: getOrdemDiceRollCount(vigDice) },
+      () => Math.floor(Math.random() * 20) + 1
+    );
+    const kept = vigDice <= 0 ? Math.min(...rolls) : Math.max(...rolls);
+    if (kept < 10) {
+      setSceneEndToast(`${char.name}: falhou no teste de Lesão (Vigor ${kept} vs DT 10).`);
+      setTimeout(() => setSceneEndToast(''), 3500);
+      handleDMAddLesao(char, kept);
+      return;
+    }
+    setSceneEndToast(`${char.name}: passou no teste de Lesão (Vigor ${kept} vs DT 10).`);
+    setTimeout(() => setSceneEndToast(''), 3500);
+    mutateDMSheetWithSync(char, (raw) => ({
+      nextSheet: { ...raw, lesaoCheckPending: false, lesaoCheckedInScene: true },
+      patch: { lesaoCheckPending: false, lesaoCheckedInScene: true },
+      log: {
+        category: 'condition',
+        summary: `Passou no teste de Lesão (Vigor ${kept} vs DT 10)`,
+        tone: 'success',
+      },
+    }));
+  }
+
+  function handleDMAddLesao(char: DMScreenCharacter, vigRoll: number) {
+    const d6 = Math.floor(Math.random() * 6) + 1;
+    const attr = rollInjuryAttribute1d6(d6);
+    mutateDMSheetWithSync(char, (raw) => {
+      const list: OrdemPermanentLesao[] = Array.isArray(raw.permanentLesoes) ? raw.permanentLesoes : [];
+      if (!attr) {
+        return {
+          nextSheet: { ...raw, lesaoCheckPending: false, lesaoCheckedInScene: true },
+          patch: { lesaoCheckPending: false, lesaoCheckedInScene: true },
+          log: { category: 'condition', summary: `Falhou no teste de Lesão (Vigor ${vigRoll} vs DT 10), 1d6 = 6: escapou sem perda de atributo`, tone: 'success' },
+        };
+      }
+      const nextList = [...list, { id: `lesao-${Date.now().toString(36)}`, attribute: attr, createdAt: Date.now() }];
+      return {
+        nextSheet: { ...raw, permanentLesoes: nextList, lesaoCheckPending: false, lesaoCheckedInScene: true },
+        patch: { permanentLesoes: nextList, lesaoCheckPending: false, lesaoCheckedInScene: true },
+        log: { category: 'condition', summary: `Sofreu Lesão permanente: -1 ${INJURY_ATTRIBUTE_LABELS[attr]} (Vigor ${vigRoll} vs DT 10, 1d6=${d6})`, tone: 'danger' },
+      };
+    });
+  }
+
   async function handleEndSceneForAll() {
     if (!campaign) return;
     const updatedChars = campaign.characters.map((char) => {
@@ -1257,11 +1818,25 @@ async function handleDeliverItemToCharacter(
         ...char,
         sheetData: {
           ...rawSheet,
+          // Condições vindas das tabelas de Cenas de Horror terminam com a cena
+          conditions: removeSceneEndingConditions(rawSheet.conditions),
           tempHp: 0,
           tempHpMax: 0,
           tempPe: 0,
           tempPeMax: 0,
+          tempPd: 0,
+          tempPdMax: 0,
+          lesaoCheckPending: false,
+          lesaoCheckedInScene: false,
           sceneEffects: [],
+          // Rituais sustentados terminam junto com a cena
+          ...(Array.isArray(rawSheet.abilities)
+            ? {
+                abilities: rawSheet.abilities.map((ab: any) =>
+                  ab?.isSustainedActive ? { ...ab, isSustainedActive: false } : ab
+                ),
+              }
+            : {}),
           // Morrendo conta turnos "na mesma cena": cena nova, contador zerado.
           dyingTurns: 0,
         },
@@ -1276,7 +1851,12 @@ async function handleDeliverItemToCharacter(
         tempHpMax: 0,
         tempPe: 0,
         tempPeMax: 0,
+        tempPd: 0,
+        tempPdMax: 0,
+        lesaoCheckPending: false,
+        lesaoCheckedInScene: false,
         sceneEffects: [],
+        conditions: (c.sheetData as Record<string, any>).conditions,
         dyingTurns: 0,
       }))
     );
@@ -1318,6 +1898,17 @@ async function handleDeliverItemToCharacter(
     setIsDMInterludeModalOpen(true);
   }
 
+  // Ferimentos tratados só valem no interlúdio em que foram tratados
+  function clearInterludeTreatment(rawSheet: Record<string, any>): Record<string, any> {
+    return Array.isArray(rawSheet.debilitatingInjuries)
+      ? {
+          debilitatingInjuries: (rawSheet.debilitatingInjuries as OrdemDebilitatingInjury[]).map((i) =>
+            i.treatedInInterlude ? { ...i, treatedInInterlude: false } : i
+          ),
+        }
+      : {};
+  }
+
   async function handleReleaseInterludeForPlayers() {
     if (!campaign) return;
     const interludeId = `interlude-${Date.now()}`;
@@ -1332,6 +1923,7 @@ async function handleDeliverItemToCharacter(
         ...char,
         sheetData: {
           ...rawSheet,
+          ...clearInterludeTreatment(rawSheet),
           pendingInterlude:
             targetComfort === 0
               ? null
@@ -1345,6 +1937,9 @@ async function handleDeliverItemToCharacter(
       updatedChars.map((c) => ({
         characterId: c.id,
         pendingInterlude: (c.sheetData as any)?.pendingInterlude ?? null,
+        ...((c.sheetData as any)?.debilitatingInjuries
+          ? { debilitatingInjuries: (c.sheetData as any).debilitatingInjuries }
+          : {}),
       }))
     );
     setIsDMInterludeModalOpen(false);
@@ -1378,6 +1973,7 @@ async function handleDeliverItemToCharacter(
         ...char,
         sheetData: {
           ...rawSheet,
+          ...clearInterludeTreatment(rawSheet),
           pendingInterlude: null,
         },
       };
@@ -1388,6 +1984,9 @@ async function handleDeliverItemToCharacter(
       updatedChars.map((c) => ({
         characterId: c.id,
         pendingInterlude: null,
+        ...((c.sheetData as any)?.debilitatingInjuries
+          ? { debilitatingInjuries: (c.sheetData as any).debilitatingInjuries }
+          : {}),
       }))
     );
     setIsDMInterludeModalOpen(false);
@@ -1407,6 +2006,99 @@ async function handleDeliverItemToCharacter(
       });
     } catch (err: any) {
       alert(err.message);
+    }
+  }
+
+  async function handleApplyMissionPrestige() {
+    const campaign = latestCampaignRef.current;
+    if (!campaign || isApplyingMissionPrestige) return;
+    const delta = computeMissionPrestigeDelta({
+      caseSolved: missionCaseSolved,
+      extraClues: missionExtraClues,
+      innocentDeaths: missionInnocentDeaths,
+      partyDeaths: missionPartyDeaths,
+      manualDelta: missionManualDelta,
+    });
+    if (delta === 0) {
+      setSceneEndToast('Marque o que aconteceu na missão: o total está em 0 PP.');
+      setTimeout(() => setSceneEndToast(''), 3500);
+      return;
+    }
+    const livingChars = campaign.characters.filter((ch) => {
+      const r = (ch.sheetData || {}) as Record<string, any>;
+      const conds = Array.isArray(r.conditions) ? r.conditions : [];
+      const isDead =
+        Boolean(deathAtOf(r)) ||
+        conds.some((c: any) => String(c?.name || '').toLowerCase() === 'morto');
+      return !isDead;
+    });
+    if (livingChars.length === 0) {
+      setSceneEndToast('Nenhum personagem sobrevivente elegível para receber Prestígio.');
+      setTimeout(() => setSceneEndToast(''), 3500);
+      return;
+    }
+
+    setIsApplyingMissionPrestige(true);
+    const livingIds = new Set(livingChars.map((c) => c.id));
+    const promoReadyNames: string[] = [];
+    const updatedChars = campaign.characters.map((ch) => {
+      if (!livingIds.has(ch.id)) return ch;
+      const r = (ch.sheetData || {}) as Record<string, any>;
+      const prevPP = Number(r.prestigePoints ?? 0);
+      const nextPP = Math.max(0, prevPP + delta);
+      const nextTier = getNextPatentEvolutionTier(r.patent);
+      if (nextTier && nextPP >= nextTier.minPrestige) {
+        promoReadyNames.push(`${ch.name} (${nextTier.name})`);
+      }
+      return {
+        ...ch,
+        sheetData: {
+          ...r,
+          prestigePoints: nextPP,
+        },
+      };
+    });
+
+    setCampaign({ ...campaign, characters: updatedChars });
+    const patches = updatedChars
+      .filter((c) => livingIds.has(c.id))
+      .map((c) => ({
+        characterId: c.id,
+        prestigePoints: Number((c.sheetData as any)?.prestigePoints ?? 0),
+      }));
+    onBroadcastBatchCharacterPatch?.(patches);
+
+    try {
+      await Promise.all(
+        updatedChars
+          .filter((c) => livingIds.has(c.id))
+          .map((c) => updateCharacter(c.id, { sheetData: c.sheetData }))
+      );
+      onBroadcastCharacterSync('ALL');
+      // Zera o formulário: um segundo clique não repete a missão
+      setMissionCaseSolved(false);
+      setMissionExtraClues(0);
+      setMissionInnocentDeaths(0);
+      setMissionPartyDeaths(0);
+      setMissionManualDelta(0);
+      const promoNote =
+        promoReadyNames.length > 0
+          ? ` • Elegível para promoção: ${promoReadyNames.join(', ')}`
+          : '';
+      onLogActivity?.({
+        characterName: 'Mestre',
+        category: 'progression',
+        summary: `Prestígio da missão aplicado (${delta >= 0 ? `+${delta}` : delta} PP para ${livingChars.length} agente(s))${promoNote}`,
+        tone: delta >= 0 ? 'success' : 'warning',
+      });
+      setSceneEndToast(
+        `Prestígio aplicado (${delta >= 0 ? `+${delta}` : delta} PP) aos agentes sobreviventes!`
+      );
+      setTimeout(() => setSceneEndToast(''), 4000);
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setIsApplyingMissionPrestige(false);
     }
   }
 
@@ -1451,6 +2143,221 @@ async function handleDeliverItemToCharacter(
       alert(err.message);
     }
   }
+
+  function makeCompendiumCondition(name: string, fallbackDescription = ''): ActiveCondition {
+    const matched = compendiumEntries.find(
+      (e) => e.category === 'condition' && e.name.trim().toLowerCase() === name.trim().toLowerCase()
+    );
+    return {
+      id: `horror-cond-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: matched?.name || name,
+      description: matched?.description || fallbackDescription,
+      modifiers: matched?.modifiers || [],
+    };
+  }
+
+  async function persistHorrorSheetChanges(
+    changed: Array<{ id: string; name: string; sheetData: Record<string, any> }>,
+    patches: Array<Omit<CharacterLivePatch, 'campaignId' | 'patchTimestamp'>>
+  ) {
+    const base = latestCampaignRef.current;
+    if (!base || changed.length === 0) return;
+    const byId = new Map(changed.map((c) => [c.id, c.sheetData]));
+    const nextCampaign: DMScreenCampaignData = {
+      ...base,
+      characters: base.characters.map((c) => (byId.has(c.id) ? { ...c, sheetData: byId.get(c.id)! } : c)),
+    };
+    latestCampaignRef.current = nextCampaign;
+    setCampaign(nextCampaign);
+    onBroadcastBatchCharacterPatch?.(patches);
+    await Promise.all(changed.map((c) => updateCharacter(c.id, { sheetData: c.sheetData })));
+    for (const c of changed) onBroadcastCharacterSync(c.id);
+  }
+
+  async function handleApplyHorrorPresetToChars(
+    targetCharacterIds: string[],
+    preset: SceneTableApplyPreset,
+    chosenAttribute?: keyof OrdemAttributes
+  ) {
+    const base = latestCampaignRef.current;
+    if (!base || targetCharacterIds.length === 0) return;
+    const targetSet = new Set(targetCharacterIds);
+    const targets = base.characters.filter((c) => targetSet.has(c.id));
+
+    const resolvedModifiers =
+      preset.requiresAttributeChoice && chosenAttribute
+        ? buildOrdemAttributeSkillBonusModifiers(chosenAttribute, preset.attributeSkillBonusPenalty ?? -2)
+        : preset.modifiers || [];
+
+    const patches: Array<Omit<CharacterLivePatch, 'campaignId' | 'patchTimestamp'>> = [];
+    const changed: Array<{ id: string; name: string; sheetData: Record<string, any> }> = [];
+    const notes: string[] = [];
+
+    for (const char of targets) {
+      const rawSheet = (char.sheetData || {}) as Record<string, any>;
+      let nextSheet: Record<string, any> = rawSheet;
+      const patch: Omit<CharacterLivePatch, 'campaignId' | 'patchTimestamp'> = { characterId: char.id };
+      const rounds = rollPresetRounds(preset);
+      const roundsNote = rounds ? ` (${rounds} rodada${rounds > 1 ? 's' : ''})` : '';
+
+      if (preset.conditionName) {
+        const currentConditions: ActiveCondition[] = Array.isArray(rawSheet.conditions) ? rawSheet.conditions : [];
+        const base = makeCompendiumCondition(preset.conditionName, preset.summary);
+        const newCond: ActiveCondition = {
+          ...base,
+          modifiers: base.modifiers.length > 0 ? base.modifiers : resolvedModifiers,
+          ...(rounds ? { roundsLeft: rounds } : {}),
+          ...(preset.thenConditionName ? { thenConditionName: preset.thenConditionName } : {}),
+          ...(preset.keepsAfterScene ? {} : { endsWithScene: true }),
+        };
+        const nextConditions = [...currentConditions, newCond];
+        nextSheet = { ...nextSheet, conditions: nextConditions };
+        patch.conditions = nextConditions;
+      } else if (!preset.setsHpToZero) {
+        const currentEffects: SceneEffect[] = Array.isArray(rawSheet.sceneEffects) ? rawSheet.sceneEffects : [];
+        const attrSuffix = chosenAttribute ? ` (${chosenAttribute.toUpperCase()})` : '';
+        const newEffect: SceneEffect = {
+          id: `horror-eff-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: `${preset.effectName}${attrSuffix}`,
+          source: rounds ? `${rounds} rodada${rounds > 1 ? 's' : ''}` : preset.duration === 'manual' ? 'Até ser removido' : 'Cena',
+          description: preset.summary,
+          modifiers: resolvedModifiers,
+          ...(rounds ? { roundsLeft: rounds } : {}),
+        };
+        const nextEffects = [...currentEffects, newEffect];
+        nextSheet = { ...nextSheet, sceneEffects: nextEffects };
+        patch.sceneEffects = nextEffects;
+      }
+
+      // Trauma: 1d6 → perde 1 ponto permanente (1 AGI, 2 FOR, 3 INT, 4 PRE, 5 VIG; 6 nada)
+      if (preset.traumaAttributeRoll) {
+        const d6 = 1 + Math.floor(Math.random() * 6);
+        const attr = TRAUMA_ATTRIBUTE_BY_D6[d6];
+        if (attr) {
+          const attrs = { ...(nextSheet.attributes || {}) };
+          attrs[attr] = Number(attrs[attr] ?? 0) - 1;
+          nextSheet = { ...nextSheet, attributes: attrs };
+          notes.push(`${char.name}: Trauma 1d6=${d6}, perdeu 1 ponto permanente de ${attr.toUpperCase()}`);
+        } else {
+          notes.push(`${char.name}: Trauma 1d6=6, nenhum atributo perdido`);
+        }
+      }
+
+      if (nextSheet !== rawSheet) {
+        changed.push({ id: char.id, name: char.name, sheetData: nextSheet });
+        if (patch.conditions || patch.sceneEffects) patches.push(patch);
+      }
+      if (roundsNote && targets.length === 1) notes.push(`${preset.effectName}${roundsNote}`);
+    }
+
+    try {
+      await persistHorrorSheetChanges(changed, patches);
+
+      // Vitais passam pelo mesmo caminho dos botões do Escudo (temporários, 0 PV → morrendo, salvamento).
+      for (const char of targets) {
+        const latest = latestCampaignRef.current?.characters.find((c) => c.id === char.id) || char;
+        const raw = (latest.sheetData || {}) as Record<string, any>;
+        if (preset.setsHpToZero) {
+          const pv = currentPvOf(latest.vitals);
+          const temp = Number(raw.tempHp || 0);
+          if (pv + temp > 0) handleQuickVitalChange(latest, 'pv', -(pv + temp));
+        }
+        if (preset.recoversSanPer5Nex) {
+          const sceneRules = latestCampaignRef.current?.seriesRules;
+          // Por patentes o NEX da ficha é só exposição: vale o NEX equivalente da patente
+          const recoveryNex = isPatentEvolutionActive(raw as any, sceneRules, true)
+            ? getEffectiveClassProgressionNex(raw as any, sceneRules, true)
+            : Number(raw.nex ?? 0);
+          const amount = Math.max(0, Math.floor(recoveryNex / 5));
+          if (amount > 0) {
+            if (isDeterminationPointsActive(sceneRules, true, raw as any)) {
+              const bonusesForPd = calculateActiveBonuses(
+                latest.system,
+                getEffectiveClassProgressionNex(
+                  raw as any,
+                  latestCampaignRef.current?.seriesRules,
+                  true
+                ),
+                Array.isArray(raw.abilities) ? raw.abilities : [],
+                latest.inventory || [],
+                Array.isArray(raw.conditions) ? raw.conditions : [],
+                Array.isArray(raw.sceneEffects) ? raw.sceneEffects : [],
+                raw as any,
+                latestCampaignRef.current?.seriesRules,
+                true
+              );
+              const pdSt = resolveOrdemPdState(
+                raw as any,
+                bonusesForPd,
+                latestCampaignRef.current?.seriesRules,
+                true
+              );
+              handleDMPdAdjust(latest, pdSt.effectivePdMax, pdSt.isMonstruoso75Plus, amount);
+              notes.push(`${latest.name}: recuperou ${amount} PD`);
+            } else {
+              handleQuickVitalChange(latest, 'san', amount);
+              notes.push(`${latest.name}: recuperou ${amount} SAN`);
+            }
+          }
+        }
+      }
+
+      onLogActivity?.({
+        characterName: targets.length === 1 ? targets[0].name : `Grupo (${targets.length})`,
+        category: 'condition',
+        summary: `Cena de Horror: ${preset.effectName}${
+          chosenAttribute ? ` (${chosenAttribute.toUpperCase()})` : ''
+        } — ${preset.summary}${notes.length ? ` • ${notes.join(' • ')}` : ''}`,
+        tone: 'warning',
+      });
+      return notes;
+    } catch (err: any) {
+      alert(err.message);
+      return [];
+    }
+  }
+
+  /** "Próxima rodada" do Diretor: desconta efeitos de rodadas e remove os que terminaram. */
+  async function handleHorrorNextRound(): Promise<string[]> {
+    const base = latestCampaignRef.current;
+    if (!base) return [];
+    const patches: Array<Omit<CharacterLivePatch, 'campaignId' | 'patchTimestamp'>> = [];
+    const changed: Array<{ id: string; name: string; sheetData: Record<string, any> }> = [];
+    const notes: string[] = [];
+
+    for (const char of base.characters) {
+      const raw = (char.sheetData || {}) as Record<string, any>;
+      const tick = tickHorrorRound(raw.conditions, raw.sceneEffects, (name) =>
+        makeCompendiumCondition(name)
+      );
+      if (!tick.changed) continue;
+      const nextSheet = { ...raw, conditions: tick.conditions, sceneEffects: tick.sceneEffects };
+      changed.push({ id: char.id, name: char.name, sheetData: nextSheet });
+      patches.push({ characterId: char.id, conditions: tick.conditions, sceneEffects: tick.sceneEffects });
+      if (tick.expired.length) notes.push(`${char.name}: terminou ${tick.expired.join(', ')}`);
+      if (tick.followUps.length) notes.push(`${char.name}: agora ${tick.followUps.join(', ')}`);
+    }
+
+    try {
+      await persistHorrorSheetChanges(changed, patches);
+      if (notes.length) {
+        onLogActivity?.({
+          characterName: 'Mesa',
+          category: 'condition',
+          summary: `Próxima rodada (Cena de Horror) • ${notes.join(' • ')}`,
+          tone: 'info',
+        });
+      }
+    } catch (err: any) {
+      alert(err.message);
+    }
+    return notes;
+  }
+
+  const horrorTimedEffectsCount = (campaign?.characters || []).reduce((sum, c) => {
+    const raw = (c.sheetData || {}) as Record<string, any>;
+    return sum + (hasHorrorRoundTimers(raw.conditions, raw.sceneEffects) ? 1 : 0);
+  }, 0);
 
   async function handleRemoveConditionFromChar(char: DMScreenCharacter, condId: string) {
     const rawSheet = (char.sheetData || {}) as Record<string, any>;
@@ -1625,14 +2532,25 @@ async function handleDeliverItemToCharacter(
 
           <div className="flex flex-wrap items-center gap-2">
             {campaign.system === 'ordem-paranormal' && (
-              <button
-                type="button"
-                onClick={handleOpenDMInterludeModal}
-                title="Libera a cena de interlúdio para os jogadores, para todos ou um por um"
-                className="trpg-btn-secondary trpg-btn-sm"
-              >
-                <Icon name="moon" size={15} /> Interlúdio
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setIsSeriesRulesModalOpen(true)}
+                  title="Configurar Ficha de Série e Regras Opcionais desta campanha"
+                  className="trpg-btn-secondary trpg-btn-sm"
+                >
+                  <Icon name="settings" size={15} /> Ficha de Série (
+                  {countActiveSeriesRules(campaign.seriesRules, (campaign as any).allowedSources)})
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenDMInterludeModal}
+                  title="Libera a cena de interlúdio para os jogadores, para todos ou um por um"
+                  className="trpg-btn-secondary trpg-btn-sm"
+                >
+                  <Icon name="moon" size={15} /> Interlúdio
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -1717,6 +2635,26 @@ async function handleDeliverItemToCharacter(
             [
               { id: 'table', icon: 'swords', label: 'Mesa', count: undefined },
               { id: 'bestiary', icon: 'ghost', label: 'Ameaças', count: threats.length },
+              ...(campaign.system === 'ordem-paranormal' &&
+              matchesContentSourceFilter(
+                'sobrevivendo-ao-horror',
+                [],
+                (campaign as any).allowedSources,
+                'ordem-paranormal'
+              )
+                ? ([
+                    {
+                      id: 'horror',
+                      icon: 'eye',
+                      label: 'Cenas de Horror',
+                      count:
+                        monitorDirector.horrorScene?.activeMode &&
+                        monitorDirector.horrorScene.activeMode !== 'none'
+                          ? 1
+                          : undefined,
+                    },
+                  ] as const)
+                : ([] as const)),
               { id: 'loot', icon: 'backpack', label: 'Itens e lojas', count: campaignItems.length + merchants.length },
               { id: 'notes', icon: 'note', label: 'Anotações', count: postIts.length },
               { id: 'monitor', icon: 'tv', label: 'Tela da TV', count: undefined },
@@ -1803,6 +2741,17 @@ async function handleDeliverItemToCharacter(
                       <Icon name="pencil" /> Iniciativa Manual
                     </button>
 
+                    {isNarrativeCombatActive(campaign.seriesRules, true) && (
+                      <button
+                        type="button"
+                        onClick={handleBuildNarrativeFixedOrder}
+                        className="px-3 py-2 bg-cyan-950/70 hover:bg-cyan-800 text-cyan-200 border border-cyan-700 rounded-xl text-xs font-bold transition cursor-pointer"
+                        title="Iniciativa Fixa (Combate Narrativo): bônus + 3×d20; jogadores vencem empate"
+                      >
+                        <Icon name="zap" /> Ordem Fixa (Narrativo)
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => setActiveDMTab('bestiary')}
@@ -1826,6 +2775,28 @@ async function handleDeliverItemToCharacter(
                     )}
                   </div>
                 </div>
+
+                {(isPlayingWithoutMapActive(campaign.seriesRules, true) ||
+                  isNarrativeCombatActive(campaign.seriesRules, true)) && (
+                  <details className="text-[11px] text-zinc-300 bg-zinc-950/60 border border-cyan-900/50 rounded-xl px-3 py-2">
+                    <summary className="cursor-pointer font-bold text-cyan-300">
+                      Referência de Zonas ({isPlayingWithoutMapActive(campaign.seriesRules, true) ? '7 Categorias — Jogando sem Mapa' : '4 Zonas Narrativas'})
+                    </summary>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {(isPlayingWithoutMapActive(campaign.seriesRules, true)
+                        ? SAH_DISTANCE_ZONES_7
+                        : SAH_NARRATIVE_ZONES_4
+                      ).map((z) => (
+                        <span
+                          key={z.id}
+                          className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[10px]"
+                        >
+                          <strong>{z.label}</strong>: {z.rangeMeters}
+                        </span>
+                      ))}
+                    </div>
+                  </details>
+                )}
 
                 {combatants.length === 0 ? (
                   <p className="text-xs text-zinc-500 text-center py-4">
@@ -2045,6 +3016,23 @@ async function handleDeliverItemToCharacter(
                                           ? `+${atk.extraDamage.map((e) => e.formula).join('+')}`
                                           : ''}
                                       </button>
+                                      {isNarrativeCombatActive(campaign.seriesRules, true) && (() => {
+                                        const avgNpc = computeNarrativeAverageDamage(
+                                          atk.damageFormula,
+                                          parseCritMultiplierFromRange(atk.critRange),
+                                          {
+                                            extraDiceFormulas: atk.extraDamage?.map((e) => e.formula),
+                                          }
+                                        );
+                                        return (
+                                          <span
+                                            className="px-1.5 py-0.5 rounded bg-cyan-950/60 text-cyan-200 border border-cyan-800/60 text-[10px] font-mono"
+                                            title="Dano Médio (Combate Narrativo)"
+                                          >
+                                            Médio {avgNpc.avgNormal} / Crít {avgNpc.avgCrit}
+                                          </span>
+                                        );
+                                      })()}
                                     </div>
                                   );
                                 })}
@@ -2108,6 +3096,117 @@ async function handleDeliverItemToCharacter(
                 )}
               </div>
 
+              {campaign.system === 'ordem-paranormal' && campaign.seriesRules?.patentEvolution && (
+                <div className="p-4 rounded-xl bg-zinc-950/85 border border-amber-500/40 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-bold text-amber-300 flex items-center gap-1.5">
+                        <Icon name="award" size={15} /> Pontos de Prestígio por Missão (Evolução por Patentes)
+                      </h4>
+                      <p className="text-[11px] text-zinc-400">
+                        {SAH_MISSION_PRESTIGE_EVENTS.map((ev) => `${ev.label}: ${ev.delta > 0 ? `+${ev.delta}` : ev.delta}`).join(' • ')}
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-black font-mono">
+                      Total:{' '}
+                      {(() => {
+                        const d = computeMissionPrestigeDelta({
+                          caseSolved: missionCaseSolved,
+                          extraClues: missionExtraClues,
+                          innocentDeaths: missionInnocentDeaths,
+                          partyDeaths: missionPartyDeaths,
+                          manualDelta: missionManualDelta,
+                        });
+                        return `${d >= 0 ? `+${d}` : d} PP`;
+                      })()}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end">
+                    <label className="flex items-center gap-2 p-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={missionCaseSolved}
+                        onChange={(e) => setMissionCaseSolved(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      <span>Caso Solucionado (+10)</span>
+                    </label>
+                    <label className="block text-[11px] text-zinc-300">
+                      <span className="block font-semibold mb-1">Pistas Extras (+2, máx. 3)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={3}
+                        value={missionExtraClues}
+                        onChange={(e) =>
+                          setMissionExtraClues(Math.max(0, Math.min(3, Math.trunc(Number(e.target.value) || 0))))
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-xs text-white font-mono"
+                      />
+                    </label>
+                    <label className="block text-[11px] text-zinc-300">
+                      <span className="block font-semibold mb-1">Inocentes Mortos (−2)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={missionInnocentDeaths}
+                        onChange={(e) =>
+                          setMissionInnocentDeaths(Math.max(0, Math.trunc(Number(e.target.value) || 0)))
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-xs text-white font-mono"
+                      />
+                    </label>
+                    <label className="block text-[11px] text-zinc-300">
+                      <span className="block font-semibold mb-1">Baixas na Equipe (−5)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={missionPartyDeaths}
+                        onChange={(e) =>
+                          setMissionPartyDeaths(Math.max(0, Math.trunc(Number(e.target.value) || 0)))
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-xs text-white font-mono"
+                      />
+                    </label>
+                    <label className="block text-[11px] text-zinc-300">
+                      <span className="block font-semibold mb-1">Ajuste Extra (±PP)</span>
+                      <input
+                        type="number"
+                        value={missionManualDelta}
+                        onChange={(e) =>
+                          setMissionManualDelta(Math.trunc(Number(e.target.value) || 0))
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-xs text-white font-mono"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="text-[11px] text-zinc-400">
+                      Perder Prestígio nunca rebaixa a patente atual (SaH p. 109).
+                    </span>
+                    <button
+                      type="button"
+                      disabled={
+                        isApplyingMissionPrestige ||
+                        computeMissionPrestigeDelta({
+                          caseSolved: missionCaseSolved,
+                          extraClues: missionExtraClues,
+                          innocentDeaths: missionInnocentDeaths,
+                          partyDeaths: missionPartyDeaths,
+                          manualDelta: missionManualDelta,
+                        }) === 0
+                      }
+                      onClick={handleApplyMissionPrestige}
+                      className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-zinc-950 text-xs font-extrabold cursor-pointer"
+                    >
+                      {isApplyingMissionPrestige ? 'Aplicando...' : 'Aplicar Prestígio à Equipe'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* CARTÕES TÁTICOS DOS JOGADORES */}
               <h3 className="text-base font-semibold text-zinc-100">
                 <Icon name="shield" /> Grupo de Personagens na Mesa ({campaign.characters.length})
@@ -2124,7 +3223,7 @@ async function handleDeliverItemToCharacter(
                     : [];
                   const levelOrNex =
                     char.system === 'ordem-paranormal'
-                      ? Number(raw.nex ?? 5)
+                      ? getEffectiveClassProgressionNex(raw as any, campaign.seriesRules, true)
                       : Number(raw.level ?? 1);
 
                   const bonuses = calculateActiveBonuses(
@@ -2133,8 +3232,33 @@ async function handleDeliverItemToCharacter(
                     abilities,
                     char.inventory || [],
                     conditions,
-                    Array.isArray(raw.sceneEffects) ? raw.sceneEffects : []
+                    Array.isArray(raw.sceneEffects) ? raw.sceneEffects : [],
+                    char.system === 'ordem-paranormal' ? (raw as any) : undefined,
+                    char.system === 'ordem-paranormal' ? campaign.seriesRules : undefined,
+                    true
                   );
+                  const pdActiveCard =
+                    char.system === 'ordem-paranormal' &&
+                    isDeterminationPointsActive(campaign.seriesRules, true, raw as any);
+                  const pdCardState = pdActiveCard
+                    ? resolveOrdemPdState(raw as any, bonuses, campaign.seriesRules, true)
+                    : null;
+                  const debInjActiveCard =
+                    char.system === 'ordem-paranormal' &&
+                    Boolean(campaign.seriesRules?.debilitatingInjuries);
+                  const injuriesActiveCard =
+                    char.system === 'ordem-paranormal' &&
+                    Boolean(campaign.seriesRules?.injuries);
+                  const debInjuriesCard: OrdemDebilitatingInjury[] = Array.isArray(
+                    raw.debilitatingInjuries
+                  )
+                    ? raw.debilitatingInjuries
+                    : [];
+                  const permLesoesCard: OrdemPermanentLesao[] = Array.isArray(
+                    raw.permanentLesoes
+                  )
+                    ? raw.permanentLesoes
+                    : [];
 
                   const agiOrDes =
                     char.system === 'ordem-paranormal'
@@ -2241,12 +3365,16 @@ async function handleDeliverItemToCharacter(
                           (hasDyingCondition(conditions) || deathAtOf(raw)) && (
                             <div className="flex flex-wrap items-center gap-2">
                               <DyingTracker
+                                max={getDyingTurnsToDie(raw.abilities)}
                                 turns={dyingTurnsOf(raw)}
                                 dead={Boolean(deathAtOf(raw))}
                                 onSetTurns={(n) => {
                                   updateDyingState(char.id, {
                                     dyingTurns: n,
-                                    ...(n >= DYING_TURNS_TO_DIE ? { deathAt: Date.now() } : {}),
+                                    ...(n >= getDyingTurnsToDie(raw.abilities) ? { deathAt: Date.now() } : {}),
+                                    ...(n === 2 && injuriesActiveCard && !raw.lesaoCheckedInScene
+                                      ? { lesaoCheckPending: true }
+                                      : {}),
                                   });
                                 }}
                               />
@@ -2285,10 +3413,30 @@ async function handleDeliverItemToCharacter(
                             ))}
                           </div>
                         )}
+
+                        {char.system === 'ordem-paranormal' &&
+                          Boolean(deathAtOf(raw)) &&
+                          isResoluteInspirationActive(campaign.seriesRules, true) && (
+                            <ResoluteInspirationPanel
+                              compact
+                              roundKey={combatants.length > 0 ? roundNumber : null}
+                              deadCharacterName={char.name}
+                              allies={campaign.characters
+                                .filter((c) => c.id !== char.id && !deathAtOf(c.sheetData || {}))
+                                .map((c) => ({ id: c.id, name: c.name }))}
+                              pdActive={pdActiveCard}
+                              onApplyToAlly={(allyId, entry, rollVal, healNums) =>
+                                handleApplyResoluteFromDM(char.name, allyId, entry, rollVal, healNums)
+                              }
+                            />
+                          )}
                       </div>
 
                       <div className="flex flex-col gap-2.5 bg-zinc-950 p-3.5 rounded-xl border border-zinc-800/80">
-                        {char.vitals.map((bar) => {
+                        {(pdActiveCard
+                          ? char.vitals.filter((bar) => bar.id === 'pv')
+                          : char.vitals
+                        ).map((bar) => {
                           const effectiveMax = Math.max(1, bar.max + (bonuses.vitalMax[bar.id] || 0));
                           const pct = Math.max(0, Math.min(100, (bar.current / effectiveMax) * 100));
 
@@ -2364,7 +3512,308 @@ async function handleDeliverItemToCharacter(
                             </div>
                           );
                         })}
+
+                        {pdActiveCard && pdCardState && (
+                          <div className="flex flex-col gap-1.5 pt-1 border-t border-zinc-800/70">
+                            <div className="flex justify-between items-center text-xs gap-1 flex-wrap">
+                              <span className="font-bold text-zinc-200 flex items-center gap-1.5">
+                                <span>PD (Determinação)</span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase ${
+                                    pdCardState.isEnlouquecendo
+                                      ? 'bg-red-950 text-red-200 border border-red-700'
+                                      : pdCardState.isPerturbado
+                                      ? 'bg-amber-950 text-amber-200 border border-amber-700'
+                                      : 'bg-emerald-950/70 text-emerald-300 border border-emerald-800'
+                                  }`}
+                                >
+                                  {pdCardState.isEnlouquecendo
+                                    ? 'Enlouquecendo'
+                                    : pdCardState.isPerturbado
+                                    ? 'Perturbado'
+                                    : 'Determinado'}
+                                </span>
+                              </span>
+                              <div className="flex items-center gap-1">
+                                {[-5, -1].map((d) => (
+                                  <button
+                                    key={d}
+                                    type="button"
+                                    onClick={() =>
+                                      handleDMPdAdjust(
+                                        char,
+                                        pdCardState.effectivePdMax,
+                                        pdCardState.isMonstruoso75Plus,
+                                        d
+                                      )
+                                    }
+                                    title="Gastar PD"
+                                    className="px-1.5 py-0.5 bg-amber-950/70 hover:bg-amber-800 text-amber-200 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                  >
+                                    {d}
+                                  </button>
+                                ))}
+                                <span className="font-mono font-extrabold text-white min-w-[54px] text-center">
+                                  {pdCardState.pdCurrent}/{pdCardState.effectivePdMax}
+                                </span>
+                                {[1, 5].map((d) => (
+                                  <button
+                                    key={d}
+                                    type="button"
+                                    onClick={() =>
+                                      handleDMPdAdjust(
+                                        char,
+                                        pdCardState.effectivePdMax,
+                                        pdCardState.isMonstruoso75Plus,
+                                        d
+                                      )
+                                    }
+                                    title="Recuperar PD"
+                                    className="px-1.5 py-0.5 bg-emerald-950 hover:bg-emerald-800 text-emerald-300 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                  >
+                                    +{d}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="w-full h-2.5 bg-zinc-900 rounded-full overflow-hidden border border-zinc-800">
+                              <div
+                                className="h-full transition-all duration-200 ease-out"
+                                style={{
+                                  width: `${Math.max(
+                                    0,
+                                    Math.min(
+                                      100,
+                                      (pdCardState.pdCurrent / Math.max(1, pdCardState.effectivePdMax)) *
+                                        100
+                                    )
+                                  )}%`,
+                                  backgroundColor: 'var(--trpg-pe)',
+                                }}
+                              />
+                            </div>
+
+                            <TempVitalBar
+                              current={pdCardState.tempPd}
+                              max={pdCardState.tempPdMax}
+                              barId="pe"
+                              size="sm"
+                            />
+
+                            <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5">
+                              <span className="text-[10px] font-bold text-purple-300">
+                                Dano Mental:
+                              </span>
+                              <div className="flex items-center gap-1">
+                                {[1, 2, 5].map((dmg) => (
+                                  <button
+                                    key={dmg}
+                                    type="button"
+                                    onClick={() =>
+                                      handleDMPdMentalDamage(
+                                        char,
+                                        pdCardState.effectivePdMax,
+                                        {
+                                          isMonstruoso75Plus: pdCardState.isMonstruoso75Plus,
+                                          isMonstruoso99: pdCardState.isMonstruoso99,
+                                        },
+                                        dmg
+                                      )
+                                    }
+                                    className="px-1.5 py-0.5 bg-purple-950/80 hover:bg-purple-800 text-purple-200 border border-purple-800/70 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                  >
+                                    -{dmg}
+                                  </button>
+                                ))}
+                                {pdCardState.isEnlouquecendo && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      mutateDMSheetWithSync(char, (r) => ({
+                                        nextSheet: {
+                                          ...r,
+                                          pdMentalState:
+                                            pdCardState.isMonstruoso75Plus ||
+                                            isPdBelowHalf(pdCardState.pdCurrent, pdCardState.effectivePdMax)
+                                              ? 'perturbado'
+                                              : 'sao',
+                                        },
+                                        patch: {
+                                          pdMentalState:
+                                            pdCardState.isMonstruoso75Plus ||
+                                            isPdBelowHalf(pdCardState.pdCurrent, pdCardState.effectivePdMax)
+                                              ? 'perturbado'
+                                              : 'sao',
+                                        },
+                                        log: {
+                                          category: 'condition',
+                                          summary: 'Acalmado pelo Mestre (saiu de Enlouquecendo)',
+                                          tone: 'success',
+                                        },
+                                      }))
+                                    }
+                                    className="px-1.5 py-0.5 bg-emerald-950 hover:bg-emerald-800 text-emerald-200 border border-emerald-700 rounded text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Acalmar
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )}
                       </div>
+
+                      {(debInjActiveCard || injuriesActiveCard) && (
+                        <div className="flex flex-col gap-1.5 bg-zinc-950/70 p-2.5 rounded-xl border border-zinc-800/80 text-[11px]">
+                          {debInjActiveCard && (
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <span className="font-bold text-red-300">
+                                Ferim. Debilitantes ({debInjuriesCard.length}):
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleDMAddDebInjury(char)}
+                                title="Aplicar Dano Massivo manualmente (sorteia 1d6 na tabela)"
+                                className="px-2 py-0.5 rounded bg-red-950/70 hover:bg-red-800 text-red-200 border border-red-800/70 text-[10px] font-bold cursor-pointer"
+                              >
+                                + Dano Massivo (1d6)
+                              </button>
+                              {debInjuriesCard.length > 0 && (
+                                <div className="w-full flex flex-wrap gap-1 mt-0.5">
+                                  {debInjuriesCard.map((inj) => (
+                                    <span
+                                      key={inj.id}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-950/60 border border-red-800/70 text-[10px] text-red-200 font-semibold"
+                                    >
+                                      {INJURY_ATTRIBUTE_LABELS[inj.attribute]} (-1d20)
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          mutateDMSheetWithSync(char, (r) => {
+                                            const nextList = debInjuriesCard.map((x) =>
+                                              x.id === inj.id
+                                                ? { ...x, treatedInInterlude: !x.treatedInInterlude }
+                                                : x
+                                            );
+                                            return {
+                                              nextSheet: { ...r, debilitatingInjuries: nextList },
+                                              patch: { debilitatingInjuries: nextList },
+                                            };
+                                          })
+                                        }
+                                        className={`cursor-pointer ${
+                                          inj.treatedInInterlude
+                                            ? 'text-emerald-300 font-bold'
+                                            : 'text-zinc-400 hover:text-emerald-300'
+                                        }`}
+                                        title="Marcar/desmarcar tratado com Medicina DT 20"
+                                      >
+                                        ✓
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          mutateDMSheetWithSync(char, (r) => {
+                                            const nextList = debInjuriesCard.filter(
+                                              (x) => x.id !== inj.id
+                                            );
+                                            return {
+                                              nextSheet: { ...r, debilitatingInjuries: nextList },
+                                              patch: { debilitatingInjuries: nextList },
+                                            };
+                                          })
+                                        }
+                                        className="text-red-300 hover:text-white cursor-pointer"
+                                        title="Remover ferimento"
+                                      >
+                                        ×
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {injuriesActiveCard && (
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-zinc-800/70 first:border-t-0 first:pt-0">
+                              <span className="font-bold text-amber-300">
+                                Lesões ({permLesoesCard.length})
+                                {raw.lesaoCheckPending ? ' • Teste Vigor DT 10 pendente!' : ':'}
+                              </span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleDMRollLesao(
+                                      char,
+                                      Number(raw.attributes?.vig ?? 1) +
+                                        (bonuses.attributes['vig'] || 0) +
+                                        bonuses.skillDiceAll +
+                                        (bonuses.skillDice['vig'] || 0)
+                                    )
+                                  }
+                                  className="px-2 py-0.5 rounded bg-amber-950/70 hover:bg-amber-800 text-amber-200 border border-amber-700/70 text-[10px] font-bold cursor-pointer"
+                                >
+                                  Teste de Lesão (Vigor DT 10)
+                                </button>
+                                {raw.lesaoCheckPending && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      mutateDMSheetWithSync(char, (r) => ({
+                                        nextSheet: {
+                                          ...r,
+                                          lesaoCheckPending: false,
+                                          lesaoCheckedInScene: true,
+                                        },
+                                        patch: {
+                                          lesaoCheckPending: false,
+                                          lesaoCheckedInScene: true,
+                                        },
+                                      }))
+                                    }
+                                    className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px] cursor-pointer"
+                                  >
+                                    Dispensar
+                                  </button>
+                                )}
+                              </div>
+                              {permLesoesCard.length > 0 && (
+                                <div className="w-full flex flex-wrap gap-1 mt-0.5">
+                                  {permLesoesCard.map((l) => (
+                                    <span
+                                      key={l.id}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-950/60 border border-amber-700/70 text-[10px] text-amber-200 font-semibold"
+                                    >
+                                      -1 {INJURY_ATTRIBUTE_LABELS[l.attribute]}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          mutateDMSheetWithSync(char, (r) => {
+                                            const nextList = permLesoesCard.filter(
+                                              (x) => x.id !== l.id
+                                            );
+                                            return {
+                                              nextSheet: { ...r, permanentLesoes: nextList },
+                                              patch: { permanentLesoes: nextList },
+                                            };
+                                          })
+                                        }
+                                        className="text-amber-300 hover:text-white cursor-pointer"
+                                        title="Remover lesão"
+                                      >
+                                        ×
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       <div className="flex gap-2">
                         <button
@@ -2407,16 +3856,43 @@ async function handleDeliverItemToCharacter(
           {activeDMTab === 'bestiary' && (
             <BestiaryManager
               system={campaign.system}
+              campaignId={campaign.id}
+              campaignBestiaryImages={campaign.bestiaryImages}
+              isAdmin={isAdmin}
+              allowedSources={(campaign as any).allowedSources}
+              characters={campaign.characters}
               threats={threats}
               compendiumEntries={compendiumEntries}
               isSecretRoll={isSecretRoll}
               partyTotalNex={partyTotalNex}
               activeProjectionId={monitorDirector.activeProjection?.id}
+              determinationPoints={isDeterminationPointsActive(campaign.seriesRules, true)}
               onUpdateThreats={setThreats}
+              onRefreshCompendium={async () => {
+                const comp = await fetchCompendium(campaign.system);
+                setCompendiumEntries(comp.entries);
+              }}
               onToggleProjection={handleToggleProjection}
               onRollDice={onRollDice}
               onSendThreatToCombatManual={handleSendThreatToCombatManual}
               onSendThreatBatchToCombat={handleSendThreatBatchToCombat}
+            />
+          )}
+
+          {activeDMTab === 'horror' && campaign.system === 'ordem-paranormal' && (
+            <HorrorSceneDirector
+              scene={monitorDirector.horrorScene}
+              characters={campaign.characters}
+              onChangeScene={(nextHorrorScene) =>
+                setMonitorDirector((prev) => ({
+                  ...prev,
+                  horrorScene: nextHorrorScene,
+                }))
+              }
+              onApplyPresetToCharacters={handleApplyHorrorPresetToChars}
+              onNextRound={handleHorrorNextRound}
+              timedEffectsCount={horrorTimedEffectsCount}
+              determinationPoints={isDeterminationPointsActive(campaign.seriesRules, true)}
             />
           )}
 
@@ -2991,6 +4467,49 @@ async function handleDeliverItemToCharacter(
             </div>
           </div>
         </div>
+      )}
+
+      {campaign.system === 'ordem-paranormal' && (
+        <SeriesRulesDialog
+          open={isSeriesRulesModalOpen}
+          onClose={() => setIsSeriesRulesModalOpen(false)}
+          campaignName={campaign.name}
+          initialRules={campaign.seriesRules}
+          allowedSources={(campaign as any).allowedSources}
+          isSaving={isSavingSeriesRules}
+          onSave={async (nextRules) => {
+            setIsSavingSeriesRules(true);
+            try {
+              const updated = await updateCampaignSeriesRules(campaign.id, nextRules);
+              const mergedRules = updated.seriesRules ?? nextRules;
+              setCampaign((prev) => (prev ? { ...prev, seriesRules: mergedRules } : prev));
+              onBroadcastPermissions({
+                lockAllSheets: campaign.lockAllSheets,
+                allowEditVitals: campaign.allowEditVitals,
+                allowEditInventory: campaign.allowEditInventory,
+                allowEditAbilities: campaign.allowEditAbilities,
+                allowEditAttributes: campaign.allowEditAttributes,
+                allowTrade: campaign.allowTrade,
+                allowedSources: (campaign as any).allowedSources ?? null,
+                seriesRules: mergedRules,
+              });
+              onLogActivity?.({
+                characterName: 'Mestre',
+                actorLabel: 'Mestre',
+                category: 'system',
+                summary: `Atualizou a Ficha de Série (${countActiveSeriesRules(
+                  mergedRules,
+                  (campaign as any).allowedSources
+                )} regra(s) ativa(s))`,
+                tone: 'info',
+              });
+            } catch (err: any) {
+              alert(err.message);
+            } finally {
+              setIsSavingSeriesRules(false);
+            }
+          }}
+        />
       )}
     </div>
   );

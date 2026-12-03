@@ -1,5 +1,12 @@
 import { CompendiumEntryData } from './index';
 import { buildOrdemRitualCompendiumEntries } from './ordemRituals';
+import { buildOrdemOriginCompendiumEntries } from './wizardData';
+import { SAH_CURSED_ITEM_ENTRIES, SAH_PARANORMAL_POWER_ENTRIES } from './sahParanormalData';
+import {
+  SAH_GENERAL_ITEM_ENTRIES,
+  SAH_PARANORMAL_ITEM_ENTRIES,
+  SAH_WEAPON_ENTRIES,
+} from './sahEquipmentData';
 import { DYING_CONDITION_DESCRIPTION, UNCONSCIOUS_CONDITION_DESCRIPTION } from './dyingRules';
 
 export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
@@ -20,11 +27,12 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     id: 'ord-pwr-comb-artista-marcial',
     system: 'ordem-paranormal',
     category: 'power',
-    name: 'Artista Marcial (Combatente/Especialista)',
+    name: 'Artista Marcial (Geral)',
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 0,
     modifiers: [],
-    metadata: { damageFormula: '1d6', requirements: 'Combatente ou Especialista' },
+    // Poder geral desde Sobrevivendo ao Horror (p. 33)
+    metadata: { damageFormula: '1d6', requirements: '', isGeneralPower: true },
   },
   {
     id: 'ord-pwr-comb-ataque-oportunidade',
@@ -40,7 +48,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     id: 'ord-pwr-comb-duas-armas',
     system: 'ordem-paranormal',
     category: 'power',
-    name: 'Combater com Duas Armas (Combatente)',
+    name: 'Combater com Duas Armas (Geral)',
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 0,
     modifiers: [
@@ -48,7 +56,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
       { id: 'm-duas-armas-luta', targetType: 'skill_dice', targetKey: 'luta', value: -1 },
       { id: 'm-duas-armas-pont', targetType: 'skill_dice', targetKey: 'pontaria', value: -1 },
     ],
-    metadata: { requirements: 'Combatente, Agi 3, treinado em Luta ou Pontaria' },
+    metadata: { requirements: 'Agi 3, treinado em Luta ou Pontaria', isGeneralPower: true },
   },
   {
     id: 'ord-pwr-comb-defensivo',
@@ -134,11 +142,11 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     id: 'ord-pwr-comb-saque-rapido',
     system: 'ordem-paranormal',
     category: 'power',
-    name: 'Saque Rápido (Combatente)',
+    name: 'Saque Rápido (Geral)',
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 0,
     modifiers: [],
-    metadata: { requirements: 'Combatente, treinado em Iniciativa' },
+    metadata: { requirements: 'treinado em Iniciativa', isGeneralPower: true },
   },
   {
     id: 'ord-pwr-comb-segurar-gatilho',
@@ -174,11 +182,11 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     id: 'ord-pwr-comb-tiro-certeiro',
     system: 'ordem-paranormal',
     category: 'power',
-    name: 'Tiro Certeiro (Combatente)',
+    name: 'Tiro Certeiro (Geral)',
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 0,
     modifiers: [],
-    metadata: { requirements: 'Combatente, treinado em Pontaria' },
+    metadata: { requirements: 'treinado em Pontaria', isGeneralPower: true },
   },
   {
     id: 'ord-pwr-comb-tiro-cobertura',
@@ -790,6 +798,359 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     metadata: { execution: 'Completa', requirements: 'Ocultista', sourceId: 'sobrevivendo-ao-horror' },
   },
 
+
+  // --- Poderes Gerais (Sobrevivendo ao Horror v1.3, p. 33-36) ---
+  {
+    id: 'sah-pwr-gen-acrobatico',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Acrobático (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Agi 2', isGeneralPower: true, grantsSkillTraining: 'acrobacia', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-as-do-volante',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Ás do Volante (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Agi 2', isGeneralPower: true, grantsSkillTraining: 'pilotagem', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-atletico',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Atlético (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [
+      { id: 'm-sah-atletico-desloc', targetType: 'displacement', targetKey: 'deslocamento', value: 3 },
+    ],
+    metadata: { requirements: 'For 2', isGeneralPower: true, grantsSkillTraining: 'atletismo', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-atraente',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Atraente (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Pre 2', isGeneralPower: true, sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-dedos-ageis',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Dedos Ágeis (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Agi 2', isGeneralPower: true, grantsSkillTraining: 'crime', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-detector-de-mentiras',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Detector de Mentiras (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Pre 2', isGeneralPower: true, grantsSkillTraining: 'intuicao', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-especialista-em-emergencias',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Especialista em Emergências (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Int 2', isGeneralPower: true, grantsSkillTraining: 'medicina', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-estigmado',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Estigmado (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: '', isGeneralPower: true, sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-foco-em-pericia',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Foco em Perícia (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'treinado na perícia escolhida', isGeneralPower: true, sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-informado',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Informado (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Int 2', isGeneralPower: true, grantsSkillTraining: 'atualidades', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-interrogador',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Interrogador (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'For 2', isGeneralPower: true, grantsSkillTraining: 'intimidacao', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-inventario-organizado',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Inventário Organizado (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Int 2', isGeneralPower: true, sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-mentiroso-nato',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Mentiroso Nato (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Pre 2', isGeneralPower: true, grantsSkillTraining: 'enganacao', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-observador',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Observador (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Int 2', isGeneralPower: true, grantsSkillTraining: 'investigacao', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-pai-de-pet',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Pai de Pet (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Pre 2', isGeneralPower: true, grantsSkillTraining: 'adestramento', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-palavras-de-devocao',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Palavras de Devoção (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 3,
+    modifiers: [],
+    metadata: { execution: 'Completa, 1x por cena', requirements: 'Pre 2', isGeneralPower: true, grantsSkillTraining: 'religiao', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-parceiro',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Parceiro (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'treinado em Diplomacia, NEX 30%', isGeneralPower: true, sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-pensamento-tatico',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Pensamento Tático (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Int 2', isGeneralPower: true, grantsSkillTraining: 'tatica', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-personalidade-esoterica',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Personalidade Esotérica (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [
+      { id: 'm-sah-pers-esoterica-pe', targetType: 'vital_max', targetKey: 'pe', value: 3 },
+    ],
+    metadata: { requirements: 'Int 2', isGeneralPower: true, grantsSkillTraining: 'ocultismo', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-persuasivo',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Persuasivo (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Pre 2', isGeneralPower: true, grantsSkillTraining: 'diplomacia', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-pesquisador-cientifico',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Pesquisador Científico (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Int 2', isGeneralPower: true, grantsSkillTraining: 'ciencias', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-proativo',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Proativo (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Agi 2', isGeneralPower: true, grantsSkillTraining: 'iniciativa', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-provisoes-de-emergencia',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Provisões de Emergência (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { execution: 'Ação de interlúdio, 1x por missão', requirements: '', isGeneralPower: true, sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-racionalidade-inflexivel',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Racionalidade Inflexível (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Int 3', isGeneralPower: true, sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-rato-de-computador',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Rato de Computador (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Int 2', isGeneralPower: true, grantsSkillTraining: 'tecnologia', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-resposta-rapida',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Resposta Rápida (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 2,
+    modifiers: [],
+    metadata: { requirements: 'Agi 2', isGeneralPower: true, grantsSkillTraining: 'reflexos', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-sentidos-agucados',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Sentidos Aguçados (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Pre 2', isGeneralPower: true, grantsSkillTraining: 'percepcao', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-sobrevivencialista',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Sobrevivencialista (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Int 2', isGeneralPower: true, grantsSkillTraining: 'sobrevivencia', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-sorrateiro',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Sorrateiro (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Agi 2', isGeneralPower: true, grantsSkillTraining: 'furtividade', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-talentoso',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Talentoso (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Pre 2', isGeneralPower: true, grantsSkillTraining: 'artes', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-teimosia-obstinada',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Teimosia Obstinada (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 2,
+    modifiers: [],
+    metadata: { requirements: 'Pre 2', isGeneralPower: true, grantsSkillTraining: 'vontade', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-tenacidade',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Tenacidade (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [],
+    metadata: { requirements: 'Vig 2', isGeneralPower: true, grantsSkillTraining: 'fortitude', sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-vitalidade-reforcada',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Vitalidade Reforçada (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [
+      { id: 'm-sah-vitalidade-pv', targetType: 'vital_max', targetKey: 'pv', value: 1, scaleWithLevel: true },
+      { id: 'm-sah-vitalidade-fort', targetType: 'skill_bonus', targetKey: 'fortitude', value: 2 },
+    ],
+    metadata: { requirements: 'Vig 2', isGeneralPower: true, sourceId: 'sobrevivendo-ao-horror' },
+  },
+  {
+    id: 'sah-pwr-gen-vontade-inabalavel',
+    system: 'ordem-paranormal',
+    category: 'power',
+    name: 'Vontade Inabalável (Geral)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    cost: 0,
+    modifiers: [
+      { id: 'm-sah-vontade-inabalavel-pe', targetType: 'vital_max', targetKey: 'pe', value: 1, scaleWithLevel: true, scaleEvery: 2 },
+      { id: 'm-sah-vontade-inabalavel-von', targetType: 'skill_bonus', targetKey: 'vontade', value: 2 },
+    ],
+    metadata: { requirements: 'Pre 2', isGeneralPower: true, sourceId: 'sobrevivendo-ao-horror' },
+  },
+
   // ==========================================================================
   // 4. PODERES PARANORMAIS (Livro v1.3, p. 114-116)
   // ==========================================================================
@@ -1056,11 +1417,16 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     modifiers: [],
     metadata: { element: 'Sangue', requirements: 'Sangue 1' },
   },
+  // --- Sobrevivendo ao Horror (p. 47-48) ---
+  ...SAH_PARANORMAL_POWER_ENTRIES,
 
   // ==========================================================================
   // 5. TODOS OS RITUAIS DE 1º A 4º CÍRCULO (Livro v1.3, p. 122-150)
   // ==========================================================================
   ...buildOrdemRitualCompendiumEntries(),
+
+  // Origens (Livro v1.3 p. 16-21 + Sobrevivendo ao Horror): geradas a partir de ORDEM_ORIGINS
+  ...buildOrdemOriginCompendiumEntries(),
 
   // ==========================================================================
   // 6. ARMAS, PROTEÇÕES E EQUIPAMENTOS (Livro v1.3, p. 56-67)
@@ -1154,7 +1520,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 0,
     modifiers: [],
-    metadata: { damageFormula: '1d8', critRange: '19/x2', slots: 2, range: 'Médio' },
+    metadata: { damageFormula: '1d8', critRange: '19/x2', slots: 2, range: 'Médio', ammoCapacity: 1 },
   },
   {
     id: 'ord-item-pistola',
@@ -1164,7 +1530,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 1,
     modifiers: [],
-    metadata: { damageFormula: '1d12', critRange: '18/x2', slots: 1, range: 'Curto', element: 'Balístico' },
+    metadata: { damageFormula: '1d12', critRange: '18/x2', slots: 1, range: 'Curto', element: 'Balístico', ammoCapacity: 12 },
   },
   {
     id: 'ord-item-revolver',
@@ -1174,7 +1540,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 1,
     modifiers: [],
-    metadata: { damageFormula: '2d6', critRange: '19/x3', slots: 1, range: 'Curto', element: 'Balístico' },
+    metadata: { damageFormula: '2d6', critRange: '19/x3', slots: 1, range: 'Curto', element: 'Balístico', ammoCapacity: 6 },
   },
   {
     id: 'ord-item-fuzil-caca',
@@ -1184,7 +1550,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 1,
     modifiers: [],
-    metadata: { damageFormula: '2d8', critRange: '19/x3', slots: 2, range: 'Médio', element: 'Balístico' },
+    metadata: { damageFormula: '2d8', critRange: '19/x3', slots: 2, range: 'Médio', element: 'Balístico', ammoCapacity: 4 },
   },
   // --- Armas Táticas ---
   {
@@ -1335,7 +1701,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 1,
     modifiers: [],
-    metadata: { damageFormula: '1d12', critRange: '19/x2', slots: 2, range: 'Médio' },
+    metadata: { damageFormula: '1d12', critRange: '19/x2', slots: 2, range: 'Médio', ammoCapacity: 1 },
   },
   {
     id: 'ord-item-submetralhadora',
@@ -1345,7 +1711,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 1,
     modifiers: [],
-    metadata: { damageFormula: '2d6', critRange: '19/x3', slots: 1, range: 'Curto', element: 'Balístico' },
+    metadata: { damageFormula: '2d6', critRange: '19/x3', slots: 1, range: 'Curto', element: 'Balístico', ammoCapacity: 20 },
   },
   {
     id: 'ord-item-espingarda',
@@ -1355,7 +1721,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 1,
     modifiers: [],
-    metadata: { damageFormula: '4d6', critRange: '20/x3', slots: 2, range: 'Curto', element: 'Balístico' },
+    metadata: { damageFormula: '4d6', critRange: '20/x3', slots: 2, range: 'Curto', element: 'Balístico', ammoCapacity: 6 },
   },
   {
     id: 'ord-item-fuzil-assalto',
@@ -1365,7 +1731,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 2,
     modifiers: [],
-    metadata: { damageFormula: '2d10', critRange: '19/x3', slots: 2, range: 'Médio', element: 'Balístico' },
+    metadata: { damageFormula: '2d10', critRange: '19/x3', slots: 2, range: 'Médio', element: 'Balístico', ammoCapacity: 30 },
   },
   {
     id: 'ord-item-fuzil-precisao',
@@ -1375,7 +1741,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 3,
     modifiers: [],
-    metadata: { damageFormula: '2d10', critRange: '19/x3', slots: 2, range: 'Longo', element: 'Balístico' },
+    metadata: { damageFormula: '2d10', critRange: '19/x3', slots: 2, range: 'Longo', element: 'Balístico', ammoCapacity: 1 },
   },
   // --- Armas Pesadas ---
   {
@@ -1386,7 +1752,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 2,
     modifiers: [],
-    metadata: { damageFormula: '2d12', critRange: '19/x3', slots: 2, range: 'Médio', element: 'Balístico' },
+    metadata: { damageFormula: '2d12', critRange: '19/x3', slots: 2, range: 'Médio', element: 'Balístico', ammoCapacity: 50 },
   },
   {
     id: 'ord-item-lanca-chamas',
@@ -1396,7 +1762,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 3,
     modifiers: [],
-    metadata: { damageFormula: '6d6', critRange: '20/x2', slots: 2, range: 'Curto' },
+    metadata: { damageFormula: '6d6', critRange: '20/x2', slots: 2, range: 'Curto', ammoCapacity: 20 },
   },
   {
     id: 'ord-item-bazuca',
@@ -1406,7 +1772,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     cost: 3,
     modifiers: [],
-    metadata: { damageFormula: '10d8', critRange: '20/x2', slots: 2, range: 'Médio' },
+    metadata: { damageFormula: '10d8', critRange: '20/x2', slots: 2, range: 'Médio', ammoCapacity: 1 },
   },
   // --- Proteções e Escudo ---
   {
@@ -1799,6 +2165,10 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     metadata: { slots: 2, categoryLevel: 1, itemSubtype: 'operational', isWeapon: false },
   },
 
+  // --- Armas, Acessórios, Explosivos e Operacionais/Medicamentos (Sobrevivendo ao Horror v1.3, p. 37-44) ---
+  ...SAH_WEAPON_ENTRIES,
+  ...SAH_GENERAL_ITEM_ENTRIES,
+
   // ==========================================================================
   // 6B. ITENS PARANORMAIS (Cap. 3, p. 66-67) & AMALDIÇOADOS ESPECIAIS (Cap. 6, p. 148-151)
   // ==========================================================================
@@ -1962,6 +2332,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
       sourceId: 'sobrevivendo-ao-horror',
     },
   },
+  ...SAH_PARANORMAL_ITEM_ENTRIES,
 
   // --- Itens Amaldiçoados Especiais — SANGUE (Cap. 6, p. 148) ---
   {
@@ -2643,5 +3014,7 @@ export const ORDEM_COMPENDIUM_ENTRIES: CompendiumEntryData[] = [
     modifiers: [{ id: 'c-vuln', targetType: 'defense', targetKey: 'defense', value: -2 }],
     metadata: {},
   },
-];
 
+  // --- Itens Amaldiçoados Especiais — Sobrevivendo ao Horror (p. 58-62) ---
+  ...SAH_CURSED_ITEM_ENTRIES,
+];

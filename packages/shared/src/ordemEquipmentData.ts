@@ -1,3 +1,20 @@
+import { SAH_CURSED_ITEM_NAME_KEYS } from './sahParanormalData';
+import { SAH_PARANORMAL_ITEM_NAME_KEYS } from './sahEquipmentData';
+import { getNexGeneralModifiers, getNexProgressionModifiers } from './nexProgression';
+import type { OrdemSeriesRules } from './seriesRules';
+import {
+  getEffectiveClassProgressionNex,
+  getEffectiveExperienceLevel,
+  isOrdemWornBenefitItem,
+  isSeparateNexAndLevelActive,
+} from './sahSeriesRulesMechanics';
+import {
+  isDebilitatingInjuriesActive,
+  isDeterminationPointsActive,
+  isPermanentLesoesActive,
+} from './sahSeriesRulesE2';
+import { buildAgeDynamicModifiers, isNonLethalMadnessActive } from './sahSeriesRulesE3';
+import { ORDEM_SKILLS_METADATA } from './wizardData';
 import {
   CharacterAbility,
   CompendiumEntryData,
@@ -110,6 +127,8 @@ export interface OrdemEquipmentModificationDef {
   onlyLightProtection?: boolean;
   onlyBulletsAmmo?: boolean;   // Dum Dum / Explosiva: apenas balas curtas e longas
   incompatibleWith?: string[];
+  sourceId?: string;
+  isParanormal?: boolean;      // Ex.: Lente de Revelação (SaH, p. 45)
 }
 
 export const ORDEM_EQUIPMENT_MODIFICATIONS: OrdemEquipmentModificationDef[] = [
@@ -364,6 +383,39 @@ export const ORDEM_EQUIPMENT_MODIFICATIONS: OrdemEquipmentModificationDef[] = [
     shortEffect: 'Funciona como Kit de Perícia',
     description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
     categoryIncrease: 1,
+  },
+
+  // --- Sobrevivendo ao Horror v1.3 (p. 38, 39 e 45) ---
+  {
+    id: 'sah-mod-carregador-rapido',
+    name: 'Carregador Rápido',
+    group: 'weapon_firearm',
+    targetKinds: ['weapon_firearm', 'weapon_ranged'],
+    shortEffect: 'Recarga livre 1x/rodada (fogo) ou 5x c/ 1 mão (besta/balestra)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    categoryIncrease: 1,
+    sourceId: 'sobrevivendo-ao-horror',
+  },
+  {
+    id: 'sah-mod-bateria-potente',
+    name: 'Bateria Potente',
+    group: 'accessory',
+    targetKinds: ['accessory', 'operational'],
+    shortEffect: 'Dobra bateria/luz; Taser: 2x usos, 1d8 dano e +5 DT',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    categoryIncrease: 1,
+    sourceId: 'sobrevivendo-ao-horror',
+  },
+  {
+    id: 'sah-mod-lente-revelacao',
+    name: 'Lente de Revelação',
+    group: 'accessory',
+    targetKinds: ['paranormal'],
+    shortEffect: 'Vê invisíveis/incorpóreos; 1 PE fotografa (Von DT Pre ou revela na cena)',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    categoryIncrease: 1,
+    isParanormal: true,
+    sourceId: 'sobrevivendo-ao-horror',
   },
 ];
 
@@ -802,13 +854,15 @@ export function isOrdemCompendiumItemParanormal(entry: CompendiumEntryData): boo
     ln.includes('catalisador ritual') ||
     ln.includes('selo paranormal') ||
     ln.includes('amaldiçoado') ||
-    ln.includes('paranormal')
+    ln.includes('paranormal') ||
+    SAH_PARANORMAL_ITEM_NAME_KEYS.some((k) => ln.includes(k))
   );
 }
 
 export function isOrdemItemParanormal(item: RPGItem): boolean {
   if (item.isParanormal || item.isCursedSpecial) return true;
   if (Array.isArray(item.curses) && item.curses.length > 0) return true;
+  if ((item.modifications || []).some((m) => findOrdemModificationDef(m)?.isParanormal)) return true;
   if (item.itemKind === 'paranormal' || item.itemKind === 'cursed_special') return true;
   const ln = item.name.toLowerCase();
   return (
@@ -846,7 +900,9 @@ export function isOrdemItemParanormal(item: RPGItem): boolean {
     ln.includes('tela do pesadelo') ||
     ln.includes('veículo energizado') ||
     ln.includes('jaqueta de veríssimo') ||
-    ln.includes('dedo decepado')
+    ln.includes('dedo decepado') ||
+    SAH_CURSED_ITEM_NAME_KEYS.some((k) => ln.includes(k)) ||
+    SAH_PARANORMAL_ITEM_NAME_KEYS.some((k) => ln.includes(k))
   );
 }
 
@@ -904,7 +960,17 @@ export function inferOrdemItemKind(item: Pick<RPGItem, 'name' | 'description' | 
   if (ln.includes('proteção leve') || ln.includes('protecao leve') || ln.includes('colete kevlar')) {
     return 'protection_light';
   }
-  if (ln.includes('utensílio') || ln.includes('utensilio') || ln.includes('vestimenta')) {
+  if (
+    ln.includes('utensílio') ||
+    ln.includes('utensilio') ||
+    ln.includes('vestimenta') ||
+    ln.includes('amuleto sagrado') ||
+    ln.includes('celular') ||
+    ln.includes('chave de fenda universal') ||
+    ln.includes('documentos falsos') ||
+    ln.includes('manual operacional') ||
+    ln.includes('notebook')
+  ) {
     return 'accessory';
   }
   if (
@@ -918,10 +984,23 @@ export function inferOrdemItemKind(item: Pick<RPGItem, 'name' | 'description' | 
   ) {
     return 'ammo';
   }
-  if (ln.includes('granada') || ln.includes('mina antipessoal')) return 'explosive';
+  if (
+    ln.includes('granada') ||
+    ln.includes('mina antipessoal') ||
+    ln.includes('dinamite') ||
+    ln.includes('explosivo plástico') ||
+    ln.includes('explosivo plastico') ||
+    ln.includes('galão vermelho') ||
+    ln.includes('galao vermelho')
+  ) {
+    return 'explosive';
+  }
   if (
     ln.includes('soqueira') ||
     ln.includes('faca') ||
+    ln.includes('baioneta') ||
+    ln.includes('gancho de carne') ||
+    ln.includes('picareta') ||
     ln.includes('martelo') ||
     ln.includes('punhal') ||
     ln.includes('bastão') ||
@@ -974,6 +1053,10 @@ export function inferOrdemItemKind(item: Pick<RPGItem, 'name' | 'description' | 
     ln.includes('arco') ||
     ln.includes('besta') ||
     ln.includes('balestra') ||
+    ln.includes('estilingue') ||
+    ln.includes('pregador pneumático') ||
+    ln.includes('pregador pneumatico') ||
+    ln.includes('shuriken') ||
     ld.includes('disparo')
   ) {
     return 'weapon_ranged';
@@ -1001,17 +1084,53 @@ export function isBulletAmmo(item: Pick<RPGItem, 'name'>): boolean {
   return ln.includes('balas curtas') || ln.includes('balas longas');
 }
 
+export function isOrdemElectricItem(item: Pick<RPGItem, 'name' | 'description'>): boolean {
+  const ln = (item.name || '').toLowerCase();
+  const ld = (item.description || '').toLowerCase();
+  return (
+    ln.includes('lanterna') ||
+    ln.includes('celular') ||
+    ln.includes('notebook') ||
+    ln.includes('tablet') ||
+    ln.includes('taser') ||
+    ln.includes('visão noturna') ||
+    ln.includes('visao noturna') ||
+    ln.includes('visão térmica') ||
+    ln.includes('visao termica') ||
+    ln.includes('alarme de movimento') ||
+    ln.includes('equipamento de escuta') ||
+    ln.includes('bloqueador de sinal') ||
+    ln.includes('elétric') ||
+    ln.includes('eletric') ||
+    ln.includes('eletrônic') ||
+    ln.includes('eletronic') ||
+    ld.includes('bateria') ||
+    ld.includes('elétric') ||
+    ld.includes('eletric')
+  );
+}
+
 export function canApplyModificationToItem(
   item: RPGItem,
   mod: OrdemEquipmentModificationDef
 ): { allowed: boolean; reason?: string } {
   const kind = inferOrdemItemKind(item);
+  const ln = (item.name || '').toLowerCase();
   const existingMods = item.modifications || [];
   if (existingMods.includes(mod.id)) {
     return { allowed: false, reason: 'Modificação já aplicada' };
   }
   if (!mod.targetKinds.includes(kind)) {
     return { allowed: false, reason: 'Incompatível com este tipo de item' };
+  }
+  if (mod.id === 'sah-mod-carregador-rapido' && kind === 'weapon_ranged' && !ln.includes('besta') && !ln.includes('balestra')) {
+    return { allowed: false, reason: 'Em armas de disparo, apenas para bestas e balestras' };
+  }
+  if (mod.id === 'sah-mod-bateria-potente' && !isOrdemElectricItem(item)) {
+    return { allowed: false, reason: 'Apenas para objetos elétricos (lanterna, celular, notebook, taser, etc.)' };
+  }
+  if (mod.id === 'sah-mod-lente-revelacao' && !ln.includes('câmera de aura') && !ln.includes('camera de aura')) {
+    return { allowed: false, reason: 'Apenas para Câmera de Aura Paranormal' };
   }
   if (mod.id === 'mod-aprimorado-extra' && !existingMods.includes('mod-funcao-adicional')) {
     return { allowed: false, reason: 'Requer Função Adicional primeiro' };
@@ -1110,6 +1229,136 @@ export function getOrdemItemEffectiveSlots(item: RPGItem): number {
     if (def?.slotsDelta) delta += def.slotsDelta;
   }
   return Math.max(0, base + delta);
+}
+
+/**
+ * Espaços efetivos de uma unidade do item considerando habilidades/perícias do portador:
+ * - Inventário Organizado (SaH p. 35): itens de 0,5 espaço ocupam 0,25;
+ * - Revólver Compacto (SaH p. 37): se treinado em Crime, 1 unidade ocupa 0 espaços.
+ */
+export function getOrdemCharacterItemSlots(
+  item: RPGItem,
+  sheetData?: Partial<OrdemSheetData>,
+  abilities: CharacterAbility[] = [],
+  allowCrimeFreeRevolver = true
+): number {
+  const raw = getOrdemItemEffectiveSlots(item);
+  const ln = (item.name || '').toLowerCase();
+  const trainedCrime = (sheetData?.skills || []).some(
+    (s) => s.id === 'crime' && (s.trainingDegree || 0) >= 5
+  );
+  if (
+    allowCrimeFreeRevolver &&
+    trainedCrime &&
+    (ln.includes('revólver compacto') || ln.includes('revolver compacto'))
+  ) {
+    return 0;
+  }
+  const hasInvOrg = abilities.some(
+    (ab) =>
+      ab.isActive !== false &&
+      (ab.id.toLowerCase().includes('inventario-organizado') ||
+        ab.name.toLowerCase().startsWith('inventário organizado'))
+  );
+  return raw === 0.5 && hasInvOrg ? 0.25 : raw;
+}
+
+/**
+ * Espaços totais ocupados por uma entrada `item` dentro de `inventory`, respeitando:
+ * - Modificações de espaço (Discreta, Reforçada, Blindada);
+ * - Inventário Organizado (0,5 -> 0,25);
+ * - Mochila de Utilidades (-1 espaço na 1ª unidade);
+ * - Revólver Compacto (0 espaço apenas em 1 unidade total no inventário se treinado em Crime, SaH p. 37).
+ */
+export function getOrdemInventoryItemTotalSlots(
+  item: RPGItem,
+  inventory: RPGItem[],
+  sheetData?: Partial<OrdemSheetData>,
+  abilities: CharacterAbility[] = []
+): number {
+  const qty = Math.max(1, item.quantity || 1);
+  const unitSlots = getOrdemCharacterItemSlots(item, sheetData, abilities, false);
+  const hasMochila = abilities.some((ab) =>
+    ab.name.toLowerCase().includes('mochila de utilidades')
+  );
+  const trainedCrime = (sheetData?.skills || []).some(
+    (s) => s.id === 'crime' && (s.trainingDegree || 0) >= 5
+  );
+  const firstCompactRevolverId = trainedCrime
+    ? inventory.find((it) => {
+        const n = (it.name || '').toLowerCase();
+        return n.includes('revólver compacto') || n.includes('revolver compacto');
+      })?.id
+    : undefined;
+
+  if (firstCompactRevolverId && item.id === firstCompactRevolverId) {
+    if (qty <= 1) return 0;
+    const remainingQty = qty - 1;
+    if (hasMochila && item.isUtilityBackpackItem) {
+      const reduced = Math.max(0, unitSlots - 1);
+      return reduced + unitSlots * Math.max(0, remainingQty - 1);
+    }
+    return unitSlots * remainingQty;
+  }
+
+  if (hasMochila && item.isUtilityBackpackItem) {
+    const reduced = Math.max(0, unitSlots - 1);
+    return reduced + unitSlots * Math.max(0, qty - 1);
+  }
+  return unitSlots * qty;
+}
+
+/**
+ * Carga total carregada em Ordem Paranormal unificando:
+ * - Modificações de espaço (Discreta, Reforçada, Blindada);
+ * - Inventário Organizado (0,5 -> 0,25);
+ * - Mochila de Utilidades (-1 espaço na 1ª unidade);
+ * - Revólver Compacto (0 espaço em uma unidade se treinado em Crime, SaH p. 37).
+ */
+export function calculateOrdemEffectiveInventoryLoad(
+  inventory: RPGItem[],
+  sheetData?: Partial<OrdemSheetData>,
+  abilities: CharacterAbility[] = []
+): number {
+  const hasInvOrg = abilities.some(
+    (ab) =>
+      ab.isActive !== false &&
+      (ab.id.toLowerCase().includes('inventario-organizado') ||
+        ab.name.toLowerCase().startsWith('inventário organizado'))
+  );
+  const hasMochila = abilities.some((ab) =>
+    ab.name.toLowerCase().includes('mochila de utilidades')
+  );
+  const trainedCrime = (sheetData?.skills || []).some(
+    (s) => s.id === 'crime' && (s.trainingDegree || 0) >= 5
+  );
+  let freeCrimeRevolverAvailable = trainedCrime;
+
+  return inventory.reduce((acc, item) => {
+    const qty = Math.max(1, item.quantity || 1);
+    const raw = getOrdemItemEffectiveSlots(item);
+    const unitSlots = raw === 0.5 && hasInvOrg ? 0.25 : raw;
+    const ln = (item.name || '').toLowerCase();
+    const isCompactRevolver =
+      ln.includes('revólver compacto') || ln.includes('revolver compacto');
+
+    if (isCompactRevolver && freeCrimeRevolverAvailable) {
+      freeCrimeRevolverAvailable = false;
+      if (qty <= 1) return acc;
+      const remainingQty = qty - 1;
+      if (hasMochila && item.isUtilityBackpackItem) {
+        const reduced = Math.max(0, unitSlots - 1);
+        return acc + reduced + unitSlots * Math.max(0, remainingQty - 1);
+      }
+      return acc + unitSlots * remainingQty;
+    }
+
+    if (hasMochila && item.isUtilityBackpackItem) {
+      const reduced = Math.max(0, unitSlots - 1);
+      return acc + reduced + unitSlots * Math.max(0, qty - 1);
+    }
+    return acc + unitSlots * qty;
+  }, 0);
 }
 
 // ============================================================================
@@ -1279,10 +1528,16 @@ export interface OrdemInventoryDerivedEffects {
   damageResistances: Array<{ type: string; value: number; source: string }>;
   displacementBonus: number;
   ritualDtBonus: number;
+  dodgeBonus: number;
+  blockRdBonus: number;
   ignoresLoadPenaltySkills: string[];
   equippedVestimentaCount: number;
   maxVestimentas: number;
   vestimentaLimitExceeded: boolean;
+  equippedWornCount: number;
+  maxWornItems: number | null;
+  wornLimitExceeded: boolean;
+  suppressedWornItemIds: string[];
   missingSkillKits: Array<{ skillId: string; skillName: string }>;
   curseCountsByElement: Record<OrdemElement, number>;
   cursePriceByAttr: Record<keyof OrdemAttributes, OrdemCursePriceByAttr | null>;
@@ -1447,6 +1702,7 @@ export function classifyOrdemWeaponProficiency(
     ln.includes('submetralhadora') ||
     ln.includes('espingarda') ||
     ln.includes('escopeta') ||
+    ln.includes('pistola pesada') ||
     ln.includes('fuzil de assalto') ||
     ln.includes('fuzil de precisão') ||
     ln.includes('fuzil de precisao') ||
@@ -1468,7 +1724,7 @@ export function classifyOrdemWeaponProficiency(
   }
 
   // Armas Táticas de Disparo (exceto fogo)
-  if (ln.includes('arco composto') || ln.includes('balestra')) {
+  if (ln.includes('arco composto') || ln.includes('balestra') || ln.includes('shuriken') || ln.includes('tática de arremesso') || ln.includes('tatica de arremesso')) {
     return {
       category: 'tatica_disparo',
       usesBalasLongas: false,
@@ -1478,6 +1734,13 @@ export function classifyOrdemWeaponProficiency(
 
   // Armas Táticas Corpo a Corpo
   if (
+    ln.includes('baioneta') ||
+    ln.includes('faca tática') ||
+    ln.includes('faca tatica') ||
+    ln.includes('gancho de carne') ||
+    ln.includes('bastão policial') ||
+    ln.includes('bastao policial') ||
+    ln.includes('picareta') ||
     ln.includes('machadinha') ||
     ln.includes('nunchaku') ||
     ln.includes('corrente') ||
@@ -1628,12 +1891,16 @@ export function checkOrdemProtectionProficiency(
 export function computeOrdemInventoryDerivedEffects(
   inventory: RPGItem[],
   abilities: CharacterAbility[] = [],
-  sheetData?: Partial<OrdemSheetData>
+  sheetData?: Partial<OrdemSheetData>,
+  seriesRules?: Partial<OrdemSeriesRules> | null,
+  isInCampaign = false
 ): OrdemInventoryDerivedEffects {
   const dynamicModifiers: RuleModifier[] = [];
   const rdMap = new Map<string, { value: number; sources: string[] }>();
   let displacementBonus = 0;
   let ritualDtBonus = 0;
+  let dodgeBonus = 0;
+  let blockRdBonus = 0;
   const ignoresLoadPenaltySkills = new Set<string>();
 
   const addRd = (type: string, value: number, source: string) => {
@@ -1656,6 +1923,9 @@ export function computeOrdemInventoryDerivedEffects(
   let bestCursedPvBonus = 0;
   let bestCursedPeBonus = 0;
   let equippedVestimentaCount = 0;
+  let equippedWornCount = 0;
+  const maxWornItems = seriesRules?.maxWornItems4 ? 4 : null;
+  const suppressedWornItemIds: string[] = [];
 
   const registerItemSkillBonus = (skillId: string, value: number, source: string) => {
     const k = skillId.toLowerCase().trim();
@@ -1700,6 +1970,7 @@ export function computeOrdemInventoryDerivedEffects(
 
   // Kits presentes na mochila (não precisam estar equipados, basta possuir no inventário — ou acessório Instrumental)
   const ownedKitSkills = new Set<string>();
+  let hasCaoAdestrado = false;
 
   // Proficiências efetivas e rastreamento de proteções/escudos equipados sem proficiência (p. 62)
   const effectiveProficiencies = computeOrdemEffectiveProficiencies(sheetData, abilities);
@@ -1715,7 +1986,7 @@ export function computeOrdemInventoryDerivedEffects(
     const mods = item.modifications || [];
     const curses = item.curses || [];
 
-    // 1. Kits de Perícia na mochila
+    // 1. Kits de Perícia e Aliados na mochila (não exigem estar marcados como empunhados/equipados)
     for (const kReq of ORDEM_KIT_REQUIRED_SKILLS) {
       if (kReq.kitKeywords.some((kw) => ln.includes(kw))) {
         ownedKitSkills.add(kReq.skillId);
@@ -1723,6 +1994,9 @@ export function computeOrdemInventoryDerivedEffects(
     }
     if (mods.includes('mod-instrumental') && item.accessoryConfig?.instrumentalSkill) {
       ownedKitSkills.add(item.accessoryConfig.instrumentalSkill.toLowerCase());
+    }
+    if (ln.includes('cão adestrado') || ln.includes('cao adestrado')) {
+      hasCaoAdestrado = true;
     }
 
     // 2. Contabilizar maldições carregadas para O Preço da Maldição (p. 145)
@@ -1752,9 +2026,15 @@ export function computeOrdemInventoryDerivedEffects(
     }
 
     // Vestimentas: limite de 2 simultâneas (p. 63) ou 3 com Mochileiro (SaH, p. 14)
+    const isSpecialSahVestimenta =
+      ln.includes('traje de mergulho') ||
+      ln.includes('traje espacial') ||
+      ln.includes('medidor de condição vertebral') ||
+      ln.includes('medidor de condicao vertebral');
     const isVestimenta =
-      kind === 'accessory' &&
-      (item.accessoryConfig?.accessoryType === 'vestimenta' || ln.includes('vestimenta'));
+      isSpecialSahVestimenta ||
+      (kind === 'accessory' &&
+        (item.accessoryConfig?.accessoryType === 'vestimenta' || ln.includes('vestimenta')));
     let vestimentaAllowed = true;
     if (isVestimenta) {
       equippedVestimentaCount += 1;
@@ -1763,8 +2043,19 @@ export function computeOrdemInventoryDerivedEffects(
       }
     }
 
+    // Regra opcional: Limite de 4 Itens Vestidos (SaH Cap. 1, p. 43)
+    const isWornBenefit = isOrdemWornBenefitItem(item);
+    let wornAllowed = true;
+    if (isWornBenefit) {
+      equippedWornCount += 1;
+      if (maxWornItems !== null && equippedWornCount > maxWornItems) {
+        wornAllowed = false;
+        suppressedWornItemIds.push(item.id);
+      }
+    }
+
     // 3. Proteções base + modificações (p. 62)
-    if (kind === 'protection_heavy') {
+    if (kind === 'protection_heavy' && wornAllowed) {
       const hasBlindada = mods.includes('mod-blindada');
       const basePhysRd = hasBlindada ? 5 : 2;
       addRd('Física (B/C/I/P)', basePhysRd, hasBlindada ? `${item.name} [Blindada]` : item.name);
@@ -1773,21 +2064,23 @@ export function computeOrdemInventoryDerivedEffects(
       }
     }
 
-    for (const modId of mods) {
-      const mDef = findOrdemModificationDef(modId);
-      if (!mDef) continue;
-      if (mDef.defenseBonus) {
-        dynamicModifiers.push({
-          id: `dyn-mod-def-${item.id}-${modId}`,
-          targetType: 'defense',
-          targetKey: 'defense',
-          value: mDef.defenseBonus,
-        });
+    if (wornAllowed || !isWornBenefit) {
+      for (const modId of mods) {
+        const mDef = findOrdemModificationDef(modId);
+        if (!mDef) continue;
+        if (mDef.defenseBonus) {
+          dynamicModifiers.push({
+            id: `dyn-mod-def-${item.id}-${modId}`,
+            targetType: 'defense',
+            targetKey: 'defense',
+            value: mDef.defenseBonus,
+          });
+        }
       }
     }
 
     // 4. Acessórios (Utensílio / Vestimenta) — +2 ou +5 Aprimorado + Função Adicional (p. 63-64)
-    if (kind === 'accessory' && vestimentaAllowed && item.accessoryConfig) {
+    if (kind === 'accessory' && vestimentaAllowed && wornAllowed && item.accessoryConfig) {
       const cfg = item.accessoryConfig;
       if (cfg.primarySkill) {
         const val = mods.includes('mod-aprimorado') || cfg.aprimoradoPrimary ? 5 : 2;
@@ -1800,17 +2093,63 @@ export function computeOrdemInventoryDerivedEffects(
     }
 
     // 5. Itens Operacionais e Amaldiçoados Especiais equipados (RD / Bônus fixos)
-    if (ln.includes('traje hazmat')) {
+    if (ln.includes('traje hazmat') && wornAllowed) {
       addRd('Químico', 10, item.name);
     }
-    if (ln.includes('casaco de lodo')) {
+    if (ln.includes('traje de mergulho') && vestimentaAllowed && wornAllowed) {
+      addRd('Químico', 5, item.name);
+    }
+    if (ln.includes('traje espacial') && vestimentaAllowed && wornAllowed) {
+      addRd('Químico', 20, item.name);
+    }
+    if (ln.includes('bastão policial') || ln.includes('bastao policial')) {
+      // O bônus de +1 na Esquiva vem de usar um bastão policial na reação (não acumula com dois bastões)
+      dodgeBonus = Math.max(dodgeBonus, 1);
+    }
+    if ((ln.includes('braçadeira reforçada') || ln.includes('bracadeira reforcada')) && wornAllowed) {
+      blockRdBonus = Math.max(blockRdBonus, 2);
+    }
+    if (ln.includes('amuleto sagrado') && wornAllowed) {
+      const val = mods.includes('mod-aprimorado') ? 5 : 2;
+      registerItemSkillBonus('religiao', val, item.name);
+      registerItemSkillBonus('vontade', val, item.name);
+    }
+    if ((ln.includes('pé de morto') || ln.includes('pe de morto')) && wornAllowed) {
+      registerItemSkillBonus('furtividade', 5, item.name);
+    }
+    if (
+      (ln.includes('medidor de condição vertebral') || ln.includes('medidor de condicao vertebral')) &&
+      vestimentaAllowed &&
+      wornAllowed
+    ) {
+      registerItemSkillBonus('fortitude', mods.includes('mod-aprimorado') ? 5 : 2, item.name);
+    }
+    if (
+      ln.includes('manual operacional') &&
+      item.remainingCharges === 1 &&
+      item.accessoryConfig?.primarySkill &&
+      mods.includes('mod-aprimorado')
+    ) {
+      registerItemSkillBonus(item.accessoryConfig.primarySkill, 5, `${item.name} (Aprimorado)`);
+    }
+    if (ln.includes('casaco de lodo') && wornAllowed) {
       addRd('Corte/Impacto/Perfuração/Morte', 5, item.name);
     }
-    if (ln.includes('máscara das pessoas nas sombras') || ln.includes('mascara das pessoas nas sombras')) {
+    if ((ln.includes('máscara das pessoas nas sombras') || ln.includes('mascara das pessoas nas sombras')) && wornAllowed) {
       addRd('Conhecimento', 10, item.name);
     }
-    if (ln.includes('jaqueta de veríssimo') || ln.includes('jaqueta de verissimo')) {
+    if ((ln.includes('jaqueta de veríssimo') || ln.includes('jaqueta de verissimo')) && wornAllowed) {
       addRd('Paranormal (Todos)', 15, item.name);
+    }
+    // Retalho Tenebroso (SaH): no rosto = equipado. -2d20 em perícias sociais e +1 de dano por dia seguido
+    if (ln.includes('retalho tenebroso')) {
+      for (const sk of ['diplomacia', 'enganacao', 'intimidacao']) {
+        dynamicModifiers.push({ id: `dyn-retalho-${sk}-${item.id}`, targetType: 'skill_dice', targetKey: sk, value: -2 });
+      }
+      const days = Number(item.dailyUses || 0);
+      if (days > 0 && wornAllowed) {
+        dynamicModifiers.push({ id: `dyn-retalho-dmg-${item.id}`, targetType: 'damage_bonus', targetKey: 'all', value: days });
+      }
     }
     if (ln.includes('dedo decepado')) {
       dynamicModifiers.push({
@@ -1822,6 +2161,7 @@ export function computeOrdemInventoryDerivedEffects(
     }
 
     // 6. Maldições aplicadas em Armas, Proteções e Acessórios
+    const cursePositiveAllowed = !isWornBenefit || wornAllowed;
     for (const c of curses) {
       const cDef = findOrdemCurseDef(c.curseId);
       if (!cDef) continue;
@@ -1834,7 +2174,7 @@ export function computeOrdemInventoryDerivedEffects(
           value: cDef.weaponDefenseBonus,
         });
       }
-      if (cDef.defenseBonus) {
+      if (cDef.defenseBonus && cursePositiveAllowed) {
         if (cDef.group === 'accessory') {
           bestCursedDefenseBonus = Math.max(bestCursedDefenseBonus, cDef.defenseBonus);
         } else {
@@ -1846,20 +2186,20 @@ export function computeOrdemInventoryDerivedEffects(
           });
         }
       }
-      if (cDef.attributeBonus && vestimentaAllowed) {
+      if (cDef.attributeBonus && vestimentaAllowed && cursePositiveAllowed) {
         cursedAttrBonus[cDef.attributeBonus] = Math.max(
           cursedAttrBonus[cDef.attributeBonus] || 0,
           1
         );
       }
-      if (cDef.vitalBonus && vestimentaAllowed) {
+      if (cDef.vitalBonus && vestimentaAllowed && cursePositiveAllowed) {
         if (cDef.vitalBonus.key === 'pv') {
           bestCursedPvBonus = Math.max(bestCursedPvBonus, cDef.vitalBonus.value);
         } else if (cDef.vitalBonus.key === 'pe') {
           bestCursedPeBonus = Math.max(bestCursedPeBonus, cDef.vitalBonus.value);
         }
       }
-      if (cDef.skillBonus) {
+      if (cDef.skillBonus && cursePositiveAllowed) {
         dynamicModifiers.push({
           id: `dyn-curse-sk-${item.id}-${cDef.id}`,
           targetType: 'skill_bonus',
@@ -1867,24 +2207,37 @@ export function computeOrdemInventoryDerivedEffects(
           value: cDef.skillBonus.value,
         });
       }
-      if (cDef.displacementBonus) {
+      if (cDef.displacementBonus && cursePositiveAllowed) {
         displacementBonus += cDef.displacementBonus;
       }
-      if (cDef.ritualDtBonus && vestimentaAllowed) {
+      if (cDef.ritualDtBonus && vestimentaAllowed && cursePositiveAllowed) {
         ritualDtBonus = Math.max(ritualDtBonus, cDef.ritualDtBonus);
       }
-      if (cDef.ignoresLoadPenaltyOnSkill) {
+      if (cDef.ignoresLoadPenaltyOnSkill && cursePositiveAllowed) {
         ignoresLoadPenaltySkills.add(cDef.ignoresLoadPenaltyOnSkill);
       }
-      if (cDef.rdEntries) {
+      if (cDef.rdEntries && cursePositiveAllowed) {
         for (const rde of cDef.rdEntries) {
           const val = kind === 'protection_heavy' && rde.heavyValue ? rde.heavyValue : rde.value;
           addRd(rde.type, val, `${item.name} (${cDef.name})`);
         }
       }
-      if (cDef.id === 'curse-acess-protecao-elemental' && c.chosenElement && vestimentaAllowed) {
+      if (cDef.id === 'curse-acess-protecao-elemental' && c.chosenElement && vestimentaAllowed && cursePositiveAllowed) {
         addRd(c.chosenElement, 10, `${item.name} (Proteção Elemental)`);
       }
+    }
+  }
+
+  // Cão Adestrado (aliado 0 espaços, SaH p. 42): concede +2 em Investigação e Percepção se treinado em Adestramento
+  if (hasCaoAdestrado) {
+    const trainedAdestramento = (sheetData?.skills || []).some(
+      (s) => s.id === 'adestramento' && (s.trainingDegree || 0) >= 5
+    );
+    if (trainedAdestramento) {
+      dynamicModifiers.push(
+        { id: 'dyn-cao-inv', targetType: 'skill_bonus', targetKey: 'investigacao', value: 2 },
+        { id: 'dyn-cao-per', targetType: 'skill_bonus', targetKey: 'percepcao', value: 2 }
+      );
     }
   }
 
@@ -1904,6 +2257,257 @@ export function computeOrdemInventoryDerivedEffects(
   ) {
     addRd('Geral (Dano)', 2, 'Mutação (Experimento)');
   }
+
+  // Poderes gerais (Sobrevivendo ao Horror, p. 33-36) que dependem de atributos
+  const hasGeneral = (slug: string, name: string) =>
+    abilities.some(
+      (ab) =>
+        ab.isActive !== false &&
+        (ab.id.toLowerCase().includes(slug) || ab.name.toLowerCase().startsWith(name))
+    );
+  const attrInt = Number(sheetData?.attributes?.int ?? 0);
+  const attrPre = Number(sheetData?.attributes?.pre ?? 0);
+  if (hasGeneral('sah-pwr-gen-observador', 'observador') && attrInt > 0) {
+    dynamicModifiers.push({ id: 'dyn-observador-intuicao', targetType: 'skill_bonus', targetKey: 'intuicao', value: attrInt });
+  }
+  if (hasGeneral('sah-pwr-gen-inventario-organizado', 'inventário organizado') && attrInt > 0) {
+    dynamicModifiers.push({ id: 'dyn-inventario-organizado', targetType: 'load_limit', targetKey: 'load', value: attrInt });
+  }
+  // Bibliotecário 99% (A Força do Saber): soma o Intelecto (já com o +1 da trilha) no total de PE
+  if (abilities.some((ab) => ab.id === 'trail-bibliotecario-99' && ab.isActive !== false)) {
+    dynamicModifiers.push({ id: 'dyn-biblio-99-pe', targetType: 'vital_max', targetKey: 'pe', value: attrInt + 1 });
+  }
+  // Atributos que podem substituir a Presença no cálculo dos PE (resolvidos depois do Monstruoso)
+  const peKeyAttrCandidates: string[] = [];
+  // Monstruoso (Combatente, SaH p. 17-21): efeitos da etapa ritualística do elemento escolhido
+  const monstro10 = abilities.find((ab) => ab.id === 'trail-monstruoso-10');
+  const monstroEl = (monstro10?.chosenElement || '').toLowerCase();
+  if (monstro10 && monstroEl) {
+    const hasTier = (nex: number) => abilities.some((ab) => ab.id === `trail-monstruoso-${nex}`);
+    const permanent = hasTier(99); // 99%: efeitos permanentes
+    if (permanent || monstro10.ritualActive) {
+      const rd = permanent ? 20 : hasTier(65) ? 15 : hasTier(40) ? 10 : 5;
+      const penaltyDice = hasTier(40) ? -2 : -1;
+      const src = 'Monstruoso';
+      const cfg: Record<string, { rd: string[]; penalty: string[] }> = {
+        sangue: { rd: ['Balístico', 'Sangue'], penalty: ['ciencias', 'intuicao'] },
+        morte: { rd: ['Perfuração', 'Morte'], penalty: ['diplomacia', 'enganacao'] },
+        conhecimento: { rd: ['Balístico', 'Conhecimento'], penalty: ['atletismo', 'acrobacia'] },
+        energia: { rd: ['Corte', 'Eletricidade', 'Fogo', 'Energia'], penalty: ['investigacao', 'percepcao'] },
+      };
+      const c = cfg[monstroEl];
+      if (c) {
+        for (const t of c.rd) addRd(t, rd, src);
+        // 65% Energia: a RD passa a valer também contra dano químico
+        if (monstroEl === 'energia' && hasTier(65)) addRd('Químico', rd, src);
+        for (const sk of c.penalty) {
+          dynamicModifiers.push({ id: `dyn-monstro-pen-${sk}`, targetType: 'skill_dice', targetKey: sk, value: penaltyDice });
+        }
+      }
+      const attrFor = Number(sheetData?.attributes?.for ?? 0);
+      // 10%: Morte soma FOR nos PV; Conhecimento soma INT na Defesa
+      if (monstroEl === 'morte' && attrFor > 0) {
+        dynamicModifiers.push({ id: 'dyn-monstro-morte-pv', targetType: 'vital_max', targetKey: 'pv', value: attrFor });
+      }
+      if (monstroEl === 'conhecimento' && attrInt > 0) {
+        dynamicModifiers.push({ id: 'dyn-monstro-conh-def', targetType: 'defense', targetKey: 'defense', value: attrInt });
+      }
+      // 65% Conhecimento: perícia que deixou de ser treinada (troca por dados de bônus até o próximo interlúdio)
+      const m65 = abilities.find((ab) => ab.id === 'trail-monstruoso-65');
+      if (monstroEl === 'conhecimento' && m65?.trackedTarget) {
+        const sk = (sheetData?.skills || []).find((x: any) => x.id === m65.trackedTarget);
+        const deg = Number(sk?.trainingDegree || 0);
+        if (deg > 0) {
+          dynamicModifiers.push({ id: 'dyn-monstro-65-sacrificio', targetType: 'skill_bonus', targetKey: m65.trackedTarget, value: -deg });
+        }
+      }
+      // 99%: ajustes de atributo e deslocamento por elemento
+      if (permanent) {
+        const attrSwap: Record<string, [string, string]> = {
+          sangue: ['int', 'for'],
+          morte: ['pre', 'vig'],
+          conhecimento: ['for', 'int'],
+          energia: ['for', 'agi'],
+        };
+        const sw = attrSwap[monstroEl];
+        if (sw) {
+          dynamicModifiers.push({ id: 'dyn-monstro-99-minus', targetType: 'attribute', targetKey: sw[0], value: -1 });
+          dynamicModifiers.push({ id: 'dyn-monstro-99-plus', targetType: 'attribute', targetKey: sw[1], value: 1 });
+        }
+        if (monstroEl === 'energia') {
+          // Paira com deslocamento 12m
+          dynamicModifiers.push({ id: 'dyn-monstro-99-desloc', targetType: 'displacement', targetKey: 'deslocamento', value: 3 });
+        }
+      }
+      if (hasTier(40)) {
+        // 40%: Conhecimento +1 INT; atributo-chave dos PE: Sangue FOR, Morte VIG, Conhecimento INT, Energia AGI
+        if (monstroEl === 'conhecimento') {
+          dynamicModifiers.push({ id: 'dyn-monstro-conh-int', targetType: 'attribute', targetKey: 'int', value: 1 });
+        }
+        const peAttrKey = monstroEl === 'sangue' ? 'for' : monstroEl === 'morte' ? 'vig' : monstroEl === 'conhecimento' ? 'int' : 'agi';
+        peKeyAttrCandidates.push(peAttrKey);
+      }
+    }
+  }
+
+  // Monstruoso OU regra opcional NEX & Experiência (SaH p. 98): Progressão de NEX aplicada na ficha
+  const separateNexActive = isSeparateNexAndLevelActive(sheetData, seriesRules, isInCampaign);
+  const progNex = Number(sheetData?.nex ?? 5);
+  const progEl = monstroEl || String(sheetData?.nexProgElement || sheetData?.affinity || '').toLowerCase();
+  if ((monstro10 && monstroEl) || separateNexActive) {
+    // Alterações gerais (25%/35%): atributos já com os ajustes do Monstruoso calculados acima
+    const attrValues: Record<string, number> = {};
+    for (const k of ['agi', 'for', 'int', 'vig']) {
+      attrValues[k] =
+        Number((sheetData?.attributes as Record<string, number> | undefined)?.[k] ?? 0) +
+        dynamicModifiers
+          .filter((m) => m.targetType === 'attribute' && m.targetKey === k)
+          .reduce((s, m) => s + m.value, 0);
+    }
+    const ocultismoTrained =
+      Boolean(monstro10) ||
+      (sheetData?.skills || []).some((s) => s.id === 'ocultismo' && Number(s.trainingDegree || 0) >= 5);
+    const progChoices = monstro10?.nexProgChoices || sheetData?.nexProgChoices;
+    dynamicModifiers.push(...getNexGeneralModifiers(progNex, progChoices, ocultismoTrained, attrValues));
+    if (progEl) {
+      dynamicModifiers.push(...getNexProgressionModifiers(progEl, progNex));
+    }
+  }
+  // Racionalidade Inflexível: Intelecto no lugar de Presença para os PE
+  if (hasGeneral('sah-pwr-gen-racionalidade-inflexivel', 'racionalidade inflexível')) {
+    peKeyAttrCandidates.push('int');
+  }
+  const rawPre = Number(sheetData?.attributes?.pre ?? 0);
+  const pdActiveForSteps = isDeterminationPointsActive(seriesRules, isInCampaign, sheetData);
+  const isSurvivor = sheetData?.characterClass === 'sobrevivente';
+  const effectiveExpLevel = getEffectiveExperienceLevel(sheetData, seriesRules, isInCampaign);
+
+  // Lesões Permanentes (OPRPG p. 174): -1 no atributo e reflexo nos PV/PE(PD)
+  if (
+    isPermanentLesoesActive(seriesRules, isInCampaign) &&
+    Array.isArray(sheetData?.permanentLesoes) &&
+    sheetData.permanentLesoes.length > 0
+  ) {
+    for (let idx = 0; idx < sheetData.permanentLesoes.length; idx++) {
+      const lesao = sheetData.permanentLesoes[idx];
+      if (!lesao?.attribute) continue;
+      dynamicModifiers.push({
+        id: `dyn-lesao-attr-${lesao.id || idx}`,
+        targetType: 'attribute',
+        targetKey: lesao.attribute,
+        value: -1,
+      });
+      if (lesao.attribute === 'vig') {
+        const pvSteps = isSurvivor ? 1 : effectiveExpLevel;
+        dynamicModifiers.push({
+          id: `dyn-lesao-pv-${lesao.id || idx}`,
+          targetType: 'vital_max',
+          targetKey: 'pv',
+          value: -pvSteps,
+        });
+      }
+      if (lesao.attribute === 'pre') {
+        const peSteps = isSurvivor ? 1 : effectiveExpLevel;
+        dynamicModifiers.push({
+          id: `dyn-lesao-pe-${lesao.id || idx}`,
+          targetType: 'vital_max',
+          targetKey: 'pe',
+          value: -peSteps,
+        });
+      }
+    }
+  }
+
+  // Ferimentos Debilitantes (SaH p. 105): -1d20 em testes do atributo (e perícias dele); Vigor reduz -1 PV/grau (ou nível)
+  if (
+    isDebilitatingInjuriesActive(seriesRules, isInCampaign) &&
+    Array.isArray(sheetData?.debilitatingInjuries) &&
+    sheetData.debilitatingInjuries.length > 0
+  ) {
+    const skillsSource =
+      Array.isArray(sheetData?.skills) && sheetData.skills.length > 0
+        ? sheetData.skills
+        : ORDEM_SKILLS_METADATA;
+    const pvSteps = isSurvivor ? 1 : effectiveExpLevel;
+    for (let idx = 0; idx < sheetData.debilitatingInjuries.length; idx++) {
+      const inj = sheetData.debilitatingInjuries[idx];
+      if (!inj?.attribute) continue;
+      dynamicModifiers.push({
+        id: `dyn-debinj-attr-${inj.id || idx}`,
+        targetType: 'skill_dice',
+        targetKey: inj.attribute,
+        value: -1,
+      });
+      for (const sk of skillsSource) {
+        if (sk.attribute === inj.attribute) {
+          dynamicModifiers.push({
+            id: `dyn-debinj-sk-${sk.id}-${inj.id || idx}`,
+            targetType: 'skill_dice',
+            targetKey: sk.id.toLowerCase().trim(),
+            value: -1,
+          });
+        }
+      }
+      if (inj.attribute === 'vig') {
+        dynamicModifiers.push({
+          id: `dyn-debinj-vig-pv-${inj.id || idx}`,
+          targetType: 'vital_max',
+          targetKey: 'pv',
+          value: -pvSteps,
+        });
+      }
+    }
+  }
+
+  // Regras Opcionais E3: Idade Variada & Peso da Idade (OPRPG p. 172–174)
+  const ageMods = buildAgeDynamicModifiers(sheetData, seriesRules, isInCampaign);
+  if (ageMods.length > 0) {
+    dynamicModifiers.push(...ageMods);
+  }
+
+  // Loucura Não Letal (OPRPG p. 175): Fúria Homicida (+2 em ataques e em dano corpo a corpo)
+  if (
+    isNonLethalMadnessActive(seriesRules, isInCampaign) &&
+    sheetData?.nonLethalMadnessEffect?.key === 'furia_homicida'
+  ) {
+    dynamicModifiers.push(
+      { id: 'dyn-madness-furia-atk', targetType: 'attack_bonus', targetKey: 'all', value: 2 },
+      { id: 'dyn-madness-furia-dmg', targetType: 'damage_bonus', targetKey: 'melee', value: 2 }
+    );
+  }
+
+  // Atributo-chave dos PE trocado (Monstruoso 40% / Racionalidade Inflexível): vale só o maior,
+  // num único modificador (diferença para a Presença efetiva por grau de NEX/Nível) — os efeitos não se acumulam.
+  if (peKeyAttrCandidates.length > 0) {
+    const effectiveAttr = (k: string) =>
+      Number((sheetData?.attributes as Record<string, number> | undefined)?.[k] ?? 0) +
+      dynamicModifiers
+        .filter((m) => m.targetType === 'attribute' && m.targetKey === k)
+        .reduce((s, m) => s + m.value, 0);
+    const effectivePre = Math.max(0, effectiveAttr('pre'));
+    const bestPeAttr = Math.max(...peKeyAttrCandidates.map(effectiveAttr));
+    if (bestPeAttr > effectivePre || effectivePre < rawPre) {
+      const effectiveProgNex = getEffectiveClassProgressionNex(sheetData, seriesRules, isInCampaign);
+      const steps =
+        isSurvivor && pdActiveForSteps
+          ? 1
+          : isSurvivor
+          ? 1
+          : effectiveProgNex <= 5
+          ? 1
+          : effectiveProgNex === 99
+          ? 20
+          : Math.max(1, Math.floor(effectiveProgNex / 5));
+      if (bestPeAttr > effectivePre) {
+        dynamicModifiers.push({
+          id: 'dyn-pe-key-attr',
+          targetType: 'vital_max',
+          targetKey: 'pe',
+          value: (bestPeAttr - effectivePre) * steps,
+        });
+      }
+    }
+  }
   for (const ab of abilities) {
     if (ab.isActive === false) continue;
     const al = ab.name.toLowerCase();
@@ -1918,6 +2522,9 @@ export function computeOrdemInventoryDerivedEffects(
     if (desc.includes('rd morte 10')) addRd('Morte', 10, se.name);
     if (desc.includes('rd conhecimento 10')) addRd('Conhecimento', 10, se.name);
     if (desc.includes('rd energia 10')) addRd('Energia', 10, se.name);
+    if (desc.includes('rd mental 5')) addRd('Mental', 5, se.name);
+    if (desc.includes('rd mental 10')) addRd('Mental', 10, se.name);
+    if (desc.includes('rd geral 5')) addRd('Geral (Dano)', 5, se.name);
   }
 
   // Aplica o MAIOR bônus de item por perícia (regra de não-acúmulo p. 63)
@@ -2029,10 +2636,16 @@ export function computeOrdemInventoryDerivedEffects(
     damageResistances,
     displacementBonus,
     ritualDtBonus,
+    dodgeBonus,
+    blockRdBonus,
     ignoresLoadPenaltySkills: Array.from(ignoresLoadPenaltySkills),
     equippedVestimentaCount,
     maxVestimentas,
     vestimentaLimitExceeded: equippedVestimentaCount > maxVestimentas,
+    equippedWornCount,
+    maxWornItems,
+    wornLimitExceeded: maxWornItems !== null && equippedWornCount > maxWornItems,
+    suppressedWornItemIds,
     missingSkillKits,
     curseCountsByElement,
     cursePriceByAttr,

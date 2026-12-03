@@ -3,6 +3,7 @@ import { MonitorDirectorState, CampaignMerchant } from '@totalrpg/shared';
 import { ImageUploadField } from '../ImageUploadField';
 import { MonitorScenes } from './MonitorScenes';
 import { MonitorMirror } from './MonitorMirror';
+import { MonitorAtmosphereControl } from './MonitorAtmosphereControl';
 
 import { Icon } from '../ui/Icon';
 interface MonitorDirectorPanelProps {
@@ -181,6 +182,9 @@ export function MonitorDirectorPanel({
           </div>
         </div>
       </div>
+
+      {/* EFEITOS ANIMADOS NA TV */}
+      <MonitorAtmosphereControl director={director} onChangeDirector={onChangeDirector} />
 
       {/* 2. SELETOR DE MERCADOR NA LATERAL DIREITA DO 2º MONITOR */}
       <div className="bg-zinc-950 border border-blue-900/50 p-4 rounded-xl flex flex-col gap-3">

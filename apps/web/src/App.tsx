@@ -38,9 +38,11 @@ import {
   PreparedAttack,
   ServerToClientEvents,
   ClientToServerEvents,
+  isOrdemPenaltyFormula,
   applyContentPack,
   SessionActivityLogEntry,
   CharacterLivePatch,
+  HorrorSceneState,
   PresenceViewId,
   PublicPlatformStatus,
 } from '@totalrpg/shared';
@@ -173,6 +175,7 @@ export default function App() {
     currentTurnIndex: number;
     roundNumber: number;
   } | null>(null);
+  const [liveHorrorScene, setLiveHorrorScene] = useState<HorrorSceneState | null>(null);
   const [lastUpdatedCharSignal, setLastUpdatedCharSignal] = useState<{
     characterId: string;
     timestamp: number;
@@ -218,6 +221,7 @@ export default function App() {
   }, [currentUser?.id]);
 
   useEffect(() => {
+    if (!currentUser?.id) return;
     let active = true;
     fetchContentPack()
       .then((res) => {
@@ -233,7 +237,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [currentUser?.id]);
 
   const activeRoomId =
     currentCampaignSession?.campaignId ||
@@ -395,10 +399,17 @@ export default function App() {
       });
     });
 
-    socket.on('monitor:updated', ({ combatState }) => {
+    socket.on('monitor:updated', ({ director, combatState }) => {
       if (combatState) {
         setLiveCombatState(combatState);
       }
+      if (director !== undefined) {
+        setLiveHorrorScene(director?.horrorScene ?? null);
+      }
+    });
+
+    socket.on('monitor:reset', () => {
+      setLiveHorrorScene(null);
     });
 
     socket.on('activity:logged', (entry) => {
@@ -421,6 +432,7 @@ export default function App() {
       socket.off('item:received');
       socket.off('scene:ended');
       socket.off('monitor:updated');
+      socket.off('monitor:reset');
       socket.off('activity:logged');
     };
   }, [currentUser, activeRoomId, currentCampaignSession, openedCharacter]);
@@ -651,8 +663,22 @@ export default function App() {
         ) => {
           const sg = baseRoll.attackDamagePayload?.segurarGatilhoPayload;
           if (!sg) return false;
+          if (
+            sg.ammoCountingActive &&
+            typeof sg.remainingAmmoAfterShot === 'number' &&
+            sg.remainingAmmoAfterShot <= 0
+          ) {
+            return false;
+          }
           if (sheetSpendResourceRef.current && !sheetSpendResourceRef.current(extraPeCost)) {
             return false;
+          }
+          if (sg.ammoCountingActive && sg.linkedItemId) {
+            window.dispatchEvent(
+              new CustomEvent('totalrpg:sg-consume-ammo', {
+                detail: { itemId: sg.linkedItemId },
+              })
+            );
           }
           window.dispatchEvent(
             new CustomEvent('totalrpg:sg-step', { detail: { step: nextStepAfterShot } })
@@ -694,6 +720,9 @@ export default function App() {
               ...sg,
               shotIndex: shotNumber,
               nextExtraShotStep: nextStepAfterShot,
+              ...(sg.ammoCountingActive && typeof sg.remainingAmmoAfterShot === 'number'
+                ? { remainingAmmoAfterShot: Math.max(0, sg.remainingAmmoAfterShot - 1) }
+                : {}),
             },
           };
 
@@ -725,7 +754,7 @@ export default function App() {
           selectedAttackRolls.forEach((atkRoll) => {
             const p = atkRoll.attackDamagePayload;
             if (!p) return;
-            const isZeroPenalty = atkRoll.formula.includes('2d20 (menor)');
+            const isZeroPenalty = isOrdemPenaltyFormula(atkRoll.formula);
             const keptNatural = isZeroPenalty
               ? Math.min(...atkRoll.rolls)
               : Math.max(...atkRoll.rolls);
@@ -1009,6 +1038,7 @@ export default function App() {
           }}
           externalPermissions={livePermissions}
           externalCombatState={liveCombatState}
+          externalHorrorScene={liveHorrorScene}
           externalReloadSignal={lastUpdatedCharSignal}
           initiativeRequestSignal={initiativeRequestSignal}
           initiativeRequestTargets={initiativeRequestTargets}
@@ -1045,6 +1075,7 @@ export default function App() {
         /* VISÃO 2: Escudo do Mestre Completo */
         <DMScreen
           campaignId={currentCampaignSession.campaignId}
+          isAdmin={Boolean(currentUser.isAdmin)}
           rollHistory={rollHistory}
           liveActivityLog={activityLog}
           onClearRolls={() => setRollHistory([])}

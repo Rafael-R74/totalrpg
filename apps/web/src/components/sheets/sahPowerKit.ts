@@ -21,6 +21,8 @@ export interface FlashbackChoice {
 }
 
 export interface SahPowerProps {
+  /** NEX efetivo da progressão (nível ou patente); `sheet.nex` é só a exposição nessas regras. */
+  progNex?: number;
   ab: CharacterAbility;
   sheet: OrdemSheetData;
   abilities: CharacterAbility[];
@@ -45,9 +47,19 @@ export interface SahPowerProps {
   onAddSceneEffect?: (effect: SceneEffect) => void;
   onUpdateSceneEffects?: (effects: SceneEffect[]) => void;
   onGrantTempPe?: (amount: number, reason?: string) => void;
-  onLoseSanity?: (amount: number, reason: string) => void;
+  onLoseSanity?: (amount: number, reason: string, kind?: 'loss' | 'damage' | 'cost') => void;
+  onTakePvDamage?: (amount: number, reason?: string) => void;
   /** Dano sofrido nos PV (máximo - atual), para poderes que exigem estar ferido */
   pvDamageTaken?: number;
+  onUpdateInventory?: (inventory: RPGItem[]) => void;
+  /** Condições ativas e remoção (ex.: Determinação Inquestionável) */
+  conditions?: Array<{ id: string; name: string }>;
+  onRemoveCondition?: (condId: string) => void;
+  /** Transcender fora da evolução (ex.: Ele Me Ensina): +1 Transcender e sem ganho de SAN neste NEX */
+  onTranscend?: (power: CharacterAbility) => void;
+  /** Valores atuais das barras e ajuste direto (ex.: Só Mais um Passo, Chagas da Resistência) */
+  vitalsNow?: { pv: number; pvMax: number; san: number; sanMax: number; pe: number; peLimit: number; pdActive?: boolean };
+  onAdjustVital?: (barId: 'pv' | 'pe' | 'san', delta: number, reason: string) => void;
   onUpdateAbilities: (abilities: CharacterAbility[]) => void;
   onApplyFlashback?: (choice: FlashbackChoice | null) => void;
   onFeedback: (msg: string) => void;
@@ -66,7 +78,7 @@ export function matchSahPower(
 }
 
 export const SAH_BTN =
-  'px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5';
+  'px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed';
 export const SAH_BTN_AMBER = `${SAH_BTN} bg-amber-950/70 hover:bg-amber-700 text-amber-200 hover:text-white border-amber-700`;
 export const SAH_BTN_NEUTRAL = `${SAH_BTN} bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border-zinc-700`;
 export const SAH_BTN_ACTIVE = `${SAH_BTN} bg-amber-600 hover:bg-amber-700 text-white border-amber-300`;

@@ -1,3 +1,4 @@
+import { ORDEM_NEX_ALTERATIONS, ORDEM_NEX_ALTERATIONS_INTRO, ORDEM_NEX_GENERAL_ALTERATIONS, type NexProgressionElement } from './nexProgression';
 import { ORDEM_RITUALS_DATA } from './ordemRitualsData';
 import { buildOrdemRitualCompendiumEntries } from './ordemRituals';
 import { ORDEM_COMPENDIUM_ENTRIES } from './ordemCompendiumData';
@@ -7,12 +8,16 @@ import {
 } from './ordemEquipmentData';
 import {
   ORDEM_ORIGINS,
+  buildOrdemOriginCompendiumEntry,
   ORDEM_CLASSES,
   ORDEM_TRAILS,
   ORDEM_INSANITY_EFFECTS,
   ORDEM_INTERLUDE_DISHES,
 } from './wizardData';
 import { ORDEM_BESTIARY_THREATS } from './ordemBestiaryData';
+import { SAH_CICATRIZADO_ABILITY_DEF, SAH_SURVIVOR_TRAILS } from './sahSurvivor';
+import { ALL_SAH_SCENE_TABLE_ENTRIES } from './sahSceneTables';
+import { SAH_FIELD_CRAFTING_TEXTS } from './sahFieldCrafting';
 
 export const PLACEHOLDER_RULEBOOK_TEXT =
   'Consulte o Livro de Regras v1.3 para a descrição completa (ou importe um Content Pack local no Painel Admin).';
@@ -38,6 +43,8 @@ export interface TotalRpgContentPack {
     { description: string; powers: Record<string, string> }
   >;
   insanityEffects?: string[];
+  /** Progressão de NEX (SaH p. 98): intro + textos por elemento e NEX ("60", "75", "90") */
+  nexProgression?: { intro?: string; elements?: Record<string, Record<string, string>>; general?: Record<string, string> };
   interludeDishes?: Record<string, { description: string }>;
   bestiary?: Record<
     string,
@@ -47,6 +54,8 @@ export interface TotalRpgContentPack {
       abilities?: Record<string, string>;
     }
   >;
+  sceneTables?: Record<string, { title?: string; description: string }>;
+  fieldCraftingRules?: Record<string, { title?: string; description: string }>;
 }
 
 export interface ContentPackApplyStats {
@@ -60,6 +69,8 @@ export interface ContentPackApplyStats {
   insanityEffects: number;
   interludeDishes: number;
   bestiary: number;
+  sceneTables: number;
+  fieldCraftingRules: number;
   totalApplied: number;
 }
 
@@ -89,6 +100,8 @@ export function mergeContentPacks(packs: TotalRpgContentPack[]): TotalRpgContent
     insanityEffects: [],
     interludeDishes: {},
     bestiary: {},
+    sceneTables: {},
+    fieldCraftingRules: {},
   };
 
   for (const p of packs) {
@@ -124,6 +137,13 @@ export function mergeContentPacks(packs: TotalRpgContentPack[]): TotalRpgContent
     if (p.insanityEffects && p.insanityEffects.length > 0) {
       merged.insanityEffects = [...p.insanityEffects];
     }
+    if (p.nexProgression) {
+      merged.nexProgression = {
+        intro: p.nexProgression.intro || merged.nexProgression?.intro,
+        elements: { ...(merged.nexProgression?.elements || {}), ...(p.nexProgression.elements || {}) },
+        general: { ...(merged.nexProgression?.general || {}), ...(p.nexProgression.general || {}) },
+      };
+    }
     if (p.interludeDishes) {
       Object.assign(merged.interludeDishes!, p.interludeDishes);
     }
@@ -139,6 +159,12 @@ export function mergeContentPacks(packs: TotalRpgContentPack[]): TotalRpgContent
           },
         };
       }
+    }
+    if (p.sceneTables) {
+      Object.assign(merged.sceneTables!, p.sceneTables);
+    }
+    if (p.fieldCraftingRules) {
+      Object.assign(merged.fieldCraftingRules!, p.fieldCraftingRules);
     }
   }
 
@@ -157,6 +183,8 @@ export function applyContentPack(pack: TotalRpgContentPack): ContentPackApplySta
     insanityEffects: 0,
     interludeDishes: 0,
     bestiary: 0,
+    sceneTables: 0,
+    fieldCraftingRules: 0,
     totalApplied: 0,
   };
 
@@ -232,6 +260,12 @@ export function applyContentPack(pack: TotalRpgContentPack): ContentPackApplySta
         origin.powerDescription = item.powerDescription;
       }
     }
+    // Reconstrói as entradas de Compêndio das origens com os textos completos
+    for (const entry of ORDEM_COMPENDIUM_ENTRIES) {
+      if (entry.category !== 'origin') continue;
+      const origin = ORDEM_ORIGINS.find((o) => `ord-origin-${o.id}` === entry.id);
+      if (origin) entry.description = buildOrdemOriginCompendiumEntry(origin).description;
+    }
   }
 
   // 5. Classes e habilidades iniciais
@@ -269,6 +303,41 @@ export function applyContentPack(pack: TotalRpgContentPack): ContentPackApplySta
             pw.description = desc;
           }
         }
+      }
+    }
+    for (const sTrail of SAH_SURVIVOR_TRAILS) {
+      const item = pack.trails[sTrail.id];
+      if (!item) continue;
+      if (item.description) {
+        sTrail.description = item.description;
+        stats.trails += 1;
+      }
+      if (item.powers) {
+        for (const pw of sTrail.powers) {
+          const desc = item.powers[String(pw.stage)];
+          if (desc) pw.description = desc;
+        }
+      }
+    }
+    if (pack.classes?.sobrevivente?.initialAbilities?.['Cicatrizado']) {
+      SAH_CICATRIZADO_ABILITY_DEF.description =
+        pack.classes.sobrevivente.initialAbilities['Cicatrizado'];
+    }
+  }
+
+  // 6b. Progressão de NEX (SaH): textos completos das alterações
+  if (pack.nexProgression) {
+    if (pack.nexProgression.intro) ORDEM_NEX_ALTERATIONS_INTRO.text = pack.nexProgression.intro;
+    for (const alt of ORDEM_NEX_GENERAL_ALTERATIONS) {
+      const txt = pack.nexProgression.general?.[String(alt.nex)];
+      if (txt) alt.fullText = txt;
+    }
+    for (const [el, byNex] of Object.entries(pack.nexProgression.elements || {})) {
+      const list = ORDEM_NEX_ALTERATIONS[el as NexProgressionElement];
+      if (!list) continue;
+      for (const alt of list) {
+        const txt = byNex[String(alt.nex)];
+        if (txt) alt.fullText = txt;
       }
     }
   }
@@ -316,6 +385,32 @@ export function applyContentPack(pack: TotalRpgContentPack): ContentPackApplySta
     }
   }
 
+  // 10. Tabelas de Cenas de Horror (SaH Cap. 2)
+  if (pack.sceneTables) {
+    for (const row of ALL_SAH_SCENE_TABLE_ENTRIES) {
+      const item = pack.sceneTables[row.id];
+      if (!item) continue;
+      if (item.title) row.title = item.title;
+      if (item.description) {
+        row.description = item.description;
+        stats.sceneTables += 1;
+      }
+    }
+  }
+
+  // 11. Regra de Fabricação em Campo (SaH p. 94)
+  if (pack.fieldCraftingRules) {
+    for (const [key, item] of Object.entries(pack.fieldCraftingRules)) {
+      const target = SAH_FIELD_CRAFTING_TEXTS[key];
+      if (!target || !item) continue;
+      if (item.title) target.title = item.title;
+      if (item.description) {
+        target.description = item.description;
+        stats.fieldCraftingRules += 1;
+      }
+    }
+  }
+
   stats.totalApplied =
     stats.rituals +
     stats.compendium +
@@ -326,7 +421,9 @@ export function applyContentPack(pack: TotalRpgContentPack): ContentPackApplySta
     stats.trails +
     stats.insanityEffects +
     stats.interludeDishes +
-    stats.bestiary;
+    stats.bestiary +
+    stats.sceneTables +
+    stats.fieldCraftingRules;
 
   if (stats.totalApplied > 0) {
     loadedPackCount += 1;

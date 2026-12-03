@@ -5,7 +5,10 @@ import { Server } from 'socket.io';
 import {
   ClientToServerEvents,
   ServerToClientEvents,
-  DiceRollResult
+  DiceRollResult,
+  getOrdemDiceRollCount,
+  formatOrdemDiceLabel,
+  isOrdemPenaltyFormula,
 } from '@totalrpg/shared';
 import { authRouter } from './routes/auth';
 import { campaignsRouter } from './routes/campaigns';
@@ -21,6 +24,7 @@ import {
 import {
   attachAdminTelemetryIo,
   flushAdminTelemetry,
+  getSocketUserId,
   recordAdminEvent,
   registerSocketConnected,
   touchUserTelemetry,
@@ -28,6 +32,7 @@ import {
   updateSocketPresence,
   verifyTokenIdentity,
 } from './adminTelemetryService';
+import { toPlayerCombatState } from './campaignPrivacy';
 import path from 'path';
 import fs from 'node:fs';
 import uploadsRouter from './routes/uploads';
@@ -93,6 +98,27 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
 app.set('io', io);
 attachAdminTelemetryIo(io);
 
+// Mestre de cada campanha, em memória: só ele pode mandar estado para a TV (monitor:sync/reset).
+// O dono de uma campanha não muda, então o valor não precisa expirar.
+const campaignDmCache = new Map<string, string>();
+
+async function resolveCampaignDm(campaignId: string): Promise<string | null> {
+  const cached = campaignDmCache.get(campaignId);
+  if (cached) return cached;
+  const camp = await prisma.campaign.findUnique({ where: { id: campaignId }, select: { dmId: true } });
+  if (!camp) return null;
+  campaignDmCache.set(campaignId, camp.dmId);
+  return camp.dmId;
+}
+
+/** true = é o mestre, false = não é, null = ainda não sabemos (consultar o banco). */
+function isKnownCampaignDm(socket: { id: string; handshake: any }, campaignId: string): boolean | null {
+  const dmId = campaignDmCache.get(campaignId);
+  if (!dmId) return null;
+  const userId = getSocketUserId(socket as any);
+  return Boolean(userId) && userId === dmId;
+}
+
 io.on('connection', (socket) => {
   console.log(`🔌 Cliente conectado: ${socket.id}`);
   registerSocketConnected(socket);
@@ -150,7 +176,16 @@ io.on('connection', (socket) => {
   });
 
   socket.on('campaign:syncPermissions', ({ campaignId, permissions }) => {
-    socket.to(campaignId).emit('campaign:permissionsUpdated', permissions);
+    if (!campaignId) return;
+    const emit = () => socket.to(campaignId).emit('campaign:permissionsUpdated', permissions);
+    const known = isKnownCampaignDm(socket, campaignId);
+    if (known === true) return emit();
+    if (known === false) return;
+    resolveCampaignDm(campaignId)
+      .then((dmId) => {
+        if (dmId && dmId === getSocketUserId(socket)) emit();
+      })
+      .catch(() => {});
   });
 
   // Mestre solicita Teste de Iniciativa para todos os jogadores da campanha
@@ -179,17 +214,45 @@ io.on('connection', (socket) => {
 
   // Mestre atualiza a cena, turno de combate, mercador ativo ou pista projetada no 2º Monitor
   socket.on('monitor:sync', ({ campaignId, director, combatState, merchants, postIts }) => {
-    socket.to(campaignId).emit('monitor:updated', {
-      director,
-      combatState,
-      merchants,
-      postIts,
-    });
+    if (!campaignId) return;
+    // A TV e o Escudo (logados como mestre) recebem tudo; os jogadores, só a ordem de turnos e a cena.
+    const emit = () => {
+      const dmId = campaignDmCache.get(campaignId);
+      const full = { director, combatState, merchants, postIts };
+      const safe = {
+        director: (director && { horrorScene: director.horrorScene }) as typeof director,
+        combatState: toPlayerCombatState(combatState) as typeof combatState,
+      };
+      for (const sid of io.sockets.adapter.rooms.get(campaignId) ?? []) {
+        const target = io.sockets.sockets.get(sid);
+        if (!target || sid === socket.id) continue;
+        const isDm = Boolean(dmId) && getSocketUserId(target) === dmId;
+        target.emit('monitor:updated', isDm ? full : safe);
+      }
+    };
+    // Com o mestre já conhecido, repassa na hora (mantém a ordem ao arrastar controles da TV).
+    const known = isKnownCampaignDm(socket, campaignId);
+    if (known === true) return emit();
+    if (known === false) return;
+    resolveCampaignDm(campaignId)
+      .then((dmId) => {
+        if (dmId && dmId === getSocketUserId(socket)) emit();
+      })
+      .catch(() => {});
   });
 
   // Mestre reinicia o 2º monitor (a TV limpa rolagens, destaques e janelas abertas)
   socket.on('monitor:reset', ({ campaignId }) => {
-    if (campaignId) socket.to(campaignId).emit('monitor:reset', { campaignId });
+    if (!campaignId) return;
+    const emit = () => socket.to(campaignId).emit('monitor:reset', { campaignId });
+    const known = isKnownCampaignDm(socket, campaignId);
+    if (known === true) return emit();
+    if (known === false) return;
+    resolveCampaignDm(campaignId)
+      .then((dmId) => {
+        if (dmId && dmId === getSocketUserId(socket)) emit();
+      })
+      .catch(() => {});
   });
 
   // Tamanho da janela da TV → espelho do mestre; e o pedido do espelho → TV
@@ -251,7 +314,7 @@ io.on('connection', (socket) => {
       const isOrdemZeroDicePenalty =
         system === 'ordem-paranormal' && sides === 20 && count <= 0;
       const safeCount = isOrdemZeroDicePenalty
-        ? 2
+        ? getOrdemDiceRollCount(count)
         : Math.max(1, Math.min(50, count));
       const rolls: number[] =
         Array.isArray(fixedRolls) && fixedRolls.length > 0
@@ -320,7 +383,7 @@ io.on('connection', (socket) => {
       const total = diceTotal + extraDiceGrandTotal + modifier;
       const modString = modifier !== 0 ? (modifier > 0 ? `+${modifier}` : `${modifier}`) : '';
       const baseFormula = isOrdemZeroDicePenalty
-        ? '2d20 (menor)'
+        ? formatOrdemDiceLabel(count)
         : `${safeCount}d${sides}`;
       const extraFormulaStr =
         extraDiceResults.length > 0
@@ -425,7 +488,7 @@ io.on('connection', (socket) => {
     const nextRolls = [...rollResult.rolls];
     nextRolls[idx] = newRollVal;
 
-    const isZeroDicePenalty = rollResult.formula.includes('2d20 (menor)');
+    const isZeroDicePenalty = isOrdemPenaltyFormula(rollResult.formula);
     let diceTotal = 0;
     if (isZeroDicePenalty) {
       diceTotal = Math.min(...nextRolls);
@@ -476,7 +539,7 @@ io.on('connection', (socket) => {
     const sides = Math.max(2, Number(mc.sides || 20));
     const modifier = Number(mc.modifier || 0);
     const isOrdemZeroDice = rollResult.system === 'ordem-paranormal' && sides === 20 && rawCount <= 0;
-    const safeCount = isOrdemZeroDice ? 2 : Math.max(1, Math.min(30, rawCount));
+    const safeCount = isOrdemZeroDice ? getOrdemDiceRollCount(rawCount) : Math.max(1, Math.min(50, rawCount));
 
     const rolls2: number[] = [];
     for (let i = 0; i < safeCount; i++) {
@@ -489,7 +552,7 @@ io.on('connection', (socket) => {
       : rolls2.reduce((a, b) => a + b, 0);
     const total2 = diceTotal2 + modifier;
     const modStr = modifier !== 0 ? (modifier > 0 ? `+${modifier}` : `${modifier}`) : '';
-    const baseFormula2 = isOrdemZeroDice ? '2d20 (menor)' : `${safeCount}d${sides}`;
+    const baseFormula2 = isOrdemZeroDice ? formatOrdemDiceLabel(rawCount) : `${safeCount}d${sides}`;
 
     const updatedResult: DiceRollResult = {
       ...rollResult,

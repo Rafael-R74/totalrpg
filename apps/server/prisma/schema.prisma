@@ -39,6 +39,7 @@ model Campaign {
   requiredNex         Int?
   requiredPatent      String?
   allowedSources      Json?
+  seriesRules         Json?
 
   // Dados Persistentes do Escudo do Mestre (Etapa 4D - Usando Json? compatível com SQLite)
   dmNotes       String @default("")
@@ -47,6 +48,8 @@ model Campaign {
   campaignItems Json?
   merchants     Json?
   postIts       Json?
+  // Imagens das criaturas do Bestiário só desta mesa: { [templateId]: url } (sobrepõe a imagem padrão do admin)
+  bestiaryImages Json?
 
   dmId String
   dm   User   @relation(fields: [dmId], references: [id])

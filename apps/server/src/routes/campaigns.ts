@@ -5,8 +5,12 @@ import { authMiddleware, AuthenticatedRequest } from '../middlewares/authMiddlew
 import {
   SceneEffect,
   getEffectiveAllowedSources,
+  isAcceptableImageUrl,
+  isPatentEvolutionActive,
+  normalizeOrdemSeriesRules,
   validateCharacterSourcesForCampaign,
 } from '@totalrpg/shared';
+import { PLAYER_CAMPAIGN_SELECT } from '../campaignPrivacy';
 import {
   clearCampaignActivityLog,
   getCampaignActivityLog,
@@ -50,7 +54,8 @@ campaignsRouter.get('/dm', async (req: AuthenticatedRequest, res) => {
 // ABA DM: CRIAR UMA NOVA AVENTURA
 campaignsRouter.post('/', async (req: AuthenticatedRequest, res) => {
   try {
-    const { name, description, system, requiredNex, requiredPatent, allowedSources } = req.body;
+    const { name, description, system, requiredNex, requiredPatent, allowedSources, seriesRules } =
+      req.body;
 
     if (!name || !system) {
       return res.status(400).json({ error: 'Nome e sistema são obrigatórios.' });
@@ -66,6 +71,10 @@ campaignsRouter.post('/', async (req: AuthenticatedRequest, res) => {
         ? requiredPatent.trim()
         : null;
     const effectiveSources = getEffectiveAllowedSources(allowedSources, system);
+    const effectiveSeriesRules =
+      system === 'ordem-paranormal'
+        ? normalizeOrdemSeriesRules(seriesRules, effectiveSources)
+        : null;
 
     const newCampaign = await prisma.campaign.create({
       data: {
@@ -76,6 +85,9 @@ campaignsRouter.post('/', async (req: AuthenticatedRequest, res) => {
         requiredNex: system === 'ordem-paranormal' ? parsedReqNex : null,
         requiredPatent: system === 'ordem-paranormal' ? parsedReqPatent : null,
         allowedSources: effectiveSources.length > 0 ? (effectiveSources as Prisma.InputJsonValue) : Prisma.JsonNull,
+        seriesRules: effectiveSeriesRules
+          ? (effectiveSeriesRules as unknown as Prisma.InputJsonValue)
+          : Prisma.JsonNull,
         dmId: req.userId!
       } as any
     });
@@ -108,7 +120,8 @@ campaignsRouter.get('/player', async (req: AuthenticatedRequest, res) => {
           some: { ownerId: req.userId }
         }
       },
-      include: {
+      select: {
+        ...PLAYER_CAMPAIGN_SELECT,
         dm: { select: { username: true } },
         characters: {
           where: { ownerId: req.userId } 
@@ -133,7 +146,7 @@ campaignsRouter.get('/invites', async (req: AuthenticatedRequest, res) => {
       },
       include: {
         campaign: {
-          include: { dm: { select: { username: true } } }
+          select: { ...PLAYER_CAMPAIGN_SELECT, dm: { select: { username: true } } }
         }
       }
     });
@@ -235,14 +248,17 @@ campaignsRouter.post('/:campaignId/invite', async (req: AuthenticatedRequest, re
 function validateOrdemCharacterRequirements(
   character: { system: string; sheetData: any },
   expectedNex?: number | null,
-  expectedPatent?: string | null
+  expectedPatent?: string | null,
+  seriesRules?: any
 ): string | null {
   if (character.system !== 'ordem-paranormal') return null;
   const charRaw = (character.sheetData || {}) as Record<string, any>;
   const charNex = Number(charRaw.nex ?? 5);
   const charPatent = String(charRaw.patent || 'Recruta');
 
-  if (typeof expectedNex === 'number' && charNex !== expectedNex) {
+  // Evolução por Patentes: o NEX da ficha é só exposição e não mede progressão
+  const nexMatters = !isPatentEvolutionActive(charRaw as any, seriesRules, true);
+  if (nexMatters && typeof expectedNex === 'number' && charNex !== expectedNex) {
     return `O Mestre exige um personagem com NEX ${expectedNex}% para este convite (o personagem escolhido está em NEX ${charNex}%).`;
   }
   if (
@@ -296,7 +312,8 @@ campaignsRouter.post('/invites/:inviteId/accept', async (req: AuthenticatedReque
     const reqError = validateOrdemCharacterRequirements(
       character,
       expectedNex,
-      expectedPatent
+      expectedPatent,
+      (invite.campaign as any).seriesRules
     );
     if (reqError) {
       return res.status(400).json({ error: reqError });
@@ -339,6 +356,47 @@ campaignsRouter.post('/invites/:inviteId/accept', async (req: AuthenticatedReque
   } catch (error) {
     console.error('Erro ao aceitar convite:', error);
     return res.status(500).json({ error: 'Erro interno ao aceitar convite.' });
+  }
+});
+
+// Regras de criação de personagem da mesa dona do código (só o que o convite direto já mostra)
+campaignsRouter.get('/by-code/:inviteCode', async (req: AuthenticatedRequest, res) => {
+  try {
+    const { inviteCode } = req.params;
+    if (!inviteCode || typeof inviteCode !== 'string') {
+      return res.status(400).json({ error: 'Informe o código da campanha.' });
+    }
+
+    const campaign = await prisma.campaign.findUnique({
+      where: { inviteCode: inviteCode.trim().toUpperCase() },
+      select: {
+        id: true,
+        name: true,
+        system: true,
+        requiredNex: true,
+        requiredPatent: true,
+        allowedSources: true,
+        seriesRules: true,
+      },
+    });
+    if (!campaign) {
+      return res.status(404).json({ error: 'Nenhuma campanha encontrada com este código.' });
+    }
+
+    // Um convite direto pode exigir NEX e patente próprios (mesma regra da entrada por código)
+    const invite = await prisma.campaignInvite.findUnique({
+      where: { campaignId_userId: { campaignId: campaign.id, userId: req.userId! } },
+      select: { requiredNex: true, requiredPatent: true },
+    });
+
+    return res.json({
+      ...campaign,
+      requiredNex: invite?.requiredNex ?? campaign.requiredNex,
+      requiredPatent: invite?.requiredPatent ?? campaign.requiredPatent,
+    });
+  } catch (error) {
+    console.error('Erro ao buscar campanha pelo código:', error);
+    return res.status(500).json({ error: 'Erro interno ao buscar a campanha.' });
   }
 });
 
@@ -387,7 +445,8 @@ campaignsRouter.post('/join-code', async (req: AuthenticatedRequest, res) => {
     const reqError = validateOrdemCharacterRequirements(
       character,
       expectedNex,
-      expectedPatent
+      expectedPatent,
+      (campaign as any).seriesRules
     );
     if (reqError) {
       return res.status(400).json({ error: reqError });
@@ -468,6 +527,82 @@ campaignsRouter.delete('/invites/:inviteId', async (req: AuthenticatedRequest, r
   } catch (error) {
     console.error('Erro ao recusar convite:', error);
     return res.status(500).json({ error: 'Erro interno ao recusar convite.' });
+  }
+});
+
+// Leitura leve e segura do placar público/individual de Cena de Horror para a ficha do jogador
+campaignsRouter.get('/:campaignId/horror-scene', async (req: AuthenticatedRequest, res) => {
+  try {
+    const { campaignId } = req.params;
+    if (!campaignId || typeof campaignId !== 'string') {
+      return res.status(400).json({ error: 'ID da campanha inválido.' });
+    }
+
+    const campaign = await prisma.campaign.findUnique({
+      where: { id: campaignId },
+      select: {
+        id: true,
+        dmId: true,
+        combatState: true,
+        characters: {
+          where: { ownerId: req.userId },
+          select: { id: true },
+        },
+      },
+    });
+
+    if (!campaign) {
+      return res.status(404).json({ error: 'Campanha não encontrada.' });
+    }
+
+    const isDm = campaign.dmId === req.userId;
+    const ownedCharIds = new Set(campaign.characters.map((c) => c.id));
+    if (!isDm && ownedCharIds.size === 0) {
+      return res.status(403).json({ error: 'Sem acesso a esta campanha.' });
+    }
+
+    const rawCombat =
+      campaign.combatState && typeof campaign.combatState === 'object'
+        ? (campaign.combatState as Record<string, any>)
+        : {};
+    const rawScene = rawCombat?.director?.horrorScene;
+    if (!rawScene || typeof rawScene !== 'object' || rawScene.activeMode === 'none') {
+      return res.json({ horrorScene: null });
+    }
+
+    if (isDm) {
+      return res.json({ horrorScene: rawScene });
+    }
+
+    const filterPerChar = <T,>(rec: Record<string, T> | undefined): Record<string, T> => {
+      if (!rec || typeof rec !== 'object') return {};
+      const out: Record<string, T> = {};
+      for (const [charId, val] of Object.entries(rec)) {
+        if (ownedCharIds.has(charId)) out[charId] = val;
+      }
+      return out;
+    };
+
+    const safeScene = {
+      ...rawScene,
+      chase: rawScene.chase
+        ? {
+            ...rawScene.chase,
+            perCharacter: filterPerChar(rawScene.chase.perCharacter),
+          }
+        : undefined,
+      stealth: rawScene.stealth
+        ? {
+            ...rawScene.stealth,
+            perCharacter: filterPerChar(rawScene.stealth.perCharacter),
+          }
+        : undefined,
+    };
+
+    return res.json({ horrorScene: safeScene });
+  } catch (error) {
+    console.error('Erro ao buscar cena de horror ativa:', error);
+    return res.status(500).json({ error: 'Erro ao carregar placar da cena.' });
   }
 });
 
@@ -556,12 +691,23 @@ campaignsRouter.put('/:campaignId/permissions', async (req: AuthenticatedRequest
       allowEditAttributes,
       allowTrade,
       allowedSources,
+      seriesRules,
     } = req.body;
 
     const nextAllowedSources =
       allowedSources !== undefined
         ? (getEffectiveAllowedSources(allowedSources, existing.system as any) as Prisma.InputJsonValue)
         : ((existing as any).allowedSources as Prisma.InputJsonValue | undefined);
+
+    const shouldUpdateSeriesRules =
+      existing.system === 'ordem-paranormal' &&
+      (seriesRules !== undefined || allowedSources !== undefined);
+    const nextSeriesRules = shouldUpdateSeriesRules
+      ? (normalizeOrdemSeriesRules(
+          seriesRules !== undefined ? seriesRules : ((existing as any).seriesRules as any),
+          nextAllowedSources
+        ) as unknown as Prisma.InputJsonValue)
+      : undefined;
 
     const updated = await prisma.campaign.update({
       where: { id: campaignId },
@@ -573,7 +719,19 @@ campaignsRouter.put('/:campaignId/permissions', async (req: AuthenticatedRequest
         allowEditAttributes: allowEditAttributes ?? existing.allowEditAttributes,
         allowTrade: allowTrade ?? existing.allowTrade,
         ...(allowedSources !== undefined ? { allowedSources: nextAllowedSources } : {}),
+        ...(nextSeriesRules !== undefined ? { seriesRules: nextSeriesRules } : {}),
       } as any,
+    });
+
+    req.app.get('io')?.to(campaignId).emit('campaign:permissionsUpdated', {
+      lockAllSheets: updated.lockAllSheets,
+      allowEditVitals: updated.allowEditVitals,
+      allowEditInventory: updated.allowEditInventory,
+      allowEditAbilities: updated.allowEditAbilities,
+      allowEditAttributes: updated.allowEditAttributes,
+      allowTrade: updated.allowTrade,
+      allowedSources: ((updated as any).allowedSources as string[] | null) ?? null,
+      seriesRules: ((updated as any).seriesRules as any) ?? null,
     });
 
     return res.json(updated);
@@ -645,7 +803,57 @@ campaignsRouter.put('/:campaignId/dm-data', async (req: AuthenticatedRequest, re
   }
 });
 
+// Imagem de uma criatura do Bestiário só nesta mesa (sobrepõe a imagem padrão do admin). Apenas o Mestre.
+campaignsRouter.put('/:campaignId/bestiary-images/:templateId', async (req: AuthenticatedRequest, res) => {
+  try {
+    const campaignId = String(req.params.campaignId || '');
+    const templateId = String(req.params.templateId || '').trim();
+    if (!campaignId || !templateId || templateId.length > 200) {
+      return res.status(400).json({ error: 'Campanha ou criatura inválida.' });
+    }
+
+    const existing = await prisma.campaign.findUnique({
+      where: { id: campaignId },
+      select: { dmId: true, bestiaryImages: true },
+    });
+    if (!existing || existing.dmId !== req.userId) {
+      return res.status(403).json({ error: 'Apenas o Mestre pode alterar as imagens desta mesa.' });
+    }
+
+    const rawUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+    if (rawUrl && !isAcceptableImageUrl(rawUrl)) {
+      return res.status(400).json({ error: 'Endereço de imagem inválido.' });
+    }
+
+    const current =
+      existing.bestiaryImages && typeof existing.bestiaryImages === 'object' && !Array.isArray(existing.bestiaryImages)
+        ? { ...(existing.bestiaryImages as Record<string, string>) }
+        : {};
+    if (rawUrl) current[templateId] = rawUrl;
+    else delete current[templateId];
+
+    await prisma.campaign.update({
+      where: { id: campaignId },
+      data: { bestiaryImages: current as Prisma.InputJsonValue },
+    });
+    return res.json({ ok: true, templateId, imageUrl: rawUrl || null, bestiaryImages: current });
+  } catch (error) {
+    console.error('Erro ao salvar imagem da criatura na mesa:', error);
+    return res.status(500).json({ error: 'Erro ao salvar imagem da criatura nesta mesa.' });
+  }
+});
+
 // 1. Listar aliados da mesma campanha disponíveis para receber itens (Etapa 4E)
+/** Só diz se o personagem morreu; o resto da ficha não sai daqui. */
+function isDeadSheet(sheetData: unknown): boolean {
+  try {
+    const raw = typeof sheetData === 'string' ? JSON.parse(sheetData) : sheetData;
+    return Boolean((raw as { deathAt?: number } | null)?.deathAt);
+  } catch {
+    return false;
+  }
+}
+
 campaignsRouter.get('/:campaignId/trade-targets', async (req: AuthenticatedRequest, res) => {
   try {
     const { campaignId } = req.params;
@@ -663,6 +871,7 @@ campaignsRouter.get('/:campaignId/trade-targets', async (req: AuthenticatedReque
             name: true,
             ownerId: true,
             owner: { select: { username: true } },
+            sheetData: true,
           },
           orderBy: { name: 'asc' },
         },
@@ -675,7 +884,10 @@ campaignsRouter.get('/:campaignId/trade-targets', async (req: AuthenticatedReque
 
     return res.json({
       allowTrade: campaign.allowTrade && !campaign.lockAllSheets,
-      characters: campaign.characters,
+      characters: campaign.characters.map(({ sheetData, ...rest }) => ({
+        ...rest,
+        isDead: isDeadSheet(sheetData),
+      })),
     });
   } catch (error) {
     console.error('Erro ao buscar aliados para troca:', error);

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   SystemId,
   PreparedAttack,
@@ -8,6 +8,10 @@ import {
   CompendiumEntryData,
   ComputedBonuses,
   OrdemSheetData,
+  OrdemSeriesRules,
+  getEffectiveClassProgressionNex,
+  consumeWeaponAmmoOnAttack,
+  getWeaponAvailableShots,
   OrdemOriginMeta,
   ORDEM_ORIGINS,
   ORDEM_PATENTS,
@@ -15,6 +19,8 @@ import {
   matchesContentSourceFilter,
   resolveEntrySourceId,
   checkOrdemPowerRequirements,
+  isOrdemGeneralPower,
+  hasInventarioOrganizado,
   getOrdemOcultismoAttr,
   getCatalystType,
   getCatalystElement,
@@ -30,6 +36,8 @@ import {
   getOrdemCircleBaseCost,
   getOrdemPeLimit,
   getOrdemAtaqueEspecialMaxTier,
+  hasPancadaForteAeDiscount,
+  isSahSurvivorControlled,
   boostCritMultiplier,
   boostCritRangeBySteps,
   AttackDamageRollPayload,
@@ -41,8 +49,11 @@ import {
   isOrdemCompendiumItemParanormal,
   isOrdemItemParanormal,
   isOrdemItemWeaponEntry,
+  formatOrdemDiceLabel,
   inferOrdemItemKind,
   getOrdemItemEffectiveSlots,
+  getOrdemInventoryItemTotalSlots,
+  calculateOrdemEffectiveInventoryLoad,
   getOrdemItemEffectiveCategory,
   computeOrdemWeaponBonusesFromItem,
   doubleCritThreatRange,
@@ -55,10 +66,22 @@ import {
   checkOrdemProtectionProficiency,
   SessionActivityCategory,
   SessionActivityLogEntry,
+  toPdText,
+  computeNarrativeAverageDamage,
+  isComplexCastingActive,
+  isNarrativeCombatActive,
+  isNonLethalMadnessActive,
+  isPlayingWithoutMapActive,
+  isUnknownRitualsActive,
+  meterToZoneLabel,
+  isPatentEvolutionActive,
+  getPatentAtaqueEspecialTiers,
+  getPatentMaxRitualCircle,
 } from '@totalrpg/shared';
 import { ImageUploadField } from '../ImageUploadField';
 import { ItemCustomizationModal } from './ItemCustomizationModal';
 import { InventoryItemActionBar } from './InventoryItemActionBar';
+import { WeaponAmmoCounterBar } from './SahSeriesRulesControls';
 import { CharacterPersonalTab } from './CharacterPersonalTab';
 import { applyCampaignSceneEffect, fetchCampaignTradeTargets } from '../../services/api';
 
@@ -68,10 +91,22 @@ import { ContentSourceFilterBar, SourceTagBadge } from '../ui/ContentSourceFilte
 import { SahCombatentePowerControls, isSahCombatenteControlled } from './SahCombatentePowers';
 import { SahEspecialistaPowerControls, isSahEspecialistaControlled } from './SahEspecialistaPowers';
 import { SahOcultistaPowerControls, isSahOcultistaControlled } from './SahOcultistaPowers';
+import { SahGeraisPowerControls, isSahGeraisControlled } from './SahGeraisPowers';
+import { SahTrilhasPowerControls, isSahTrilhasControlled } from './SahTrilhasPowers';
+import { SahParanormalPowerControls, isSahParanormalControlled } from './SahParanormalPowers';
+import { SahSurvivorPowerControls } from './SahSurvivorModals';
+import { PendingSahCast, SAH_RITUALS_WITH_CAST_DIALOG, SahRitualCastDialog } from './SahRitualCast';
+import {
+  SahShurikenExtraButton,
+  SahWeaponActionButtons,
+  SahWeaponBadges,
+  useSahWeaponAttackState,
+} from './SahWeaponAttackControls';
 import type { FlashbackChoice, SahPowerProps } from './sahPowerKit';
 interface SheetExtrasProps {
   system: SystemId;
   allowedSources?: string[] | null;
+  seriesRules?: Partial<OrdemSeriesRules> | null;
   ordemSheetData?: OrdemSheetData;
   isInCampaign?: boolean;
   campaignId?: string;
@@ -97,13 +132,21 @@ interface SheetExtrasProps {
   onAddItemAndAttack: (newItem: RPGItem, newAttack?: PreparedAttack) => void;
   onInitiateTradeItem?: (item: RPGItem) => void;
   onCheckResource?: (amount: number, powerLabel?: string) => boolean;
+  /** Combate Narrativo: PE a mais quando há habilidade aplicada ao teste */
+  narrativePeExtra?: number;
   onSpendResource: (amount: number, extraSceneEffect?: SceneEffect) => boolean;
   onHealPv?: (amount: number, reason?: string) => void;
   onTakePvDamage?: (amount: number, reason?: string) => void;
+  onGrantTempHp?: (amount: number, reason?: string) => void;
   onGrantTempPe?: (amount: number, reason?: string) => void;
-  onLoseSanity?: (amount: number, reason: string) => void;
+  onLoseSanity?: (amount: number, reason: string, kind?: 'loss' | 'damage' | 'cost') => void;
   /** Dano sofrido nos PV (máximo - atual) */
   pvDamageTaken?: number;
+  ordemConditions?: Array<{ id: string; name: string }>;
+  onRemoveCondition?: (condId: string) => void;
+  onTranscend?: (power: CharacterAbility) => void;
+  vitalsNow?: { pv: number; pvMax: number; san: number; sanMax: number; pe: number; peLimit: number; pdActive?: boolean };
+  onAdjustVital?: (barId: 'pv' | 'pe' | 'san', delta: number, reason: string) => void;
   onAddSceneEffect?: (effect: SceneEffect) => void;
   onRoll: (
     label: string,
@@ -117,6 +160,7 @@ interface SheetExtrasProps {
       explodingDieSide?: number;
       extraDice?: Array<{ count: number; sides: number; label: string }>;
       cursePricePrompt?: CursePricePrompt;
+      fixedRolls?: number[];
     }
   ) => void;
   onCastOrdemRitual?: (
@@ -128,14 +172,30 @@ interface SheetExtrasProps {
       ampliar?: boolean;
       acelerar?: boolean;
       catalystItemIds?: string[];
+      parareligiosidade?: string;
+      /** Escolha feita no diálogo de rituais do SaH (Pronunciar Sigilo, Milagre Ionizante, Martírio) */
+      sahChoice?: string;
+      /** A Primeira Adaga (SaH) usada como componente ritualístico */
+      primeiraAdaga?: boolean;
     }
   ) => void;
+  onOpenComplexCasting?: (
+    mode: 'known' | 'unknown',
+    ritual?: CharacterAbility | null,
+    formMode?: 'normal' | 'discente' | 'verdadeiro'
+  ) => void;
+  onResumeComplexCasting?: () => void;
+  onCancelComplexCasting?: () => void;
+  onReleasePreparedRitual?: (entryId: string) => void;
+  onToggleTattooedRitual?: (ritualId: string) => void;
   onUpdateSceneEffects?: (effects: SceneEffect[]) => void;
   onTriggerOriginSpecial?: (originId: string) => void;
   onUpdateOriginMeta?: (patch: Partial<OrdemOriginMeta>) => void;
   /** Flashback (Especialista, SaH): define a segunda origem (null remove) */
   onApplyFlashback?: (choice: FlashbackChoice | null) => void;
   onLosePermanentSanity?: (amount: number, reason: string) => void;
+  onSacrificePermanentVital?: (kind: 'pv' | 'pe', reason: string) => void;
+  onResetCicatrizadoSession?: () => void;
   vislumbresSuccessPending?: boolean;
   onRollVislumbresPe?: () => void;
   hasActiveInitiativeOrder?: boolean;
@@ -255,6 +315,7 @@ function rollRitualWeaponDamageExtras(
 export function SheetExtras({
   system,
   allowedSources,
+  seriesRules,
   ordemSheetData,
   isInCampaign = false,
   campaignId,
@@ -280,20 +341,34 @@ export function SheetExtras({
   onAddItemAndAttack,
   onInitiateTradeItem,
   onCheckResource,
+  narrativePeExtra = 0,
   onSpendResource,
   onHealPv,
   onTakePvDamage,
+  onGrantTempHp,
   onGrantTempPe,
   onLoseSanity,
   pvDamageTaken,
+  ordemConditions,
+  onRemoveCondition,
+  onTranscend,
+  vitalsNow,
+  onAdjustVital,
   onAddSceneEffect,
   onRoll,
   onCastOrdemRitual,
+  onOpenComplexCasting,
+  onResumeComplexCasting,
+  onCancelComplexCasting,
+  onReleasePreparedRitual,
+  onToggleTattooedRitual,
   onUpdateSceneEffects,
   onTriggerOriginSpecial,
   onUpdateOriginMeta,
   onApplyFlashback,
   onLosePermanentSanity,
+  onSacrificePermanentVital,
+  onResetCicatrizadoSession,
   vislumbresSuccessPending,
   onRollVislumbresPe,
   hasActiveInitiativeOrder,
@@ -324,7 +399,33 @@ export function SheetExtras({
 
   // Detecção de Habilidades, Poderes e Trilhas de Combatente (Livro v1.3, p. 24-27)
   const isOrdemSystem = system === 'ordem-paranormal' && Boolean(ordemSheetData);
-  const ordemNex = ordemSheetData?.nex ?? 5;
+  const actualOrdemNex = ordemSheetData?.nex ?? 5;
+  const ordemNex = isOrdemSystem
+    ? getEffectiveClassProgressionNex(ordemSheetData, seriesRules, isInCampaign)
+    : actualOrdemNex;
+  const patentEvoActive =
+    isOrdemSystem && isPatentEvolutionActive(ordemSheetData, seriesRules, Boolean(isInCampaign));
+  const ammoCountingActive = Boolean(isOrdemSystem && seriesRules?.ammoCounting);
+
+  const latestInvForSgRef = useRef(inventory);
+  latestInvForSgRef.current = inventory;
+  const latestUpdateInvForSgRef = useRef(onUpdateInventory);
+  latestUpdateInvForSgRef.current = onUpdateInventory;
+
+  useEffect(() => {
+    if (!ammoCountingActive) return;
+    const handleSgConsumeAmmo = (e: Event) => {
+      const custom = e as CustomEvent<{ itemId?: string }>;
+      const itemId = custom.detail?.itemId;
+      if (!itemId) return;
+      const res = consumeWeaponAmmoOnAttack(latestInvForSgRef.current, itemId, 1);
+      if (res.ok) {
+        latestUpdateInvForSgRef.current(res.inventory);
+      }
+    };
+    window.addEventListener('totalrpg:sg-consume-ammo', handleSgConsumeAmmo);
+    return () => window.removeEventListener('totalrpg:sg-consume-ammo', handleSgConsumeAmmo);
+  }, [ammoCountingActive]);
   const effFor = isOrdemSystem
     ? (ordemSheetData!.attributes.for || 0) + (bonuses.attributes['for'] || 0)
     : 0;
@@ -334,8 +435,12 @@ export function SheetExtras({
   const effInt = isOrdemSystem
     ? (ordemSheetData!.attributes.int || 0) + (bonuses.attributes['int'] || 0)
     : 0;
+  // Euforia Catatônica (Loucura Não Letal): limite de PE por turno dobrado
+  const isEuforia =
+    isNonLethalMadnessActive(seriesRules, Boolean(isInCampaign)) &&
+    ordemSheetData?.nonLethalMadnessEffect?.key === 'euforia_catatonica';
   const peTurnLimit = isOrdemSystem
-    ? getOrdemPeLimit(ordemNex, ordemSheetData!.origin, abilities)
+    ? getOrdemPeLimit(ordemNex, ordemSheetData!.origin, abilities) * (isEuforia ? 2 : 1)
     : 20;
 
   const hasAtaqueEspecial =
@@ -343,7 +448,9 @@ export function SheetExtras({
     (ordemSheetData!.characterClass === 'combatente' ||
       abilities.some((a) => a.name.toLowerCase().includes('ataque especial')));
   const maxAeTotalBonus = isOrdemSystem
-    ? getOrdemAtaqueEspecialMaxTier(ordemNex).totalBonus
+    ? patentEvoActive
+      ? getPatentAtaqueEspecialTiers(ordemSheetData?.patent).slice(-1)[0]?.totalBonus ?? 5
+      : getOrdemAtaqueEspecialMaxTier(ordemNex).totalBonus
     : 5;
 
   const combateDefensivoAb = abilities.find(
@@ -498,7 +605,15 @@ export function SheetExtras({
     const lowerName = (ab.name || '').toLowerCase();
 
     // Poderes do Sobrevivendo ao Horror (controles em SahCombatentePowers / SahEspecialistaPowers / SahOcultistaPowers)
-    if (isSahCombatenteControlled(ab) || isSahEspecialistaControlled(ab) || isSahOcultistaControlled(ab)) {
+    if (
+      isSahCombatenteControlled(ab) ||
+      isSahEspecialistaControlled(ab) ||
+      isSahOcultistaControlled(ab) ||
+      isSahGeraisControlled(ab) ||
+      isSahTrilhasControlled(ab) ||
+      isSahParanormalControlled(ab) ||
+      isSahSurvivorControlled(ab)
+    ) {
       return true;
     }
 
@@ -710,6 +825,11 @@ export function SheetExtras({
     Record<string, 'none' | 'dumdum' | 'explosiva' | 'jurada'>
   >({});
   const [arcabuzDieByAttackId, setArcabuzDieByAttackId] = useState<Record<string, number>>({});
+  const combatAttacksForSah = useMemo(
+    () => attacks.filter((atk) => !isHealingConsumableItem(atk.name)),
+    [attacks]
+  );
+  const sahWeapons = useSahWeaponAttackState(combatAttacksForSah, inventory, abilities);
   const [customizingItemId, setCustomizingItemId] = useState<string | null>(null);
   const [inventoryRealmFilter, setInventoryRealmFilter] = useState<'ALL' | 'normal' | 'paranormal'>('ALL');
   const [inventoryFeedback, setRawInventoryFeedback] = useState<string>('');
@@ -741,6 +861,12 @@ export function SheetExtras({
   const [ritualAcelerar, setRitualAcelerar] = useState(false);
   // Catalisadores Ritualísticos (SaH) escolhidos para o próximo ritual (2 diferentes com Domínio Esotérico)
   const [ritualCatalystIds, setRitualCatalystIds] = useState<string[]>([]);
+  const [ritualPrimeiraAdaga, setRitualPrimeiraAdaga] = useState(false);
+  const [pendingSahCast, setPendingSahCast] = useState<
+    (PendingSahCast & { opts: Parameters<NonNullable<SheetExtrasProps['onCastOrdemRitual']>>[2] }) | null
+  >(null);
+  // Parareligiosidade (Exorcista 65%, SaH): +2 PE para um efeito de catalisador sem gastar item
+  const [ritualParareligiosidade, setRitualParareligiosidade] = useState<string>('');
   const [ritualPoderFlagelo, setRitualPoderFlagelo] = useState(false);
   const [ritualLaminaMovimentoMap, setRitualLaminaMovimentoMap] = useState<Record<string, boolean>>({});
   const [improvisarElemento, setImprovisarElemento] = useState<string>('Sangue');
@@ -947,7 +1073,7 @@ export function SheetExtras({
   const [modalMode, setModalMode] = useState<'compendium' | 'custom'>('compendium');
   const [searchQuery, setSearchQuery] = useState('');
   const [compendiumSourceFilter, setCompendiumSourceFilter] = useState<string[]>([]);
-  const [compendiumPowerTypeFilter, setCompendiumPowerTypeFilter] = useState<'ALL' | 'power' | 'paranormal_power'>('ALL');
+  const [compendiumPowerTypeFilter, setCompendiumPowerTypeFilter] = useState<'ALL' | 'power' | 'general' | 'paranormal_power'>('ALL');
   const [compendiumElementFilter, setCompendiumElementFilter] = useState<string>('ALL');
   const [compendiumCircleFilter, setCompendiumCircleFilter] = useState<number | 'ALL'>('ALL');
   const [compendiumItemRealmTab, setCompendiumItemRealmTab] = useState<'normal' | 'paranormal'>('normal');
@@ -993,16 +1119,10 @@ export function SheetExtras({
   const allowAb = isEditMode && canEditAbilities;
 
   const effectiveMaxSlots = maxLoadSlots + bonuses.loadLimit;
-  const currentLoad = inventory.reduce((acc, item) => {
-    const qty = item.quantity || 1;
-    const effectiveSlots =
-      system === 'ordem-paranormal' ? getOrdemItemEffectiveSlots(item) : item.slots;
-    if (hasMochilaUtilidades && item.isUtilityBackpackItem) {
-      const reducedFirst = Math.max(0, effectiveSlots - 1);
-      return acc + reducedFirst + effectiveSlots * Math.max(0, qty - 1);
-    }
-    return acc + effectiveSlots * qty;
-  }, 0);
+  const currentLoad =
+    system === 'ordem-paranormal'
+      ? calculateOrdemEffectiveInventoryLoad(inventory, ordemSheetData, abilities)
+      : inventory.reduce((acc, item) => acc + item.slots * (item.quantity || 1), 0);
   const isOverloaded = currentLoad > effectiveMaxSlots;
 
   function isGeneralEquipment(it: RPGItem): boolean {
@@ -1338,7 +1458,12 @@ export function SheetExtras({
           entry.category === 'paranormal_power' ||
           entry.category === 'origin';
         if (!isPowerCat) return false;
-        if (powerTypeFilter !== 'ALL' && entry.category !== powerTypeFilter) {
+        if (powerTypeFilter === 'general') {
+          // Poderes gerais (SaH p. 33): para todas as classes
+          if (!isOrdemGeneralPower(entry)) return false;
+        } else if (powerTypeFilter === 'power') {
+          if (entry.category !== 'power' || isOrdemGeneralPower(entry)) return false;
+        } else if (powerTypeFilter !== 'ALL' && entry.category !== powerTypeFilter) {
           return false;
         }
         if (
@@ -1547,6 +1672,7 @@ export function SheetExtras({
                       {[
                         { id: 'ALL', label: 'Todos' },
                         { id: 'power', label: 'Poderes de Classe' },
+                        { id: 'general', label: 'Poderes Gerais' },
                         { id: 'paranormal_power', label: 'Poderes Paranormais' },
                       ].map((tab) => (
                         <button
@@ -2257,7 +2383,7 @@ export function SheetExtras({
         <div className="flex flex-col gap-4">
           {combatTabFeedback && (
             <div className="bg-amber-950/70 border border-amber-500/70 text-amber-100 px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-between">
-              <span>{combatTabFeedback}</span>
+              <span>{vitalsNow?.pdActive ? toPdText(combatTabFeedback) : combatTabFeedback}</span>
               <button
                 type="button"
                 onClick={() => setCombatTabFeedback('')}
@@ -2591,7 +2717,7 @@ export function SheetExtras({
             })()}
 
           {(() => {
-            const combatAttacks = attacks.filter((atk) => !isHealingConsumableItem(atk.name));
+            const combatAttacks = combatAttacksForSah;
             return combatAttacks.length === 0 ? (
               <p className="text-xs text-zinc-500 text-center py-4">
                 Nenhum ataque preparado. Adicione uma arma na aba &quot;<Icon name="backpack" /> Inventário&quot; para gerar seu ataque automaticamente!
@@ -2649,7 +2775,19 @@ export function SheetExtras({
                 const isRanged = weaponClass.isRanged;
                 const isMelee = weaponClass.isMelee;
                 const isThrown = weaponClass.isThrown;
-                const isAgile = weaponClass.isAgile || (isUnarmed && hasArtistaMarcial);
+                const rawDmgParsed = parseDiceFormula(atk.damageFormula);
+                const pontariaSk = ordemSheetData?.skills.find((s) => s.id === 'pontaria');
+                const sahRes = sahWeapons.resolveForAttack({
+                  atk,
+                  isOrdemSystem,
+                  isFirearm,
+                  isRanged,
+                  baseAgile: weaponClass.isAgile || (isUnarmed && hasArtistaMarcial),
+                  rawDamageSides: rawDmgParsed.sides,
+                  pontariaDegree: pontariaSk?.trainingDegree || 0,
+                });
+                const countsAsFirearmForPowers = sahRes.countsAsFirearmForPowers;
+                const isAgile = sahRes.effectiveAgile;
                 const isArcoComposto = weaponClass.isArcoComposto;
                 const isMotosserra = lowerAtkName.includes('motosserra');
                 const isArcabuz = lowerAtkName.includes('arcabuz dos moretti');
@@ -2686,23 +2824,22 @@ export function SheetExtras({
                       invMatch?.isAniquiladorFavorite
                   );
 
-                // Base do dano (atualiza dado do Artista Marcial conforme NEX ou Arcabuz dos Moretti 1d6)
-                const rawDmgParsed = parseDiceFormula(atk.damageFormula);
+                // Base do dano (atualiza dado do Artista Marcial conforme NEX, Arcabuz ou armas SaH)
                 const artMarcialSides = ordemNex >= 70 ? 10 : ordemNex >= 35 ? 8 : 6;
                 const arcabuzSides = isArcabuz ? arcabuzDieByAttackId[atk.id] || 8 : rawDmgParsed.sides;
                 const effectiveDamageSides = isArcabuz
                   ? arcabuzSides
                   : isUnarmed && hasArtistaMarcial
                   ? artMarcialSides
-                  : rawDmgParsed.sides;
+                  : sahRes.overrideDamageSides ?? rawDmgParsed.sides;
 
-                // Dados de Dano extras: Golpe Pesado, Máquina de Matar, Calibre Grosso, Rajada, Empuxo (arremesso)
+                // Dados de Dano extras: Golpe Pesado, Máquina de Matar, Calibre Grosso, Rajada, Empuxo (arremesso), armas SaH
                 const golpePesadoExtraDice =
                   hasGolpePesado && isMelee && !isUnarmed ? 1 : 0;
                 const maquinaMatarExtraDice =
                   isAniqFav && hasMaquinaMatar ? 1 : 0;
                 const calibreGrossoExtraDice = weaponMods.extraDamageDiceCount;
-                const rajadaExtraDice = isRajadaActive ? 1 : 0;
+                const rajadaExtraDice = isRajadaActive ? (ammoCountingActive ? 2 : 1) : 0;
                 const empuxoExtraDice = isEmpuxoThrown ? 1 : 0;
                 const baseDamageDiceCount =
                   (isArcabuz ? 2 : rawDmgParsed.count) +
@@ -2710,10 +2847,10 @@ export function SheetExtras({
                   maquinaMatarExtraDice +
                   calibreGrossoExtraDice +
                   rajadaExtraDice +
-                  empuxoExtraDice;
+                  empuxoExtraDice +
+                  sahRes.extraDamageDiceCount;
 
                 // Perícias de Ataque em Ordem Paranormal: Pontaria para fogo/disparo, Luta para corpo a corpo (ou Ocultismo/INT se Lâmina Maldita estiver ativo)
-                const pontariaSk = ordemSheetData?.skills.find((s) => s.id === 'pontaria');
                 const lutaSk = ordemSheetData?.skills.find((s) => s.id === 'luta');
                 const ocultismoSk = ordemSheetData?.skills.find((s) => s.id === 'ocultismo');
 
@@ -2793,6 +2930,7 @@ export function SheetExtras({
                   bonuses.attackDiceBonus +
                   motosserraDicePenalty +
                   rajadaDicePenalty +
+                  sahRes.attackDiceDelta +
                   weaponProfCheck.penaltyDice;
 
                 // Bônus de Ataque (+X):
@@ -2813,7 +2951,8 @@ export function SheetExtras({
                     workToolAtkBonus +
                     weaponMods.attackBonus +
                     energeticaAtkBonus +
-                    juradaAtkBonus
+                    juradaAtkBonus +
+                    sahRes.attackBonusDelta
                   : atk.attackBonus + bonuses.attackBonus + workToolAtkBonus;
 
                 // Modificador de Dano:
@@ -2837,7 +2976,7 @@ export function SheetExtras({
 
                 const specificTypeDamageBonus =
                   (isMelee ? bonuses.meleeDamageBonus : 0) +
-                  (isFirearm ? bonuses.firearmDamageBonus : 0);
+                  (countsAsFirearmForPowers ? bonuses.firearmDamageBonus : 0);
                 const tiroCerteiroBonus =
                   hasTiroCerteiro && (isDisparo || isThrown) ? effAgi : 0;
                 const workToolDmgBonus = atk.isWorkTool || invMatch?.isFavoriteTool ? 1 : 0;
@@ -2871,7 +3010,7 @@ export function SheetExtras({
                   hasDisparoLetal && isRanged && disparoLetalByAttackId[atk.id]
                 );
                 const isAtirarParaMatarActive = Boolean(
-                  isOrdemSystem && hasAtirarParaMatar && isFirearm
+                  isOrdemSystem && hasAtirarParaMatar && countsAsFirearmForPowers
                 );
 
                 // Margem e Multiplicador Crítico: Técnica Letal (+2), Máquina de Matar (+2), Técnica Secreta, Mirar (+5), Disparo Letal (+2), Golpe de Sorte (+1/+1x Afinidade), Arma Atroz
@@ -2984,7 +3123,10 @@ export function SheetExtras({
                 const isAeOpen = hasAtaqueEspecial && activeAeAttackId === atk.id;
                 const aeTotalInvested = aeAtkInvest + aeDmgInvest;
                 const aeSteps = aeTotalInvested / 5;
-                const aePeCostCalculated = aeSteps > 0 ? 1 + aeSteps : 0;
+                const aePancadaDiscount = hasPancadaForteAeDiscount(abilities) ? 1 : 0;
+                const aeBaseCost = patentEvoActive ? aeSteps : 1 + aeSteps;
+                const aePeCostCalculated =
+                  aeSteps > 0 ? Math.max(1, aeBaseCost - aePancadaDiscount) : 0;
                 const aeMult = hasPotenciaMaxima && isMelee ? 2 : 1;
                 const appliedAeAtk = aeAtkInvest * aeMult;
                 const appliedAeDmg = aeDmgInvest * aeMult;
@@ -3028,8 +3170,11 @@ export function SheetExtras({
                   return `Técnica Secreta: ${effectsNames.join(', ')}`;
                 }
 
-                function buildSegurarGatilhoPayload(batchId: string): SegurarGatilhoPayload | undefined {
-                  if (!isOrdemSystem || !hasSegurarGatilho || !isFirearm) return undefined;
+                function buildSegurarGatilhoPayload(
+                  batchId: string,
+                  remainingAmmoAfterShot?: number
+                ): SegurarGatilhoPayload | undefined {
+                  if (!isOrdemSystem || !hasSegurarGatilho || !countsAsFirearmForPowers) return undefined;
                   return {
                     enabled: true,
                     batchId,
@@ -3046,9 +3191,14 @@ export function SheetExtras({
                     dieSides: effectiveDamageSides,
                     hasAtaqueEspecial,
                     maxAeTotalBonus,
+                    aePatentCost: patentEvoActive || undefined,
+                    usesPd: vitalsNow?.pdActive || undefined,
                     aeMult,
                     peTurnLimit,
                     maximizeCritDamage: isAtirarParaMatarActive,
+                    linkedItemId: invMatch?.id,
+                    ammoCountingActive,
+                    remainingAmmoAfterShot,
                     tecnicaSecretaCost,
                     tecnicaSecretaAttackSuffix: buildTecnicaSecretaLabels([]),
                     tecnicaSecretaDamageSuffix:
@@ -3243,7 +3393,7 @@ export function SheetExtras({
                               <Icon name="skull" /> Atirar p/ Matar (Crít. Máx.)
                             </span>
                           )}
-                          {hasSegurarGatilho && isFirearm && (
+                          {hasSegurarGatilho && countsAsFirearmForPowers && (
                             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-orange-950 text-orange-300 border border-orange-700/70">
                               <Icon name="flame" /> Segurar o Gatilho
                             </span>
@@ -3258,6 +3408,7 @@ export function SheetExtras({
                               <Icon name="target" /> Disparo Letal (+2 Crít)
                             </span>
                           )}
+                          <SahWeaponBadges hasAttachedBayonet={sahRes.hasAttachedBayonet} />
                           {!weaponProfCheck.proficient && (
                             <span
                               className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-950 text-red-200 border border-red-700"
@@ -3282,12 +3433,41 @@ export function SheetExtras({
                         <span className="text-[11px] font-mono text-zinc-500">
                           Crítico: {effectiveCritRange}
                           {effectiveCritRange !== atk.critRange ? ` (base ${atk.critRange})` : ''}
+                          {isPlayingWithoutMapActive(seriesRules, Boolean(isInCampaign)) && atk.range && (
+                            <span className="ml-2 text-cyan-300">
+                              • Alcance: {atk.range} ({meterToZoneLabel(atk.range, '7zones')})
+                            </span>
+                          )}
                           {weaponMods.ritualisticaStored && (
                             <span className="ml-2 text-purple-300">
                               • <Icon name="sigil" /> Ritualística: {weaponMods.ritualisticaStored}
                             </span>
                           )}
                         </span>
+
+                        {isNarrativeCombatActive(seriesRules, Boolean(isInCampaign)) && (() => {
+                          const avgRes = computeNarrativeAverageDamage(
+                            `${displayedDmgDice}d${effectiveDamageSides}`,
+                            critParsed.multiplier,
+                            {
+                              // O fixo da arma multiplica nas coreografias; o resto entra uma vez só
+                              weaponFlatBonus:
+                                rawDmgParsed.modifier + attrDamageMod + weaponMods.damageBonus,
+                              flatDamageBonus:
+                                displayedDmgMod -
+                                (rawDmgParsed.modifier + attrDamageMod + weaponMods.damageBonus),
+                              extraDiceFormulas: extraDiceNormal.map((e) => `${e.count}d${e.sides}`),
+                              hasAtirarParaMatar: isAtirarParaMatarActive,
+                            }
+                          );
+                          return (
+                            <div className="mt-1 text-[11px] font-mono text-cyan-200 bg-cyan-950/35 border border-cyan-800/50 rounded px-2 py-0.5 inline-block">
+                              Dano Médio: <strong>{avgRes.avgNormal}</strong> (Crít{' '}
+                              <strong>{avgRes.avgCrit}</strong>) • Coreografia 2x:{' '}
+                              <strong>{avgRes.choreo2x}</strong> / 3x: <strong>{avgRes.choreo3x}</strong>
+                            </div>
+                          );
+                        })()}
 
                         {hasAFavorita && !isAniqFav && canChangeAniquiladorFavorite && (
                           <button
@@ -3315,6 +3495,26 @@ export function SheetExtras({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <SahWeaponActionButtons
+                          isOrdemSystem={isOrdemSystem}
+                          atk={atk}
+                          invMatch={invMatch}
+                          attacks={attacks}
+                          inventory={inventory}
+                          res={sahRes}
+                          twoHandedFirearmAttacks={sahWeapons.twoHandedFirearmAttacks}
+                          onToggleCanoDuplo={() => sahWeapons.toggleCanoDuplo(atk.id)}
+                          onToggleTwoHandPistola={() => sahWeapons.toggleTwoHandPistola(atk.id)}
+                          onToggleBaionetaFixed={() => sahWeapons.toggleBaionetaFixed(atk.id)}
+                          onChangeBaionetaHost={(hostId) => sahWeapons.setBaionetaHost(atk.id, hostId)}
+                          onToggleContraAtaqueFaca={() => sahWeapons.toggleContraAtaqueFaca(atk.id)}
+                          onTogglePancadaForte={() => sahWeapons.togglePancadaForte(atk.id)}
+                          onSpendResource={onSpendResource}
+                          onUpdateInventory={onUpdateInventory}
+                          onUpdateAttacks={onUpdateAttacks}
+                          onFeedback={setCombatTabFeedback}
+                        />
+
                         {isFuzilPrecisao && (
                           <button
                             type="button"
@@ -3367,12 +3567,14 @@ export function SheetExtras({
                           </button>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={() => {
+                        {(() => {
+                          const triggerWeaponAttackRoll = (isShurikenExtra = false) => {
                             const suffixParts: string[] = [];
                             const dmgSuffixParts: string[] = [];
 
+                            if (isShurikenExtra) {
+                              suffixParts.push('Ataque Extra (-1 PE)');
+                            }
                             if (isAimingFuzil) {
                               suffixParts.push('Mirando (+5 Crít)');
                             }
@@ -3383,11 +3585,15 @@ export function SheetExtras({
                               suffixParts.push('Disparo Letal (+2 Crít)');
                             }
                             if (isRajadaActive) {
-                              suffixParts.push('Rajada (+1 dado)');
+                              suffixParts.push(
+                                ammoCountingActive ? 'Rajada (+2 dados, -10 balas)' : 'Rajada (+1 dado)'
+                              );
                             }
                             if (isEmpuxoThrown) {
                               suffixParts.push('Empuxo Arremesso (+1 dado)');
                             }
+                            suffixParts.push(...sahRes.attackSuffixes);
+                            dmgSuffixParts.push(...sahRes.damageSuffixes);
                             if (activeAmmoMod === 'dumdum') {
                               suffixParts.push('Dum-Dum (+1x Crít)');
                               dmgSuffixParts.push('Dum-Dum');
@@ -3405,13 +3611,43 @@ export function SheetExtras({
                             if (armedAtaqueFurtivo) furtivoPe += 1;
                             if (armedAssassinar) furtivoPe += 3;
                             const golpeDemolidorCost = armedGolpeDemolidor ? 1 : 0;
+                            const shurikenExtraPe = isShurikenExtra ? 1 : 0;
 
-                            const totalAttackPe =
+                            const abilitiesPe =
                               tecnicaSecretaCost +
                               weaponActiveCursePeCost +
                               disparoLetalCost +
                               furtivoPe +
-                              golpeDemolidorCost;
+                              golpeDemolidorCost +
+                              shurikenExtraPe +
+                              sahRes.extraAttackPeCost;
+                            const totalAttackPe =
+                              abilitiesPe + (abilitiesPe > 0 ? narrativePeExtra : 0);
+                            if (abilitiesPe > 0 && narrativePeExtra > 0) {
+                              suffixParts.push(`Complexidade +${narrativePeExtra} PE`);
+                            }
+                            let remainingAmmoForSg: number | undefined = undefined;
+                            let pendingAmmoInventory: RPGItem[] | null = null;
+                            if (ammoCountingActive && invMatch && isRanged) {
+                              const roundsSpent = isRajadaActive
+                                ? 10
+                                : sahRes.isCanoDuploActive
+                                ? 2
+                                : 1;
+                              const ammoRes = consumeWeaponAmmoOnAttack(
+                                inventory,
+                                invMatch.id,
+                                roundsSpent
+                              );
+                              if (!ammoRes.ok) {
+                                setCombatTabFeedback(
+                                  ammoRes.reason || 'Munição insuficiente para este disparo!'
+                                );
+                                return;
+                              }
+                              remainingAmmoForSg = ammoRes.remainingAfter;
+                              pendingAmmoInventory = ammoRes.inventory;
+                            }
                             if (totalAttackPe > 0) {
                               if (isOrdemSystem && totalAttackPe > peTurnLimit) {
                                 setCombatTabFeedback(
@@ -3425,6 +3661,10 @@ export function SheetExtras({
                                 if (tsLabel) suffixParts.push(tsLabel);
                               }
                             }
+                            if (pendingAmmoInventory) {
+                              onUpdateInventory(pendingAmmoInventory);
+                            }
+                            sahRes.clearOneShotAfterAttack();
 
                             if (armedGolpeDemolidor) {
                               extraDiceFromGolpe = 2;
@@ -3508,7 +3748,10 @@ export function SheetExtras({
                                   };
                                 })(),
                                 forcaOpressoraPayload: foPayload,
-                                segurarGatilhoPayload: buildSegurarGatilhoPayload(batchId),
+                                segurarGatilhoPayload: buildSegurarGatilhoPayload(
+                                  batchId,
+                                  remainingAmmoForSg
+                                ),
                                 explodingDieSide,
                                 extraDiceNormal:
                                   extraDiceNormal.length > 0 ? extraDiceNormal : undefined,
@@ -3522,17 +3765,29 @@ export function SheetExtras({
                                 ? { cursePricePrompt: attackCursePrompt }
                                 : undefined
                             );
-                          }}
-                          className="px-2.5 py-1.5 bg-zinc-900 hover:bg-amber-600 text-amber-400 hover:text-white border border-zinc-700 rounded text-xs font-mono font-bold transition cursor-pointer"
-                          title="Rolar Teste de Acerto"
-                        >
-                          <Icon name="target" />{' '}
-                          {finalAttackDice <= 0
-                            ? '2d20(menor)'
-                            : `${finalAttackDice}d20`}
-                          {finalAttackBonus >= 0 ? `+${finalAttackBonus}` : finalAttackBonus}
-                          {weaponActiveCursePeCost > 0 && ` (-${weaponActiveCursePeCost} PE)`}
-                        </button>
+                          };
+
+                          return (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => triggerWeaponAttackRoll(false)}
+                                className="px-2.5 py-1.5 bg-zinc-900 hover:bg-amber-600 text-amber-400 hover:text-white border border-zinc-700 rounded text-xs font-mono font-bold transition cursor-pointer"
+                                title="Rolar Teste de Acerto"
+                              >
+                                <Icon name="target" />{' '}
+                                {formatOrdemDiceLabel(finalAttackDice)}
+                                {finalAttackBonus >= 0 ? `+${finalAttackBonus}` : finalAttackBonus}
+                                {weaponActiveCursePeCost + sahRes.extraAttackPeCost > 0 &&
+                                  ` (-${weaponActiveCursePeCost + sahRes.extraAttackPeCost} PE)`}
+                              </button>
+                              <SahShurikenExtraButton
+                                canShow={sahRes.canShurikenExtraAttack}
+                                onTrigger={() => triggerWeaponAttackRoll(true)}
+                              />
+                            </>
+                          );
+                        })()}
 
                         {hasAtaqueEspecial && (
                           <button
@@ -3604,6 +3859,18 @@ export function SheetExtras({
                       </div>
                     </div>
 
+                    {/* Contagem de Munição (OPRPG p. 174) */}
+                    {ammoCountingActive && invMatch && isRanged && (
+                      <WeaponAmmoCounterBar
+                        weaponItem={invMatch}
+                        inventory={inventory}
+                        abilities={abilities}
+                        compact
+                        onUpdateInventory={onUpdateInventory}
+                        onFeedback={setCombatTabFeedback}
+                      />
+                    )}
+
                     {/* Barra Contextual de Modificações, Munições e Maldições da Arma */}
                     {isOrdemSystem &&
                       (isArcabuz ||
@@ -3658,7 +3925,8 @@ export function SheetExtras({
                                   }))
                                 }
                               />
-                              <Icon name="crosshair" /> Rajada (+1 dado{weaponMods.hasCompensador ? ', Compensador' : ', -1d20'})
+                              <Icon name="crosshair" /> Rajada (+{ammoCountingActive ? '2 dados • -10 balas' : '1 dado'}
+                              {weaponMods.hasCompensador ? ', Compensador' : ', -1d20'})
                             </label>
                           )}
 
@@ -3842,7 +4110,7 @@ export function SheetExtras({
                             )}
                           </div>
                           <span className="text-[11px] font-mono font-extrabold text-amber-300 bg-zinc-950 border border-amber-700/50 px-2 py-0.5 rounded">
-                            <Icon name="zap" /> Custo: {totalAeConfirmPe} PE
+                            <Icon name="zap" /> Custo: {totalAeConfirmPe} {vitalsNow?.pdActive ? 'PD' : 'PE'}
                             {tecnicaSecretaCost > 0
                               ? ` (${aePeCostCalculated} AE + ${tecnicaSecretaCost} Téc.)`
                               : ''}
@@ -3911,7 +4179,7 @@ export function SheetExtras({
                           <span className="text-[11px] font-mono text-zinc-400">
                             {aeTotalInvested <= 0
                               ? 'Escolha ao menos +5 em Acerto ou Dano.'
-                              : `Resultado: ${finalAttackDice <= 0 ? '2d20(menor)' : `${finalAttackDice}d20`}${
+                              : `Resultado: ${formatOrdemDiceLabel(finalAttackDice)}${
                                   finalAttackBonus + appliedAeAtk >= 0
                                     ? `+${finalAttackBonus + appliedAeAtk}`
                                     : finalAttackBonus + appliedAeAtk
@@ -3938,7 +4206,30 @@ export function SheetExtras({
                                 if (armedAssassinar) furtivoPe += 3;
                                 const golpeDemolidorCost = armedGolpeDemolidor ? 1 : 0;
                                 const totalAeConfirmPeWithExtras =
-                                  totalAeConfirmPe + furtivoPe + golpeDemolidorCost;
+                                  totalAeConfirmPe + furtivoPe + golpeDemolidorCost + narrativePeExtra;
+
+                                let remainingAmmoForSgAe: number | undefined = undefined;
+                                let pendingAmmoInventoryAe: RPGItem[] | null = null;
+                                if (ammoCountingActive && invMatch && isRanged) {
+                                  const roundsSpent = isRajadaActive
+                                    ? 10
+                                    : sahRes.isCanoDuploActive
+                                    ? 2
+                                    : 1;
+                                  const ammoRes = consumeWeaponAmmoOnAttack(
+                                    inventory,
+                                    invMatch.id,
+                                    roundsSpent
+                                  );
+                                  if (!ammoRes.ok) {
+                                    setCombatTabFeedback(
+                                      ammoRes.reason || 'Munição insuficiente para este disparo!'
+                                    );
+                                    return;
+                                  }
+                                  remainingAmmoForSgAe = ammoRes.remainingAfter;
+                                  pendingAmmoInventoryAe = ammoRes.inventory;
+                                }
 
                                 if (isOrdemSystem && totalAeConfirmPeWithExtras > peTurnLimit) {
                                   setCombatTabFeedback(
@@ -3948,6 +4239,9 @@ export function SheetExtras({
                                 }
 
                                 if (!onSpendResource(totalAeConfirmPeWithExtras)) return;
+                                if (pendingAmmoInventoryAe) {
+                                  onUpdateInventory(pendingAmmoInventoryAe);
+                                }
                                 updateAeInvestment(aeAtkInvest, aeDmgInvest);
 
                                 const aeBonusDesc = [
@@ -4016,7 +4310,13 @@ export function SheetExtras({
 
                                 const tsLabel = buildTecnicaSecretaLabels(dmgSuffixParts);
                                 if (tsLabel) suffixParts.push(tsLabel);
-                                if (isRajadaActive) suffixParts.push('Rajada (+1 dado)');
+                                if (isRajadaActive) {
+                                  suffixParts.push(
+                                    ammoCountingActive
+                                      ? 'Rajada (+2 dados, -10 balas)'
+                                      : 'Rajada (+1 dado)'
+                                  );
+                                }
                                 if (isEmpuxoThrown) suffixParts.push('Empuxo (+1 dado)');
                                 if (isEnergeticaActive) {
                                   suffixParts.push('Energética (+5 Atq)');
@@ -4070,7 +4370,10 @@ export function SheetExtras({
                                       };
                                     })(),
                                     forcaOpressoraPayload: foPayload,
-                                    segurarGatilhoPayload: buildSegurarGatilhoPayload(batchId),
+                                    segurarGatilhoPayload: buildSegurarGatilhoPayload(
+                                      batchId,
+                                      remainingAmmoForSgAe
+                                    ),
                                     explodingDieSide,
                                     extraDiceNormal:
                                       extraDiceNormal.length > 0 ? extraDiceNormal : undefined,
@@ -4087,7 +4390,8 @@ export function SheetExtras({
                               }}
                               className="px-3 py-1 bg-red-600 hover:bg-red-500 disabled:bg-zinc-800 disabled:text-zinc-500 disabled:cursor-not-allowed text-white rounded-lg text-xs font-extrabold cursor-pointer shadow"
                             >
-                              <Icon name="zap" /> Confirmar Ataque (-{totalAeConfirmPe} PE)
+                              <Icon name="zap" /> Confirmar Ataque (-{totalAeConfirmPe + narrativePeExtra}{' '}
+                              {vitalsNow?.pdActive ? 'PD' : 'PE'})
                             </button>
                           </div>
                         </div>
@@ -4153,7 +4457,7 @@ export function SheetExtras({
         <div className="flex flex-col gap-3">
           {abilityUseFeedback && (
             <div className="bg-emerald-950/80 border border-emerald-600 text-emerald-200 px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between">
-              <span>{abilityUseFeedback}</span>
+              <span>{vitalsNow?.pdActive ? toPdText(abilityUseFeedback) : abilityUseFeedback}</span>
               <button
                 type="button"
                 onClick={() => setAbilityUseFeedback('')}
@@ -4169,7 +4473,7 @@ export function SheetExtras({
             const sceneEffectsBar = ordemSheetData?.sceneEffects || [];
             const ritualDtBar = ordemSheetData
               ? getOrdemRitualDT(
-                  ordemSheetData.nex,
+                  ordemNex,
                   effPreBar,
                   ordemSheetData.trail,
                   abilities,
@@ -4179,10 +4483,11 @@ export function SheetExtras({
                 ) + (bonuses.ritualDtBonus || 0)
               : 10;
             const peRitualLimitBar = ordemSheetData
-              ? getOrdemRitualPeLimit(ordemSheetData.nex, ordemSheetData.origin, abilities, effPreBar, ordemSheetData.trail)
+              ? getOrdemRitualPeLimit(ordemNex, ordemSheetData.origin, abilities, effPreBar, ordemSheetData.trail) *
+                (isEuforia ? 2 : 1)
               : 1;
             const peBaseLimitBar = ordemSheetData
-              ? getOrdemPeLimit(ordemSheetData.nex, ordemSheetData.origin, abilities)
+              ? peTurnLimit
               : 1;
             const hasFluxoPoderBar = abilities.some(
               (a) => a.isActive !== false && (a.id === 'ord-pwr-ocu-fluxo-poder' || a.name.toLowerCase().includes('fluxo de poder'))
@@ -4208,6 +4513,9 @@ export function SheetExtras({
             // Catalisadores Ritualísticos (SaH p. 44): 1 por ritual, ou 2 diferentes com Domínio Esotérico
             const catalystItems = inventory.filter((it) => getCatalystType(it) && (it.quantity ?? 1) > 0);
             const maxCatalysts = hasDominioEsoterico(abilities) ? 2 : 1;
+            const hasParareligiosidade = abilities.some((a) => a.id === 'trail-exorcista-65');
+            // A Primeira Adaga (SaH): componente com os 4 catalisadores, ao custo de metade dos PV totais
+            const primeiraAdagaItem = inventory.find((it) => it.name.toLowerCase().includes('primeira adaga'));
             const selectedCatalysts = ritualCatalystIds.filter((id) => catalystItems.some((it) => it.id === id));
             const toggleCatalyst = (itemId: string) => {
               const item = catalystItems.find((it) => it.id === itemId);
@@ -4265,6 +4573,17 @@ export function SheetExtras({
 
             return (
               <div className="space-y-2.5">
+              <SahRitualCastDialog
+                pending={pendingSahCast}
+                ownConditions={ordemConditions || []}
+                onCancel={() => setPendingSahCast(null)}
+                onConfirm={(choice, removeOwnConditionId) => {
+                  if (!pendingSahCast || !onCastOrdemRitual) return;
+                  onCastOrdemRitual(pendingSahCast.ab, pendingSahCast.form, { ...pendingSahCast.opts, sahChoice: choice });
+                  if (removeOwnConditionId) onRemoveCondition?.(removeOwnConditionId);
+                  setPendingSahCast(null);
+                }}
+              />
               <div className="bg-purple-950/30 border border-purple-800/50 px-3.5 py-2.5 rounded-xl text-[11px] text-purple-200 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>
@@ -4299,7 +4618,7 @@ export function SheetExtras({
                   )}
                 </div>
 
-                {(hasCamuflarPower || hasAmpliarPower || hasAcelerarPower || hasFlageloPower || hasLaminaMalditaPower || catalystItems.length > 0) && (
+                {(hasCamuflarPower || hasAmpliarPower || hasAcelerarPower || hasFlageloPower || hasLaminaMalditaPower || catalystItems.length > 0 || hasParareligiosidade || primeiraAdagaItem) && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-purple-900/60">
                     <span className="text-[10px] font-bold uppercase text-purple-400 mr-1">Modificadores de Conjuração:</span>
                     {hasCamuflarPower && (
@@ -4358,6 +4677,50 @@ export function SheetExtras({
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-zinc-900/70 border border-zinc-700 text-amber-300">
                         <Icon name="sword" /> Lâmina Maldita: Amaldiçoar Arma custa -1 PE (mín. 1) na ficha
                       </span>
+                    )}
+                    {hasParareligiosidade && (
+                      <div className="flex flex-wrap items-center gap-1.5 basis-full pt-1">
+                        <span className="text-[10px] font-bold text-purple-400 mr-1">Parareligiosidade (+2 PE):</span>
+                        {(Object.keys(CATALYST_INFO) as Array<keyof typeof CATALYST_INFO>).map((type) => {
+                          const on = ritualParareligiosidade === type;
+                          return (
+                            <button
+                              key={type}
+                              type="button"
+                              aria-pressed={on}
+                              title={`${CATALYST_INFO[type].effect}. Sem gastar item.`}
+                              onClick={() => setRitualParareligiosidade(on ? '' : type)}
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold border transition ${
+                                on ? 'bg-purple-600 text-white border-purple-400' : 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-purple-500'
+                              }`}
+                            >
+                              {CATALYST_INFO[type].label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {primeiraAdagaItem && (
+                      <div className="flex flex-wrap items-center gap-1.5 basis-full pt-1">
+                        <button
+                          type="button"
+                          aria-pressed={ritualPrimeiraAdaga}
+                          onClick={() => setRitualPrimeiraAdaga((v) => !v)}
+                          title="Componente ritualístico: efeitos dos catalisadores ampliador, perturbador, potencializador e prolongador e conjuração em 1 rodada. Custa metade dos seus PV totais."
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold border transition inline-flex items-center gap-1 ${
+                            ritualPrimeiraAdaga
+                              ? 'bg-red-700 text-white border-red-400'
+                              : 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-red-500'
+                          }`}
+                        >
+                          <Icon name="sword" /> A Primeira Adaga
+                        </button>
+                        {ritualPrimeiraAdaga && (
+                          <span className="text-[10px] text-red-300">
+                            Próximo ritual: os 4 catalisadores e conjuração em 1 rodada, mas você perde metade dos PV totais.
+                          </span>
+                        )}
+                      </div>
                     )}
                     {catalystItems.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5 basis-full pt-1">
@@ -4502,40 +4865,148 @@ export function SheetExtras({
           })()}
 
           {(() => {
+            const complexActive = isComplexCastingActive(seriesRules, Boolean(isInCampaign));
+            const unknownActive = isUnknownRitualsActive(seriesRules, Boolean(isInCampaign));
+            const withoutMapActive = isPlayingWithoutMapActive(seriesRules, Boolean(isInCampaign));
+            const ocultismoTrained = Boolean(
+              isOrdemSystem &&
+                (ordemSheetData?.skills || []).some(
+                  (s) => s.id === 'ocultismo' && Number(s.trainingDegree || 0) >= 5
+                )
+            );
+            const hasTatuagemPower = abilities.some(
+              (a) =>
+                a.isActive !== false &&
+                a.name.toLowerCase().includes('tatuagem ritual')
+            );
+            const preparedList = ordemSheetData?.preparedRituals || [];
+            const activeComplexProgress = ordemSheetData?.complexCastProgress;
             const listToRender = activeSubTab === 'powers' ? powerList : spellList;
-            if (listToRender.length === 0) {
-              return (
-                <p className="text-xs text-zinc-500 text-center py-4">
-                  Nenhum {activeSubTab === 'powers' ? 'poder' : spellLabel.toLowerCase()} adicionado na ficha.
-                </p>
-              );
-            }
-
             const effPreRit =
               isOrdemSystem && ordemSheetData
                 ? Number(ordemSheetData.attributes?.pre ?? 1) + (bonuses?.attributes?.['pre'] || 0)
                 : 0;
 
+            const baseProgCircle = patentEvoActive
+              ? getPatentMaxRitualCircle(ordemSheetData?.patent)
+              : ordemSheetData && ordemNex >= 85
+              ? 4
+              : ordemSheetData && ordemNex >= 55
+              ? 3
+              : ordemSheetData && ordemNex >= 25
+              ? 2
+              : 1;
+            const baseRitualPeLimit = ordemSheetData
+              ? (isEuforia ? 2 : 1) *
+                getOrdemRitualPeLimit(
+                  ordemNex,
+                  ordemSheetData.origin,
+                  abilities,
+                  effPreRit,
+                  ordemSheetData.trail
+                )
+              : 20;
+
             const prog =
               system === 'ordem-paranormal' && ordemSheetData
                 ? {
-                    maxCircle:
-                      ordemSheetData.nex >= 85
-                        ? 4
-                        : ordemSheetData.nex >= 55
-                        ? 3
-                        : ordemSheetData.nex >= 25
-                        ? 2
-                        : 1,
-                    peTurnLimit: getOrdemRitualPeLimit(
-                      ordemSheetData.nex,
-                      ordemSheetData.origin,
-                      abilities,
-                      effPreRit,
-                      ordemSheetData.trail
-                    ),
+                    maxCircle: complexActive ? Math.min(4, baseProgCircle + 1) : baseProgCircle,
+                    peTurnLimit: complexActive
+                      ? baseRitualPeLimit + Math.max(0, effPreRit)
+                      : baseRitualPeLimit,
                   }
                 : { maxCircle: 4, peTurnLimit: 20 };
+
+            const spellsE3Header =
+              activeSubTab === 'spells' && isOrdemSystem ? (
+                <div className="space-y-2 mb-2.5">
+                  {unknownActive && ocultismoTrained && onOpenComplexCasting && (
+                    <div className="p-3 rounded-xl bg-red-950/25 border border-red-700/60 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs text-red-200">
+                        <strong>Rituais Desconhecidos (SaH):</strong> você é treinado em Ocultismo e pode conjurar qualquer ritual do Compêndio (DT +5 • risco de Desastre 1d8).
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenComplexCasting('unknown')}
+                        className="px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-600 text-white text-xs font-extrabold cursor-pointer"
+                      >
+                        Conjurar Ritual Desconhecido
+                      </button>
+                    </div>
+                  )}
+
+                  {activeComplexProgress && (
+                    <div className="p-3 rounded-xl bg-purple-950/40 border border-purple-500/70 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-purple-100 font-bold">
+                        Conjuração Complexa em andamento: {activeComplexProgress.ritualName} (Etapa{' '}
+                        {activeComplexProgress.currentStage}/
+                        {Math.max(
+                          1,
+                          3 -
+                            (activeComplexProgress.useAcelerarRitual ? 1 : 0) -
+                            (activeComplexProgress.skipStage1WithTattoo ? 1 : 0)
+                        )})
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onResumeComplexCasting?.()}
+                          className="px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Continuar / Invocar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onCancelComplexCasting?.()}
+                          className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {preparedList.length > 0 && (
+                    <div className="p-2.5 rounded-xl bg-cyan-950/25 border border-cyan-700/60 space-y-1.5">
+                      <span className="text-[11px] font-bold uppercase text-cyan-300 block">
+                        Rituais Preparados (PE/PD travados até disparar)
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {preparedList.map((pr) => (
+                          <div
+                            key={pr.id}
+                            className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-cyan-700/60 flex items-center gap-2 text-xs"
+                          >
+                            <span className="text-cyan-100 font-semibold">
+                              {pr.ritualName} ({pr.formLabel} · {pr.peLocked}{' '}
+                              {vitalsNow?.pdActive ? 'PD' : 'PE'}
+                              {pr.weaponName ? ` · ${pr.weaponName}` : ''})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onReleasePreparedRitual?.(pr.id)}
+                              className="px-2 py-0.5 rounded bg-cyan-700 hover:bg-cyan-600 text-white text-[10px] font-bold cursor-pointer"
+                            >
+                              {pr.mode === 'martial_weapon' ? 'Liberar no ataque' : 'Disparar (reação)'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : null;
+
+            if (listToRender.length === 0) {
+              return (
+                <>
+                  {spellsE3Header}
+                  <p className="text-xs text-zinc-500 text-center py-4">
+                    Nenhum {activeSubTab === 'powers' ? 'poder' : spellLabel.toLowerCase()} adicionado na ficha.
+                  </p>
+                </>
+              );
+            }
 
             const hasPrediletoPower = abilities.some(
               (a) =>
@@ -4548,7 +5019,7 @@ export function SheetExtras({
                 (a) =>
                   a.id === 'trail-graduado-40' ||
                   a.name.toLowerCase().includes('grimório ritualístico') ||
-                  (ordemSheetData?.trail === 'graduado' && (ordemSheetData?.nex ?? 0) >= 40)
+                  (ordemSheetData?.trail === 'graduado' && ordemNex >= 40)
               )
             );
             const hasRitualPotentePower = abilities.some(
@@ -4566,6 +5037,7 @@ export function SheetExtras({
 
             return (
               <div className="flex flex-col gap-2.5">
+                {spellsE3Header}
                 {listToRender.map((ab) => {
                   const isPassive = ab.cost === 0 && !ab.damageFormula;
                   const isOrdemRitual =
@@ -4581,7 +5053,7 @@ export function SheetExtras({
                   const ritualDtValue =
                     isOrdemRitual && ordemSheetData
                       ? getOrdemRitualDT(
-                          ordemSheetData.nex,
+                          ordemNex,
                           effPreRit,
                           ordemSheetData.trail,
                           abilities,
@@ -4604,6 +5076,7 @@ export function SheetExtras({
                     (isOrdemRitual && ritualCamuflar ? 2 : 0) +
                     (isOrdemRitual && ritualAmpliar ? 2 : 0) +
                     (isOrdemRitual && ritualAcelerar ? 4 : 0) +
+                    (isOrdemRitual && ritualParareligiosidade ? 2 : 0) +
                     (laminaMovActive ? 1 : 0);
                   const computedRitualForms = isOrdemRitual
                     ? parseOrdemRitualForms(ab.name, ab.description, ab.cost || 1, ab.damageFormula, {
@@ -4752,7 +5225,10 @@ export function SheetExtras({
                       {isOrdemRitual && ritualDef && (
                         <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-purple-200/80 font-mono mt-1">
                           <span>Execução: {ritualDef.execution}</span>
-                          <span>Alcance: {ritualDef.range}</span>
+                          <span>
+                            Alcance: {ritualDef.range}
+                            {withoutMapActive ? ` (${meterToZoneLabel(ritualDef.range, '7zones')})` : ''}
+                          </span>
                           <span>{ritualDef.targetLabel || 'Alvo'}: {ritualDef.target}</span>
                           <span>Duração: {ritualDef.duration}</span>
                           {ritualDef.resistance && (
@@ -4762,6 +5238,21 @@ export function SheetExtras({
                             </span>
                           )}
                         </div>
+                      )}
+                      {isOrdemRitual && complexActive && hasTatuagemPower && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleTattooedRitual?.(ab.id)}
+                          className={`mt-1 px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                            ordemSheetData?.tattooedRitualId === ab.id
+                              ? 'bg-emerald-700/70 text-white border-emerald-400'
+                              : 'bg-zinc-900 text-zinc-400 border-zinc-700 hover:border-emerald-500'
+                          }`}
+                        >
+                          {ordemSheetData?.tattooedRitualId === ab.id
+                            ? '✓ Tatuado (−1 PE / pode pular 1ª Etapa)'
+                            : 'Marcar como Tatuagem Ritualística'}
+                        </button>
                       )}
                       {ab.description && <p className="text-xs text-zinc-400 mt-1">{ab.description}</p>}
                     </div>
@@ -4785,8 +5276,8 @@ export function SheetExtras({
                             const peLimitOk = f.totalCost <= prog.peTurnLimit;
                             const canCastForm = circleOk && affinityOk && peLimitOk;
 
-                            // Se o personagem não cumpre os requisitos para Discente ou Verdadeiro (Círculo, Afinidade ou Limite de PE), o botão não deve nem aparecer!
-                            if (f.mode !== 'normal' && !canCastForm) {
+                            // Se o personagem não cumpre os requisitos para Discente ou Verdadeiro, oculta (sob Conjuração Complexa permite abrir para Conhecimento ignorar 1 req.)
+                            if (f.mode !== 'normal' && !canCastForm && !complexActive) {
                               return null;
                             }
 
@@ -4800,15 +5291,28 @@ export function SheetExtras({
                                 type="button"
                                 onClick={() =>
                                 {
-                                  onCastOrdemRitual(ab, f, {
+                                  if (complexActive && onOpenComplexCasting) {
+                                    onOpenComplexCasting('known', ab, f.mode);
+                                    return;
+                                  }
+                                  const opts = {
                                     usePoderDoFlagelo: ritualPoderFlagelo,
                                     camuflar: ritualCamuflar,
                                     ampliar: ritualAmpliar,
                                     acelerar: ritualAcelerar,
                                     catalystItemIds: ritualCatalystIds,
-                                  });
-                                  // Catalisadores são consumidos: a seleção vale só para este ritual
+                                    parareligiosidade: ritualParareligiosidade || undefined,
+                                    primeiraAdaga: ritualPrimeiraAdaga || undefined,
+                                  };
+                                  // Catalisadores e a Primeira Adaga valem só para este ritual
                                   setRitualCatalystIds([]);
+                                  setRitualParareligiosidade('');
+                                  setRitualPrimeiraAdaga(false);
+                                  if (ritualDef && SAH_RITUALS_WITH_CAST_DIALOG.has(ritualDef.id)) {
+                                    setPendingSahCast({ ritualId: ritualDef.id, ab, form: f, opts });
+                                    return;
+                                  }
+                                  onCastOrdemRitual(ab, f, opts);
                                 }}
                                 title={f.description}
                                 className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition whitespace-nowrap cursor-pointer ${
@@ -5239,6 +5743,7 @@ export function SheetExtras({
                             const sahProps: SahPowerProps = {
                               ab,
                               sheet: ordemSheetData,
+                              progNex: ordemNex,
                               abilities,
                               inventory,
                               bonuses,
@@ -5253,6 +5758,13 @@ export function SheetExtras({
                                 onRoll(label, count, sides, modifier, undefined, undefined, undefined, extraDice ? { extraDice } : undefined),
                               onLoseSanity,
                               pvDamageTaken,
+                              onTakePvDamage,
+                              onUpdateInventory,
+                              conditions: ordemConditions,
+                              onRemoveCondition,
+                              onTranscend,
+                              vitalsNow,
+                              onAdjustVital,
                               onSpendResource,
                               onAddSceneEffect,
                               onUpdateSceneEffects,
@@ -5266,6 +5778,14 @@ export function SheetExtras({
                                 <SahCombatentePowerControls {...sahProps} />
                                 <SahEspecialistaPowerControls {...sahProps} />
                                 <SahOcultistaPowerControls {...sahProps} />
+                                <SahGeraisPowerControls {...sahProps} />
+                                <SahTrilhasPowerControls {...sahProps} onHealPv={onHealPv} />
+                                <SahParanormalPowerControls {...sahProps} />
+                                <SahSurvivorPowerControls
+                                  {...sahProps}
+                                  onSacrificePermanentVital={onSacrificePermanentVital}
+                                  onResetCicatrizadoSession={onResetCicatrizadoSession}
+                                />
                               </>
                             );
                           })()}
@@ -5915,6 +6435,7 @@ export function SheetExtras({
           <ItemCustomizationModal
             item={targetItem}
             compendiumEntries={compendiumEntries}
+            allowedSources={allowedSources}
             onClose={() => setCustomizingItemId(null)}
             onSave={(updatedItem) => {
               onUpdateInventory(
@@ -5951,7 +6472,7 @@ export function SheetExtras({
         <div className="flex flex-col gap-4">
           {inventoryFeedback && (
             <div className="bg-emerald-950/80 border border-emerald-600 text-emerald-200 px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2">
-              <span>{inventoryFeedback}</span>
+              <span>{vitalsNow?.pdActive ? toPdText(inventoryFeedback) : inventoryFeedback}</span>
               <button
                 type="button"
                 onClick={() => setInventoryFeedback('')}
@@ -6104,15 +6625,16 @@ export function SheetExtras({
                     system === 'ordem-paranormal'
                       ? getOrdemItemEffectiveCategory(item)
                       : item.category ?? 0;
-                  const effSlotsSingle =
-                    system === 'ordem-paranormal'
-                      ? getOrdemItemEffectiveSlots(item)
-                      : item.slots;
                   const qty = item.quantity || 1;
                   const effSlotsTotal =
-                    hasMochilaUtilidades && item.isUtilityBackpackItem
-                      ? Math.max(0, effSlotsSingle - 1) + effSlotsSingle * Math.max(0, qty - 1)
-                      : effSlotsSingle * qty;
+                    system === 'ordem-paranormal'
+                      ? getOrdemInventoryItemTotalSlots(
+                          item,
+                          inventory,
+                          ordemSheetData,
+                          abilities
+                        )
+                      : item.slots * qty;
                   const hasModsOrCurses =
                     (item.modifications?.length || 0) > 0 || (item.curses?.length || 0) > 0;
 
@@ -6265,6 +6787,14 @@ export function SheetExtras({
                                   <Icon name="sword" /> A Favorita (-{aniquiladorCatReduction} Cat.)
                                 </span>
                               )}
+                              {bonuses.suppressedWornItemIds.includes(item.id) && (
+                                <span
+                                  className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-950/90 text-red-200 border border-red-600/80"
+                                  title="Regra Limite de 4 Itens Vestidos (SaH, p. 43): ultrapassou 4 itens vestidos; bônus mecânicos bloqueados"
+                                >
+                                  <Icon name="warning" /> Sem efeito (&gt;4 vestidos)
+                                </span>
+                              )}
                             </div>
 
                             {/* Badges de Modificações, Maldições, Acessórios e Rituais Armazenados */}
@@ -6369,7 +6899,11 @@ export function SheetExtras({
                       {system === 'ordem-paranormal' && ordemSheetData && (
                         <InventoryItemActionBar
                           item={item}
+                          inventory={inventory}
+                          onUpdateInventory={onUpdateInventory}
+                          seriesRules={seriesRules}
                           ordemSheetData={ordemSheetData}
+                          progNex={ordemNex}
                           bonuses={bonuses}
                           abilities={abilities}
                           compendiumEntries={compendiumEntries}
@@ -6388,15 +6922,32 @@ export function SheetExtras({
                                 )
                               );
                             } else {
-                              onUpdateInventory(inventory.filter((i) => i.id !== id));
+                              const remainingInv = inventory.filter((i) => i.id !== id);
+                              onUpdateInventory(remainingInv);
+                              const targetNameLower = target.name.toLowerCase();
+                              const stillHasSameName = remainingInv.some(
+                                (i) => i.name.toLowerCase() === targetNameLower
+                              );
+                              onUpdateAttacks(
+                                attacks.filter(
+                                  (a) =>
+                                    a.linkedItemId !== id &&
+                                    (stillHasSameName || a.name.toLowerCase() !== targetNameLower)
+                                )
+                              );
                             }
                           }}
                           onOpenCustomize={(id) => setCustomizingItemId(id)}
                           onSpendResource={onSpendResource}
                           onHealPv={onHealPv}
                           onTakePvDamage={onTakePvDamage}
+                          onGrantTempHp={onGrantTempHp}
                           onGrantTempPe={onGrantTempPe}
                           onAddSceneEffect={onAddSceneEffect}
+                          onUpdateSceneEffects={onUpdateSceneEffects}
+                          onRemoveCondition={onRemoveCondition}
+                          onLoseSanity={onLoseSanity}
+                          onAdjustVital={onAdjustVital}
                           onFeedback={(msg) => setInventoryFeedback(msg)}
                           onRoll={onRoll}
                         />

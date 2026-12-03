@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ImageUploadField } from '../ImageUploadField';
 import {
   SystemId,
@@ -13,18 +13,42 @@ import {
   ThreatActionType,
   ThreatSpecialAbility,
   instantiateCampaignThreatFromTemplate,
+  formatOrdemDiceLabel,
+  matchesContentSourceFilter,
+  SAH_SOURCE_ID,
+  applyCampaignBestiaryImages,
+  adjustCreatureMentalDamageForPd,
+  type CampaignBestiaryImages,
 } from '@totalrpg/shared';
 
 import { Icon } from '../ui/Icon';
 import { ElementBadge, elementChoiceClasses } from '../ui/ElementBadge';
+import { ContentSourceFilterBar, SourceTagBadge } from '../ui/ContentSourceFilterBar';
+import {
+  BestiaryCreatureImageDialog,
+  SahThreatRulesReferenceBar,
+} from './BestiaryCreatureImageDialog';
+import {
+  SahEspectroGeneratorDialog,
+  EspectroSourceCharacter,
+} from './SahEspectroGeneratorDialog';
 interface BestiaryManagerProps {
   system: SystemId;
+  /** Mesa atual: o mestre troca imagens só desta mesa. */
+  campaignId?: string;
+  /** Imagens definidas pelo mestre só para esta mesa (sobrepõem a imagem padrão do admin). */
+  campaignBestiaryImages?: CampaignBestiaryImages | null;
+  isAdmin?: boolean;
+  allowedSources?: string[];
+  characters?: EspectroSourceCharacter[];
   threats: CampaignThreat[];
   compendiumEntries: CompendiumEntryData[];
   isSecretRoll: boolean;
   partyTotalNex?: number;
   activeProjectionId?: string | null;
+  determinationPoints?: boolean;
   onUpdateThreats: (next: CampaignThreat[]) => void;
+  onRefreshCompendium?: () => Promise<void> | void;
   onToggleProjection: (projection: MonitorProjection) => void;
   onRollDice: (
     characterName: string,
@@ -49,6 +73,7 @@ interface BestiaryManagerProps {
 
 function parseFormula(formula: string): { count: number; sides: number; modifier: number } {
   const clean = formula.toLowerCase().replace(/\s+/g, '');
+  if (/^\d+$/.test(clean)) return { count: Math.max(1, parseInt(clean, 10)), sides: 1, modifier: 0 };
   const match = clean.match(/^(\d+)d(\d+)([+-]\d+)?$/);
   if (!match) return { count: 1, sides: 6, modifier: 0 };
   return {
@@ -60,10 +85,7 @@ function parseFormula(formula: string): { count: number; sides: number; modifier
 
 function formatD20Pool(diceCount: number, bonus: number): string {
   const modStr = bonus > 0 ? `+${bonus}` : bonus < 0 ? `${bonus}` : '';
-  if (diceCount <= 0) {
-    return `${2 + Math.abs(diceCount)}d20 (menor)${modStr}`;
-  }
-  return `${diceCount}d20${modStr}`;
+  return `${formatOrdemDiceLabel(diceCount)}${modStr}`;
 }
 
 
@@ -108,18 +130,29 @@ function getEncounterDifficultyBadge(
 
 export function BestiaryManager({
   system,
+  campaignId,
+  campaignBestiaryImages,
+  isAdmin = false,
+  allowedSources,
+  characters = [],
   threats,
   compendiumEntries,
   isSecretRoll,
   partyTotalNex = 0,
   activeProjectionId,
+  determinationPoints = false,
   onUpdateThreats,
+  onRefreshCompendium,
   onToggleProjection,
   onRollDice,
   onSendThreatToCombatManual,
   onSendThreatBatchToCombat,
 }: BestiaryManagerProps) {
   const isOrdem = system === 'ordem-paranormal';
+  const isSahAllowed = useMemo(
+    () => matchesContentSourceFilter(SAH_SOURCE_ID, [], allowedSources, 'ordem-paranormal'),
+    [allowedSources]
+  );
 
   const [activeSubTab, setActiveSubTab] = useState<'catalog' | 'custom'>(
     isOrdem && threats.length === 0 ? 'catalog' : isOrdem ? 'catalog' : 'custom'
@@ -127,7 +160,9 @@ export function BestiaryManager({
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingThreatId, setEditingThreatId] = useState<string | null>(null);
 
-  // Filtros do Catálogo Oficial (Cap. 7)
+  // Filtros do Catálogo Oficial (Cap. 7 + Sobrevivendo ao Horror)
+  const [sourceFilter, setSourceFilter] = useState<string[]>([]);
+  const [onlyMissionThreats, setOnlyMissionThreats] = useState(false);
   const [catalogSearch, setCatalogSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState<'ALL' | OrdemBestiaryGroup>('ALL');
   const [realitySubFilter, setRealitySubFilter] = useState<string>('ALL');
@@ -138,6 +173,15 @@ export function BestiaryManager({
   const [expandedCatalogIds, setExpandedCatalogIds] = useState<Record<string, boolean>>({});
   const [catalogQtyById, setCatalogQtyById] = useState<Record<string, number>>({});
   const [savedFeedbackId, setSavedFeedbackId] = useState<string | null>(null);
+  const [imageDialogTemplate, setImageDialogTemplate] = useState<OrdemBestiaryTemplate | null>(null);
+  // Imagem padrão (admin) ajustada localmente logo após salvar, até o compêndio recarregar
+  const [localImageOverrides, setLocalImageOverrides] = useState<Record<string, string | null>>({});
+  // Imagens só desta mesa
+  const [tableImages, setTableImages] = useState<CampaignBestiaryImages>(campaignBestiaryImages || {});
+  useEffect(() => {
+    setTableImages(campaignBestiaryImages || {});
+  }, [campaignBestiaryImages]);
+  const [isEspectroGeneratorOpen, setIsEspectroGeneratorOpen] = useState(false);
 
   // Controles de Ameaças Salvas na Mesa
   const [manualInitInputs, setManualInitInputs] = useState<Record<string, number>>({});
@@ -202,18 +246,70 @@ export function BestiaryManager({
   const [newAbDmg, setNewAbDmg] = useState('');
   const [newAbDesc, setNewAbDesc] = useState('');
 
-  // Catálogo = 67 ameaças oficiais + edições e criaturas novas do Compêndio (aba Bestiário do Admin)
-  const catalogTemplates = useMemo(
-    () => buildOrdemBestiaryCatalog(compendiumEntries).map((c) => c.template),
-    [compendiumEntries]
+  // Catálogo = ameaças oficiais (Livro Base + SaH conforme allowedSources) + imagens e edições do Compêndio
+  // Imagem padrão de cada criatura (Bestiário do admin), antes das imagens próprias da mesa
+  const defaultImageById = useMemo(() => {
+    const map: Record<string, string | undefined> = {};
+    for (const c of buildOrdemBestiaryCatalog(compendiumEntries)) {
+      const override = localImageOverrides[c.template.id];
+      map[c.template.id] = override === undefined ? c.template.imageUrl : override || undefined;
+    }
+    return map;
+  }, [compendiumEntries, localImageOverrides]);
+
+  const allAllowedCatalogTemplates = useMemo(
+    () =>
+      applyCampaignBestiaryImages(
+        buildOrdemBestiaryCatalog(compendiumEntries).map((c) => ({
+          ...c.template,
+          imageUrl: defaultImageById[c.template.id],
+        })),
+        tableImages
+      ).filter((t) =>
+        matchesContentSourceFilter(t.sourceId, [], allowedSources, 'ordem-paranormal')
+      ),
+    [compendiumEntries, allowedSources, defaultImageById, tableImages]
   );
-  const groupCount = (g: string) => catalogTemplates.filter((t) => g === 'ALL' || t.group === g).length;
+
+  const catalogTemplates = useMemo(
+    () =>
+      allAllowedCatalogTemplates.filter((t) =>
+        matchesContentSourceFilter(t.sourceId, sourceFilter, allowedSources, 'ordem-paranormal')
+      ),
+    [allAllowedCatalogTemplates, sourceFilter, allowedSources]
+  );
+
+  const groupCount = (g: string) =>
+    catalogTemplates.filter((t) => (g === 'ALL' ? true : t.group === g)).length;
+  const missionThreatCount = useMemo(
+    () => catalogTemplates.filter((t) => Boolean(t.isMissionThreat)).length,
+    [catalogTemplates]
+  );
+  const realitySubGroups = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of catalogTemplates) {
+      if (t.group !== 'realidade') continue;
+      counts.set(t.subGroup, (counts.get(t.subGroup) || 0) + 1);
+    }
+    return Array.from(counts.entries()).map(([id, count]) => ({
+      id,
+      label: `${id} (${count})`,
+    }));
+  }, [catalogTemplates]);
+
+  const recentCreatureImages = useMemo(() => {
+    const urls = new Set<string>();
+    for (const t of threats) if (t.imageUrl) urls.add(t.imageUrl);
+    for (const t of allAllowedCatalogTemplates) if (t.imageUrl) urls.add(t.imageUrl);
+    return Array.from(urls).slice(0, 12);
+  }, [threats, allAllowedCatalogTemplates]);
 
   const filteredCatalog = useMemo(() => {
     if (!isOrdem) return [];
     const q = catalogSearch.trim().toLowerCase();
 
     return catalogTemplates.filter((tpl) => {
+      if (onlyMissionThreats && !tpl.isMissionThreat) return false;
       if (groupFilter !== 'ALL' && tpl.group !== groupFilter) return false;
       if (groupFilter === 'realidade' && realitySubFilter !== 'ALL') {
         if (tpl.subGroup !== realitySubFilter) return false;
@@ -231,6 +327,7 @@ export function BestiaryManager({
           tpl.element,
           ...tpl.secondaryElements,
           tpl.subGroup,
+          tpl.missionName || '',
           tpl.creatureType,
           tpl.size,
           tpl.resistances || '',
@@ -249,7 +346,7 @@ export function BestiaryManager({
       if (catalogSort === 'vd-desc') return b.vd - a.vd || a.name.localeCompare(b.name, 'pt-BR');
       return a.name.localeCompare(b.name, 'pt-BR');
     });
-  }, [isOrdem, catalogSearch, groupFilter, realitySubFilter, vdRangeFilter, catalogSort, catalogTemplates]);
+  }, [isOrdem, onlyMissionThreats, catalogSearch, groupFilter, realitySubFilter, vdRangeFilter, catalogSort, catalogTemplates]);
 
   function handleOpenCreateNew() {
     setEditingThreatId(null);
@@ -462,8 +559,16 @@ export function BestiaryManager({
     ]);
   }
 
+  function getEffectiveAtkFormula(atk: PreparedAttack): string {
+    const dt = (atk.damageType || '').toLowerCase();
+    const isMental = dt.includes('mental') || dt.includes('sanidade') || dt.includes('medo');
+    return determinationPoints && isMental
+      ? adjustCreatureMentalDamageForPd(atk.damageFormula)
+      : atk.damageFormula;
+  }
+
   function handleRollAttackDamage(actorName: string, atk: PreparedAttack) {
-    const dmg = parseFormula(atk.damageFormula);
+    const dmg = parseFormula(getEffectiveAtkFormula(atk));
     const extraDice = atk.extraDamage?.map((ed) => ({
       count: ed.count,
       sides: ed.sides,
@@ -538,7 +643,7 @@ export function BestiaryManager({
             onClick={() => handleRollAttackDamage(actorName, atk)}
             className="px-2.5 py-1 bg-zinc-950 hover:bg-red-700 text-red-400 hover:text-white border border-zinc-700 rounded-lg text-[11px] font-mono font-bold transition cursor-pointer"
           >
-            <Icon name="sangue" /> {atk.damageFormula}
+            <Icon name="sangue" /> {getEffectiveAtkFormula(atk)}
             {atk.damageType ? ` ${atk.damageType}` : ''}
             {extraLabel}
           </button>
@@ -548,7 +653,14 @@ export function BestiaryManager({
   }
 
   function renderSpecialAbilityCard(actorName: string, ab: ThreatSpecialAbility) {
-    const parsedDmg = ab.damageFormula ? parseFormula(ab.damageFormula) : null;
+    const abText = `${ab.name} ${ab.description}`.toLowerCase();
+    const isMentalAbility =
+      abText.includes('mental') || abText.includes('sanidade') || abText.includes('dano em san');
+    const effFormula =
+      ab.damageFormula && determinationPoints && isMentalAbility
+        ? adjustCreatureMentalDamageForPd(ab.damageFormula)
+        : ab.damageFormula;
+    const parsedDmg = effFormula ? parseFormula(effFormula) : null;
     return (
       <div
         key={ab.id}
@@ -566,14 +678,14 @@ export function BestiaryManager({
             <strong className="text-xs font-bold text-white">{ab.name}</strong>
           </div>
 
-          {ab.damageFormula && parsedDmg && (
+          {effFormula && parsedDmg && (
             <button
               type="button"
               onClick={() =>
                 onRollDice(
                   actorName,
                   system,
-                  `${ab.name} (${actorName})`,
+                  `${ab.name} (${actorName})${effFormula !== ab.damageFormula ? ' [PD]' : ''}`,
                   parsedDmg.count,
                   parsedDmg.sides,
                   parsedDmg.modifier,
@@ -582,7 +694,8 @@ export function BestiaryManager({
               }
               className="px-2 py-0.5 bg-zinc-950 hover:bg-red-700 text-red-300 hover:text-white border border-red-800/70 rounded text-[11px] font-mono font-bold transition cursor-pointer"
             >
-              <Icon name="d20" /> Rolar {ab.damageFormula}
+              <Icon name="d20" /> Rolar {effFormula}
+              {effFormula !== ab.damageFormula ? ` (orig. ${ab.damageFormula})` : ''}
             </button>
           )}
         </div>
@@ -601,7 +714,7 @@ export function BestiaryManager({
               <Icon name="ghost" /> Bestiário Oficial & Ameaças da Mesa
             </h3>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Consulte as criaturas e NPCs do Cap. 7, envie múltiplas instâncias em 1 clique para o combate ou customize suas próprias ameaças.
+              Consulte as criaturas e NPCs oficiais, adicione imagens/tokens às criaturas do catálogo, envie instâncias em 1 clique ao combate ou customize ameaças.
             </p>
           </div>
 
@@ -609,11 +722,22 @@ export function BestiaryManager({
             {isOrdem && partyTotalNex > 0 && (
               <div
                 className="px-3 py-1.5 bg-zinc-950 border border-amber-700/50 rounded-xl text-xs font-mono text-zinc-300"
-                title="Soma do NEX de todos os personagens da campanha — compare com o VD das ameaças (Cap. 7)"
+                title="Soma do NEX de todos os personagens da campanha — compare com o VD das ameaças"
               >
                 <Icon name="scroll" /> NEX Total do Grupo:{' '}
                 <strong className="text-amber-400 font-extrabold">{partyTotalNex}</strong>
               </div>
+            )}
+
+            {isOrdem && isSahAllowed && (
+              <button
+                type="button"
+                onClick={() => setIsEspectroGeneratorOpen(true)}
+                className="px-3.5 py-2 bg-purple-800 hover:bg-purple-700 text-white rounded-xl text-xs font-extrabold transition cursor-pointer shadow"
+                title="Gerar Espectro Inesquecido escalonado a partir de um Marcado (SaH, p. 131–133)"
+              >
+                <Icon name="sparkles" /> + Espectro Inesquecido
+              </button>
             )}
 
             <button
@@ -1228,6 +1352,14 @@ export function BestiaryManager({
         <div className="flex flex-col gap-4">
           {/* BARRA DE BUSCA E FILTROS */}
           <div className="bg-zinc-950 border border-zinc-800 rounded-2xl p-4 flex flex-col gap-3">
+            <ContentSourceFilterBar
+              system={system}
+              selectedSources={sourceFilter}
+              onChange={setSourceFilter}
+              allowedSources={allowedSources}
+              compact
+            />
+
             <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
               <div className="md:col-span-6">
                 <input
@@ -1297,17 +1429,26 @@ export function BestiaryManager({
                   {pill.label}
                 </button>
               ))}
+              {missionThreatCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setOnlyMissionThreats((v) => !v)}
+                  aria-pressed={onlyMissionThreats}
+                  className={`px-3 py-1.5 rounded-full text-sm font-medium flex items-center gap-1.5 border cursor-pointer ${
+                    onlyMissionThreats
+                      ? 'bg-amber-700/40 text-amber-200 border-amber-500'
+                      : 'bg-transparent text-zinc-400 border-zinc-800 hover:text-zinc-100 hover:border-zinc-600'
+                  }`}
+                >
+                  <Icon name="scroll" size={14} />
+                  Ameaças de Missão ({missionThreatCount})
+                </button>
+              )}
             </div>
 
             {groupFilter === 'realidade' && (
               <div className="flex flex-wrap gap-1.5 pt-1 border-t border-zinc-800/80">
-                {[
-                  { id: 'ALL', label: 'Todos da Realidade' },
-                  { id: 'Criminosos & Mercenários', label: 'Criminosos & Mercenários (5)' },
-                  { id: 'Cultistas', label: 'Cultistas (3)' },
-                  { id: 'Forças da Lei', label: 'Forças da Lei (3)' },
-                  { id: 'Animais', label: 'Animais (7)' },
-                ].map((sub) => (
+                {[{ id: 'ALL', label: 'Todos da Realidade' }, ...realitySubGroups].map((sub) => (
                   <button
                     key={sub.id}
                     type="button"
@@ -1325,6 +1466,8 @@ export function BestiaryManager({
             )}
           </div>
 
+          {isSahAllowed && <SahThreatRulesReferenceBar />}
+
           {filteredCatalog.length === 0 ? (
             <div className="bg-zinc-950/60 border border-dashed border-zinc-800 rounded-xl p-8 text-center">
               <p className="text-xs text-zinc-400">
@@ -1337,6 +1480,15 @@ export function BestiaryManager({
                 const isExpanded = Boolean(expandedCatalogIds[tpl.id]);
                 const qty = catalogQtyById[tpl.id] || 1;
                 const diffBadge = getEncounterDifficultyBadge(tpl.vd, partyTotalNex);
+                const isProjected = activeProjectionId === tpl.id;
+                const effectivePresenceFormula = tpl.disturbingPresence
+                  ? determinationPoints
+                    ? adjustCreatureMentalDamageForPd(tpl.disturbingPresence.mentalDamage)
+                    : tpl.disturbingPresence.mentalDamage
+                  : null;
+                const parsedPresenceDmg = effectivePresenceFormula
+                  ? parseFormula(effectivePresenceFormula)
+                  : null;
 
                 return (
                   <div
@@ -1345,56 +1497,135 @@ export function BestiaryManager({
                   >
                     <div className="flex flex-col gap-2.5">
                       {/* TOPO DO CARD */}
-                      <div className="flex justify-between items-start gap-2 border-b border-zinc-800/80 pb-2.5">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                            <span className="px-2 py-0.5 rounded-md bg-red-950 text-red-200 border border-red-700/80 font-mono text-[11px] font-extrabold">
-                              VD {tpl.vd}
-                            </span>
-                            <ElementBadge element={tpl.element} />
-                            {tpl.secondaryElements.map((sec) => (
-                              <ElementBadge key={sec} element={sec}>
-                                +{sec}
-                              </ElementBadge>
-                            ))}
-                            {tpl.hasEnigmaOfFear && (
-                              <ElementBadge element="Medo" showIcon={false}>
-                                <Icon name="puzzle" size={12} /> Enigma de Medo
-                              </ElementBadge>
+                      <div className="flex justify-between items-start gap-3 border-b border-zinc-800/80 pb-2.5">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => setImageDialogTemplate(tpl)}
+                            title={
+                              tpl.imageUrl
+                                ? `Alterar imagem de ${tpl.name}`
+                                : `Adicionar imagem a ${tpl.name}`
+                            }
+                            className="group relative shrink-0 cursor-pointer rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                          >
+                            {tpl.imageUrl ? (
+                              <>
+                                <img
+                                  src={tpl.imageUrl}
+                                  alt={tpl.name}
+                                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-red-700/80 bg-zinc-900 shadow-lg"
+                                />
+                                <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md bg-zinc-950/90 border border-zinc-700 text-[10px] text-amber-300 opacity-0 group-hover:opacity-100 transition">
+                                  <Icon name="pencil" size={11} />
+                                </span>
+                              </>
+                            ) : (
+                              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border border-dashed border-zinc-700 hover:border-amber-500/80 bg-zinc-900/70 flex flex-col items-center justify-center gap-0.5 text-zinc-500 hover:text-amber-300 transition">
+                                <Icon name="plus" size={14} />
+                                <span className="text-[9px] font-bold uppercase tracking-tight">
+                                  Foto
+                                </span>
+                              </div>
                             )}
-                            {diffBadge && (
-                              <span
-                                className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${diffBadge.className}`}
-                              >
-                                {diffBadge.label}
-                              </span>
-                            )}
-                          </div>
+                          </button>
 
-                          <h4 className="text-xl trpg-display text-zinc-100 leading-tight">
-                            {tpl.name}
-                          </h4>
-                          <span className="text-[11px] text-zinc-400">
-                            {tpl.creatureType} • {tpl.size} • {tpl.subGroup}
-                          </span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                              <span className="px-2 py-0.5 rounded-md bg-red-950 text-red-200 border border-red-700/80 font-mono text-[11px] font-extrabold">
+                                VD {tpl.vd}
+                              </span>
+                              <ElementBadge element={tpl.element} />
+                              {tpl.secondaryElements.map((sec) => (
+                                <ElementBadge key={sec} element={sec}>
+                                  +{sec}
+                                </ElementBadge>
+                              ))}
+                              <SourceTagBadge
+                                sourceId={tpl.sourceId || 'ordem-base'}
+                                system={system}
+                              />
+                              {tpl.isMissionThreat && (
+                                <span className="px-2 py-0.5 rounded-md bg-amber-950/70 text-amber-200 border border-amber-700/60 text-[10px] font-bold">
+                                  Missão{tpl.missionName ? `: ${tpl.missionName}` : ''}
+                                </span>
+                              )}
+                              {tpl.hasEnigmaOfFear && (
+                                <ElementBadge element="Medo" showIcon={false}>
+                                  <Icon name="puzzle" size={12} /> Enigma de Medo
+                                </ElementBadge>
+                              )}
+                              {diffBadge && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${diffBadge.className}`}
+                                >
+                                  {diffBadge.label}
+                                </span>
+                              )}
+                            </div>
+
+                            <h4 className="text-xl trpg-display text-zinc-100 leading-tight">
+                              {tpl.name}
+                            </h4>
+                            <span className="text-[11px] text-zinc-400">
+                              {tpl.creatureType} • {tpl.size} • {tpl.subGroup}
+                            </span>
+                          </div>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedCatalogIds((prev) => ({
-                              ...prev,
-                              [tpl.id]: !prev[tpl.id],
-                            }))
-                          }
-                          className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer shrink-0 ${
-                            isExpanded
-                              ? 'bg-amber-600 text-white border-amber-400'
-                              : 'bg-zinc-900 hover:bg-zinc-800 text-amber-400 border-zinc-700'
-                          }`}
-                        >
-                          {isExpanded ? 'Recolher' : 'Ver Ficha'}
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setImageDialogTemplate(tpl)}
+                            className="px-2 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-amber-300 border border-zinc-700 rounded-xl text-xs font-bold transition cursor-pointer"
+                            title={
+                              tpl.imageUrl
+                                ? `Alterar ou remover imagem de ${tpl.name}`
+                                : `Adicionar imagem a ${tpl.name}`
+                            }
+                          >
+                            <Icon name="pencil" size={13} />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onToggleProjection({
+                                type: 'threat',
+                                id: tpl.id,
+                                title: tpl.name,
+                                subtitle: `Ameaça de ${tpl.element}`,
+                                description: tpl.description,
+                                imageUrl: tpl.imageUrl,
+                              })
+                            }
+                            className={`px-2 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+                              isProjected
+                                ? 'bg-amber-500 text-zinc-950 shadow'
+                                : 'bg-zinc-900 hover:bg-amber-600 text-amber-400 hover:text-white border border-zinc-700'
+                            }`}
+                            title="Projetar criatura no 2º Monitor"
+                          >
+                            {isProjected ? 'Na TV' : 'TV'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedCatalogIds((prev) => ({
+                                ...prev,
+                                [tpl.id]: !prev[tpl.id],
+                              }))
+                            }
+                            className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                              isExpanded
+                                ? 'bg-amber-600 text-white border-amber-400'
+                                : 'bg-zinc-900 hover:bg-zinc-800 text-amber-400 border-zinc-700'
+                            }`}
+                          >
+                            {isExpanded ? 'Recolher' : 'Ver Ficha'}
+                          </button>
+                        </div>
                       </div>
 
                       {/* RESUMO TÁTICO */}
@@ -1405,6 +1636,9 @@ export function BestiaryManager({
                             (Mach. {tpl.machucadoHp})
                           </span>
                         </span>
+                        {tpl.peMax !== undefined && (
+                          <span className="text-sky-300 font-bold">PE: {tpl.peMax}</span>
+                        )}
                         <span className="text-amber-400 font-bold">
                           <Icon name="shield" /> DEF: {tpl.defense > 0 ? tpl.defense : '—'}
                         </span>
@@ -1413,6 +1647,42 @@ export function BestiaryManager({
                         </span>
                         <span className="text-zinc-400"><Icon name="footprints" /> {tpl.displacement}</span>
                       </div>
+
+                      {tpl.disturbingPresence && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-purple-950/25 border border-purple-800/50 rounded-xl px-2.5 py-1.5 text-[11px]">
+                          <span className="text-purple-200">
+                            <strong>Presença Perturbadora:</strong> DT {tpl.disturbingPresence.dt} •{' '}
+                            {effectivePresenceFormula || tpl.disturbingPresence.mentalDamage}{' '}
+                            {determinationPoints ? 'PD (mental)' : 'mental'}
+                            {determinationPoints &&
+                            effectivePresenceFormula !== tpl.disturbingPresence.mentalDamage
+                              ? ` [base ${tpl.disturbingPresence.mentalDamage}]`
+                              : ''}
+                            {tpl.disturbingPresence.immuneNex
+                              ? ` • NEX ${tpl.disturbingPresence.immuneNex}%+ imune`
+                              : ''}
+                          </span>
+                          {parsedPresenceDmg && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onRollDice(
+                                  tpl.name,
+                                  system,
+                                  `Presença Perturbadora (DT ${tpl.disturbingPresence!.dt})`,
+                                  parsedPresenceDmg.count,
+                                  parsedPresenceDmg.sides,
+                                  parsedPresenceDmg.modifier,
+                                  isSecretRoll
+                                )
+                              }
+                              className="px-2 py-0.5 rounded bg-zinc-950 hover:bg-purple-700 text-purple-300 hover:text-white border border-purple-700/70 font-mono font-bold cursor-pointer"
+                            >
+                              Rolar {effectivePresenceFormula || tpl.disturbingPresence.mentalDamage}
+                            </button>
+                          )}
+                        </div>
+                      )}
 
                       {/* DEFESAS PASSIVAS (RD / IMUNIDADES / VULNERABILIDADES) */}
                       {(tpl.resistances || tpl.immunities || tpl.vulnerabilities) && (
@@ -1583,6 +1853,17 @@ export function BestiaryManager({
                         <Icon name="swords" /> Enviar {qty > 1 ? `${qty}x ` : ''}ao Combate
                       </button>
 
+                      {tpl.id === 'sah-thr-espectro-inesquecido' && (
+                        <button
+                          type="button"
+                          onClick={() => setIsEspectroGeneratorOpen(true)}
+                          className="px-3 py-2 rounded-xl text-xs font-bold bg-purple-900/80 hover:bg-purple-700 text-purple-100 border border-purple-600 transition cursor-pointer"
+                          title="Gerar versão sob medida a partir de um Marcado (VD = 4 × NEX)"
+                        >
+                          <Icon name="sparkles" /> Gerar p/ Marcado
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => handleSaveTemplateToCampaign(tpl)}
@@ -1673,6 +1954,9 @@ export function BestiaryManager({
                               <span className="text-red-400 font-bold">
                                 <Icon name="heart" /> PV: {threat.hpMax} (Mach. {Math.floor(threat.hpMax / 2)})
                               </span>
+                              {threat.peMax !== undefined && (
+                                <span className="text-sky-300 font-bold">PE: {threat.peMax}</span>
+                              )}
                               <span className="text-amber-400 font-bold">
                                 <Icon name="shield" /> DEF: {threat.defense}
                               </span>
@@ -1956,6 +2240,56 @@ export function BestiaryManager({
           )}
         </>
       )}
+
+      <BestiaryCreatureImageDialog
+        template={imageDialogTemplate}
+        campaignId={campaignId}
+        isAdmin={isAdmin}
+        defaultImageUrl={imageDialogTemplate ? defaultImageById[imageDialogTemplate.id] : undefined}
+        tableImageUrl={imageDialogTemplate ? tableImages[imageDialogTemplate.id] : undefined}
+        recentImages={recentCreatureImages}
+        onClose={() => setImageDialogTemplate(null)}
+        onSaved={async (templateId, newImageUrl, scope) => {
+          let nextDefault: string | undefined = defaultImageById[templateId];
+          let nextTable: string | undefined = tableImages[templateId];
+          if (scope === 'table') {
+            setTableImages((prev) => {
+              const next = { ...prev };
+              if (newImageUrl) next[templateId] = newImageUrl;
+              else delete next[templateId];
+              return next;
+            });
+            nextTable = newImageUrl;
+          } else {
+            setLocalImageOverrides((prev) => ({ ...prev, [templateId]: newImageUrl || null }));
+            nextDefault = newImageUrl;
+          }
+          // Cópias desta mesa acompanham a imagem que a mesa passa a ver
+          const effective = nextTable || nextDefault;
+          if (threats.some((t) => t.templateId === templateId)) {
+            onUpdateThreats(
+              threats.map((t) =>
+                t.templateId === templateId ? { ...t, imageUrl: effective } : t
+              )
+            );
+          }
+          if (scope === 'default') await onRefreshCompendium?.();
+        }}
+      />
+
+      <SahEspectroGeneratorDialog
+        open={isEspectroGeneratorOpen}
+        characters={characters}
+        onClose={() => setIsEspectroGeneratorOpen(false)}
+        onCreateThreat={(generated, mode) => {
+          onUpdateThreats([...threats, generated]);
+          if (mode === 'combat') {
+            onSendThreatBatchToCombat(generated, 1, 'roll');
+          } else {
+            setActiveSubTab('custom');
+          }
+        }}
+      />
     </div>
   );
 }

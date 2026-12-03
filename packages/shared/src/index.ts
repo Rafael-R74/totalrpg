@@ -10,6 +10,19 @@ export * from './ordemBestiaryData';
 export * from './contentPack';
 export * from './contentSources';
 export * from './sahRules';
+export * from './nexProgression';
+export * from './sahParanormalData';
+export * from './sahRitualsData';
+export * from './sahEquipmentData';
+export * from './sahSurvivor';
+export * from './sahBestiaryData';
+export * from './sahSceneTables';
+export * from './sahFieldCrafting';
+export * from './seriesRules';
+export * from './sahSeriesRulesMechanics';
+export * from './sahSeriesRulesE2';
+export * from './sahSeriesRulesE3';
+export * from './sahPatentEvolution';
 // Sistemas de RPG suportados
 export type SystemId = 'tormenta20' | 'ordem-paranormal' | 'duna';
 
@@ -114,6 +127,11 @@ export interface RPGItem {
   sourceId?: string;               // Livro/suplemento de origem do item
   isParanormalInvention?: boolean; // Inventor Paranormal — Invento Paranormal (Cat. 0, 1 espaço)
   jammed?: boolean;                // Invento Paranormal enguiçado até manutenção no interlúdio
+  isImprovised?: boolean;          // Fabricação em Campo (SaH, p. 94) — dura apenas 1 cena
+  currentAmmo?: number;            // Contagem de Munição (OPRPG p. 174): balas na arma ou no pacote aberto (1..20)
+  fastLoaderCharges?: number;      // Carregador Rápido em bestas/balestras (até 5 recargas livres)
+  batteryDie?: 12 | 10 | 8 | 6 | 4 | 0; // Duração de Baterias (SaH p. 39): d12..d4 ou 0 (esgotada)
+  batteryPotenteHalfStep?: boolean;     // Bateria Potente (SaH p. 39): desce o dado a cada 2 cenas de uso
   modifiers?: RuleModifier[];
 }
 
@@ -144,9 +162,16 @@ export interface SegurarGatilhoPayload {
   dieSides: number;
   hasAtaqueEspecial: boolean;
   maxAeTotalBonus: number;
+  /** Evolução por Patentes: cada +5 custa 1 PD (sem o 1 a mais da regra por NEX). */
+  aePatentCost?: boolean;
+  /** A ficha usa Pontos de Determinação: a janela fala em PD. */
+  usesPd?: boolean;
   aeMult: number;
   peTurnLimit: number;
   maximizeCritDamage?: boolean;
+  linkedItemId?: string;
+  ammoCountingActive?: boolean;
+  remainingAmmoAfterShot?: number;
   tecnicaSecretaCost?: number;
   tecnicaSecretaAttackSuffix?: string;
   tecnicaSecretaDamageSuffix?: string;
@@ -165,6 +190,7 @@ export interface RitualEffectRollPayload {
   effectLabel?: string;
   maximizeEffect?: boolean;
   appliedSceneSummary?: string;
+  determinationPoints?: boolean;
 }
 
 // Payload de dano vinculado a uma rolagem de acerto de arma (para botão direto de Dano / Dano Crítico no modal)
@@ -289,6 +315,17 @@ export interface CharacterLivePatch {
   dyingTurns?: number;
   /** Momento da morte (timestamp) ou null se vivo */
   deathAt?: number | null;
+  /** Pontos de Determinação (SaH p. 104) */
+  pdCurrent?: number;
+  tempPd?: number;
+  tempPdMax?: number;
+  pdMentalState?: import('./sahSeriesRulesE2').OrdemPdMentalState;
+  /** Ferimentos Debilitantes (SaH p. 105) e Lesões Permanentes (OPRPG p. 174) */
+  debilitatingInjuries?: import('./sahSeriesRulesE2').OrdemDebilitatingInjury[];
+  permanentLesoes?: import('./sahSeriesRulesE2').OrdemPermanentLesao[];
+  lesaoCheckPending?: boolean;
+  lesaoCheckedInScene?: boolean;
+  prestigePoints?: number;
   patchTimestamp: number;
 }
 
@@ -483,6 +520,8 @@ export interface SheetPermissions {
   allowEditAbilities: boolean;
   allowEditAttributes: boolean;
   allowTrade: boolean;
+  allowedSources?: string[] | null;
+  seriesRules?: import('./seriesRules').OrdemSeriesRules | null;
 }
 
 // Estrutura específica de ficha: Ordem Paranormal
@@ -516,6 +555,8 @@ export interface SceneEffect {
   recurringAction?: string;
   isSustainedRitual?: boolean;
   ritualId?: string;
+  /** Cenas de Horror: rodadas restantes (o "Próxima rodada" do Diretor desconta e remove em 0) */
+  roundsLeft?: number;
   usesOcultismoManeuver?: boolean;
 }
 
@@ -553,10 +594,18 @@ export interface OrdemOriginMeta {
 
 export interface OrdemSheetData {
   origin: string;
-  characterClass: 'combatente' | 'especialista' | 'ocultista' | 'mundano';
+  characterClass: 'combatente' | 'especialista' | 'ocultista' | 'mundano' | 'sobrevivente';
   nex: number;
   patent: string;
   trail?: string;
+  survivorStage?: 1 | 2 | 3 | 4 | 5;
+  survivorTrail?: 'durao' | 'esperto' | 'esoterico';
+  recruitedFromSurvivorStage?: 1 | 2 | 3 | 4 | 5;
+  entendidoSkills?: string[];
+  cicatrizadoElement?: OrdemElement;
+  cicatrizadoUsedInSession?: boolean;
+  permanentPvSacrificed?: number;
+  permanentPeSacrificed?: number;
   prestigePoints?: number;
   affinity?: string;
   peritoSkills?: string[];
@@ -565,11 +614,43 @@ export interface OrdemSheetData {
   workToolWeaponName?: string;
   sangueFerventeAttr?: 'for' | 'agi';
   useSeparateNexAndLevel?: boolean;
+  level?: number;                   // Nível de Experiência (1–20) sob NEX & Experiência (SaH p. 98)
+  usePatentEvolution?: boolean;     // Evolução por Patentes no Cofre Livre (SaH p. 108)
+  eliteTrailPowerNex?: 65 | 99;     // Agente de Elite: escolha entre 3ª (65%) ou 4ª (99%) hab. da trilha
+  ocultistaInitialSkillChoice?: 'ocultismo' | 'vontade';
+  nexProgElement?: import('./nexProgression').NexProgressionElement; // Elemento de Progressão de NEX (50%+)
+  nexProgChoices?: { pen25?: string; attr35?: string; pen35?: string }; // Escolhas gerais (25%/35%)
+  nexTranscendedMilestones?: number[]; // Marcos de NEX (25,35,50,60,75,90) nos quais realizou Transcender
+  possessionPoints?: number;        // Possuído (SaH): Pontos de Possessão atuais
+  monstruosoElement?: string;       // Monstruoso (SaH): elemento escolhido no NEX 10%
+  craftSpecialties?: import('./sahFieldCrafting').SahCraftProfession[];
+  pendingCraftProject?: import('./sahFieldCrafting').SahPendingCraftProject | null;
   originMeta?: OrdemOriginMeta;
   tempHp?: number;
   tempHpMax?: number;
   tempPe?: number;
   tempPeMax?: number;
+  pdCurrent?: number;
+  pdMaxOverride?: number | null;
+  tempPd?: number;
+  tempPdMax?: number;
+  pdMentalState?: import('./sahSeriesRulesE2').OrdemPdMentalState;
+  debilitatingInjuries?: import('./sahSeriesRulesE2').OrdemDebilitatingInjury[];
+  permanentLesoes?: import('./sahSeriesRulesE2').OrdemPermanentLesao[];
+  lesaoCheckPending?: boolean;
+  lesaoCheckedInScene?: boolean;
+  /** Interlúdio (id ou 'manual') em que a ação de Medicina contra ferimentos já foi usada */
+  interludeMedicineUsedKey?: string | null;
+  ageBracket?: import('./sahSeriesRulesE3').OrdemAgeBracketId;
+  ageDisadvantages?: string[];
+  ageOriginBenefitFilter?: { keepSkillIds?: string[]; keepOriginPower?: boolean };
+  tattooedRitualId?: string;
+  /** Aprendizado em Campo: ações de estudo já usadas neste interlúdio */
+  fieldStudy?: { key: string; count: number } | null;
+  preparedRituals?: import('./sahSeriesRulesE3').OrdemPreparedRitualEntry[];
+  complexCastProgress?: import('./sahSeriesRulesE3').OrdemComplexCastProgress | null;
+  nonLethalMadnessEffect?: import('./sahSeriesRulesE3').OrdemNonLethalMadnessState | null;
+  narrativeActionComplexity?: import('./sahSeriesRulesE3').NarrativeActionComplexity;
   sceneEffects?: SceneEffect[];
   displacement: number;
   attributes: OrdemAttributes;
@@ -655,6 +736,13 @@ export interface CharacterAbility {
   damageFormula?: string;
   element?: string;
   chosenElement?: string;
+  chosenSkill?: string;      // Foco em Perícia (Geral, SaH): perícia escolhida
+  ritualActive?: boolean;    // Monstruoso (SaH): etapa ritualística do dia executada
+  /** Progressão de NEX (SaH p. 100): escolhas das alterações gerais (25%: perícia -5; 35%: atributo nos PE e perícia -5) */
+  nexProgChoices?: { pen25?: string; attr35?: string; pen35?: string };
+  trackedTarget?: string;    // Caçador (SaH): ser/tipo estudado ou presa
+  trackedCount?: number;     // Caçador (SaH): pistas reunidas (+1 cada)
+  trainingGranted?: boolean; // Poder geral "treina ou +2": true = treinou a perícia; false = recebeu +2
   hasAffinityUpgrade?: boolean;
   isFavoriteRitual?: boolean; // Ocultista — Ritual Predileto (-1 PE)
   isGrimoireRitual?: boolean; // Graduado — Grimório Ritualístico
@@ -677,7 +765,8 @@ export type ModifierTargetType =
   | 'attack_bonus'   // Soma no acerto de ataques
   | 'damage_bonus'   // Soma no dano de ataques
   | 'load_limit'     // Altera espaços máximos da mochila
-  | 'ritual_dt';     // Soma na DT para resistir aos rituais (ex.: Traçado Conjuratório)
+  | 'ritual_dt'      // Soma na DT para resistir aos rituais (ex.: Traçado Conjuratório)
+  | 'displacement';  // Soma no deslocamento em metros (ex.: Atlético)
 
 export interface RuleModifier {
   id: string;
@@ -685,6 +774,7 @@ export interface RuleModifier {
   targetKey: string; // Ex: 'luta', 'pv', 'for', 'all', 'defense'
   value: number;     // Ex: +2, -2, +5
   scaleWithLevel?: boolean; // Se true, multiplica o valor pelo Nível (T20) ou escalona por NEX (Ordem)
+  scaleEvery?: number;      // Com scaleWithLevel: aplica 1x a cada N graus (ex.: 2 = a cada 10% de NEX)
 }
 
 export interface CompendiumEntryData {
@@ -716,6 +806,9 @@ export interface CompendiumEntryData {
     uses?: number;          // Cargas padrão (Spray de Pimenta = 2, Taser = 2, etc.)
     sourceId?: string;      // Livro/suplemento de origem (ex.: 'ordem-base', 'sobrevivendo-ao-horror')
     requiresElementChoice?: boolean; // Item escolhe o elemento ao ser adicionado (ex.: Catalisador Ritualístico)
+    isGeneralPower?: boolean;        // Poder geral (SaH p. 33): disponível para todas as classes
+    grantsSkillTraining?: string;    // Poder geral: treina a perícia ou dá +2 se já for treinado
+    ammoCapacity?: number;           // Capacidade de munição sob Contagem de Munição (OPRPG p. 174)
   };
 }
 
@@ -734,6 +827,12 @@ export interface ActiveCondition {
   name: string;
   description: string;
   modifiers: RuleModifier[];
+  /** Cenas de Horror: rodadas restantes (o "Próxima rodada" do Diretor desconta e remove em 0) */
+  roundsLeft?: number;
+  /** Condição aplicada quando as rodadas terminam (ex.: Paralisado → Abalado) */
+  thenConditionName?: string;
+  /** Sai junto com o "Encerrar cena" (condições vindas das tabelas de Cenas de Horror) */
+  endsWithScene?: boolean;
 }
 
 // 16. Estruturas de Ameaças da Mesa, Mercadores e Post-its Flutuantes
@@ -760,9 +859,16 @@ export interface ThreatSpecialAbility {
   damageFormula?: string;
 }
 
+export interface ThreatDisturbingPresence {
+  dt: number;
+  mentalDamage: string;
+  immuneNex?: number;
+}
+
 export interface CampaignThreat {
   id: string;
   templateId?: string;
+  sourceId?: string;
   name: string;
   system: SystemId;
   vd?: number;
@@ -776,11 +882,13 @@ export interface CampaignThreat {
   resistances?: string;
   immunities?: string;
   vulnerabilities?: string;
+  disturbingPresence?: ThreatDisturbingPresence;
   enigmaOfFear?: string;
   enigmaSolved?: boolean;
   specialAbilities?: ThreatSpecialAbility[];
   imageUrl?: string;
   hpMax: number;
+  peMax?: number;
   defense: number;
   initiativeDice: number;
   initiativeBonus: number;
@@ -788,6 +896,8 @@ export interface CampaignThreat {
   skills: ThreatSkill[];
   attacks: PreparedAttack[];
   description: string;
+  isMissionThreat?: boolean;
+  missionName?: string;
 }
 
 export interface MerchantStockItem {
@@ -831,6 +941,47 @@ export interface MonitorProjection {
   imageUrl?: string;
 }
 
+export type HorrorSceneMode = 'none' | 'investigation' | 'chase' | 'stealth' | 'fear';
+
+export interface HorrorChaseScore {
+  successes: number;
+  failures: number;
+}
+
+export interface HorrorStealthScore {
+  visibility: number;
+  advances: number;
+}
+
+export interface HorrorSceneState {
+  activeMode: HorrorSceneMode;
+  showOnMonitor: boolean;
+  /** Opção manual do mestre: vincula intensidade da vinheta às falhas/visibilidade (desligada por padrão) */
+  linkVignetteToTension: boolean;
+  investigation: {
+    label: string;
+    roundsRemaining: number;
+    roundsTotal: number;
+  };
+  chase: {
+    label: string;
+    role: 'prey' | 'hunter';
+    trackingMode: 'group' | 'individual';
+    targetSuccesses: number;
+    maxFailures: number;
+    groupScore: HorrorChaseScore;
+    perCharacter: Record<string, HorrorChaseScore>;
+  };
+  stealth: {
+    label: string;
+    trackingMode: 'group' | 'individual';
+    groupThreshold: number;
+    targetAdvances: number;
+    groupScore: HorrorStealthScore;
+    perCharacter: Record<string, HorrorStealthScore>;
+  };
+}
+
 export interface MonitorDirectorState {
   showCombatTracker: boolean;
   enemyHpVisibility: 'narrative' | 'exact' | 'hidden';
@@ -848,6 +999,23 @@ export interface MonitorDirectorState {
   activeSceneId?: string | null;
   /** Paleta da ambientação ativa (id de paleta do tema); null = paleta padrão da mesa */
   scenePalette?: string | null;
+  /** Efeitos animados sobre a TV (névoa, chuva, vinheta...); null/ausente = nenhum */
+  atmosphere?: MonitorAtmosphere | null;
+  /** Estado ativo do Diretor de Cenas de Horror (Investigação, Perseguição, Furtividade) */
+  horrorScene?: HorrorSceneState | null;
+}
+
+export type MonitorFogTint = 'gray' | 'green' | 'red' | 'purple';
+
+/** Cada efeito vai de 0 (desligado) a 100 (máximo). */
+export interface MonitorAtmosphere {
+  fog?: { intensity: number; tint: MonitorFogTint } | null;
+  rain?: { intensity: number; lightning: boolean } | null;
+  vignette?: { intensity: number; tint: 'dark' | 'red'; pulse: boolean } | null;
+  /** Sigilos de Conhecimento (fonte do pack local), na cor do elemento */
+  signs?: { intensity: number } | null;
+  static?: { intensity: number } | null;
+  particles?: { intensity: number; kind: 'ash' | 'snow' } | null;
 }
 
 export interface MonitorScenePreset {
@@ -856,4 +1024,6 @@ export interface MonitorScenePreset {
   subtitle: string;
   backgroundUrl: string;
   palette: string | null;
+  /** Efeitos guardados com a ambientação; ausente = a ambientação não mexe nos efeitos */
+  atmosphere?: MonitorAtmosphere | null;
 }

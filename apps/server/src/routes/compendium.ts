@@ -5,7 +5,9 @@ import { authMiddleware, AuthenticatedRequest } from '../middlewares/authMiddlew
 import { IS_PRODUCTION } from '../config';
 import {
   ORDEM_COMPENDIUM_ENTRIES,
+  ORDEM_RENAMED_POWERS,
   ORDEM_SKILLS_METADATA,
+  isAcceptableImageUrl,
   isContentPackLoaded,
 } from '@totalrpg/shared';
 
@@ -27,6 +29,19 @@ async function ensureOrdemCompendiumSynchronized(): Promise<void> {
   ordemSeedPromise = (async () => {
     try {
       const hasPack = isContentPackLoaded();
+      // Poderes reclassificados como gerais (SaH): renomeia a entrada antiga em vez de duplicar
+      for (const [oldName, newName] of Object.entries(ORDEM_RENAMED_POWERS)) {
+        const hasNew = await prisma.compendiumEntry.findFirst({
+          where: { system: 'ordem-paranormal', name: newName },
+          select: { id: true },
+        });
+        if (!hasNew) {
+          await prisma.compendiumEntry.updateMany({
+            where: { system: 'ordem-paranormal', name: oldName },
+            data: { name: newName },
+          });
+        }
+      }
       const existingOrdemEntries = await prisma.compendiumEntry.findMany({
         where: { system: 'ordem-paranormal' },
         select: { id: true, name: true },
@@ -64,6 +79,22 @@ async function ensureOrdemCompendiumSynchronized(): Promise<void> {
               modifiers: (item.modifiers || []) as unknown as Prisma.InputJsonValue,
               metadata: (item.metadata || {}) as unknown as Prisma.InputJsonValue,
             },
+          });
+        } else if (item.category === 'origin') {
+          await prisma.compendiumEntry.update({
+            where: { id: existingId },
+            data: {
+              ...(hasPack ? { description: item.description } : {}),
+              cost: item.cost,
+              modifiers: (item.modifiers || []) as unknown as Prisma.InputJsonValue,
+              metadata: (item.metadata || {}) as unknown as Prisma.InputJsonValue,
+            },
+          });
+        } else if (hasPack && (item.category === 'condition' || item.category === 'item')) {
+          // Textos completos do Content Pack também para condições e itens já gravados no banco
+          await prisma.compendiumEntry.update({
+            where: { id: existingId },
+            data: { description: item.description },
           });
         }
       }
@@ -266,6 +297,132 @@ compendiumRouter.delete('/entry/:id', async (req: AuthenticatedRequest, res) => 
   } catch (error) {
     console.error('Erro ao remover entrada:', error);
     return res.status(500).json({ error: 'Erro ao remover entrada do compêndio.' });
+  }
+});
+
+// Definir ou remover a imagem PADRÃO de uma criatura do Bestiário (vale para todas as mesas; apenas Admin).
+// Cada mestre troca a imagem só da própria mesa em PUT /campaigns/:campaignId/bestiary-images/:templateId.
+compendiumRouter.put('/bestiary/:templateId/image', async (req: AuthenticatedRequest, res) => {
+  try {
+    if (!req.userId) {
+      return res.status(401).json({ error: 'Não autenticado.' });
+    }
+    const currentUser = await prisma.user.findUnique({
+      where: { id: req.userId },
+      select: { isAdmin: true },
+    });
+    if (!currentUser?.isAdmin) {
+      return res.status(403).json({
+        error: 'Apenas administradores podem alterar a imagem padrão do Bestiário.',
+      });
+    }
+
+    const templateId = String(req.params.templateId || '').trim();
+    if (!templateId) {
+      return res.status(400).json({ error: 'ID da criatura inválido.' });
+    }
+
+    const rawUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+    if (rawUrl && !isAcceptableImageUrl(rawUrl)) {
+      return res.status(400).json({ error: 'Endereço de imagem inválido.' });
+    }
+    const cleanUrl = rawUrl || undefined;
+    const creatureName =
+      typeof req.body?.creatureName === 'string' && req.body.creatureName.trim()
+        ? req.body.creatureName.trim()
+        : templateId;
+
+    // Caso 1: criatura customizada criada no Compêndio (id 'cmp-<entryId>')
+    if (templateId.startsWith('cmp-')) {
+      const customEntryId = templateId.slice(4);
+      const existingCustom = await prisma.compendiumEntry.findUnique({ where: { id: customEntryId } });
+      if (!existingCustom) {
+        return res.status(404).json({ error: 'Criatura customizada não encontrada.' });
+      }
+      const prevMeta =
+        existingCustom.metadata && typeof existingCustom.metadata === 'object'
+          ? (existingCustom.metadata as Record<string, any>)
+          : {};
+      const nextMeta: Record<string, any> = {
+        ...prevMeta,
+        imageUrl: cleanUrl,
+        ...(prevMeta.creature && typeof prevMeta.creature === 'object'
+          ? { creature: { ...prevMeta.creature, imageUrl: cleanUrl } }
+          : {}),
+      };
+      if (!cleanUrl) {
+        delete nextMeta.imageUrl;
+        if (nextMeta.creature) delete nextMeta.creature.imageUrl;
+      }
+      const updated = await prisma.compendiumEntry.update({
+        where: { id: customEntryId },
+        data: { metadata: nextMeta as unknown as Prisma.InputJsonValue },
+      });
+      return res.json({ ok: true, templateId, imageUrl: cleanUrl || null, entry: updated });
+    }
+
+    // Caso 2: criatura oficial (Livro Base ou Sobrevivendo ao Horror)
+    const creatureEntries = await prisma.compendiumEntry.findMany({
+      where: { system: 'ordem-paranormal', category: 'creature' },
+    });
+    const matched = creatureEntries.find((entry) => {
+      const meta =
+        entry.metadata && typeof entry.metadata === 'object'
+          ? (entry.metadata as Record<string, any>)
+          : null;
+      return meta?.baseTemplateId === templateId;
+    });
+
+    if (matched) {
+      const prevMeta = (matched.metadata as Record<string, any>) || {};
+      const hasFullOverride = Boolean(prevMeta.creature && typeof prevMeta.creature === 'object');
+      const isHidden = Boolean(prevMeta.hidden);
+
+      if (!cleanUrl && !hasFullOverride && !isHidden) {
+        await prisma.compendiumEntry.delete({ where: { id: matched.id } });
+        return res.json({ ok: true, templateId, imageUrl: null, entry: null });
+      }
+
+      const nextMeta: Record<string, any> = {
+        ...prevMeta,
+        baseTemplateId: templateId,
+        imageUrl: cleanUrl,
+        ...(hasFullOverride ? { creature: { ...prevMeta.creature, imageUrl: cleanUrl } } : {}),
+      };
+      if (!cleanUrl) {
+        delete nextMeta.imageUrl;
+        if (nextMeta.creature) delete nextMeta.creature.imageUrl;
+      }
+
+      const updated = await prisma.compendiumEntry.update({
+        where: { id: matched.id },
+        data: { metadata: nextMeta as unknown as Prisma.InputJsonValue },
+      });
+      return res.json({ ok: true, templateId, imageUrl: cleanUrl || null, entry: updated });
+    }
+
+    if (!cleanUrl) {
+      return res.json({ ok: true, templateId, imageUrl: null, entry: null });
+    }
+
+    const created = await prisma.compendiumEntry.create({
+      data: {
+        system: 'ordem-paranormal',
+        category: 'creature',
+        name: creatureName,
+        description: '',
+        cost: 0,
+        modifiers: [] as unknown as Prisma.InputJsonValue,
+        metadata: {
+          baseTemplateId: templateId,
+          imageUrl: cleanUrl,
+        } as unknown as Prisma.InputJsonValue,
+      },
+    });
+    return res.json({ ok: true, templateId, imageUrl: cleanUrl, entry: created });
+  } catch (error) {
+    console.error('Erro ao salvar imagem da criatura do bestiário:', error);
+    return res.status(500).json({ error: 'Erro ao salvar imagem da criatura.' });
   }
 });
 

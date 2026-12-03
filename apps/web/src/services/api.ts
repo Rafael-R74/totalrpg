@@ -8,6 +8,7 @@ import {
   TotalRpgContentPack,
   ContentPackApplyStats,
   PublicPlatformStatus,
+  OrdemSeriesRules,
 } from '@totalrpg/shared';
 import { API_URL } from '../config';
 
@@ -33,6 +34,7 @@ export interface CampaignData {
   requiredNex?: number | null;
   requiredPatent?: string | null;
   allowedSources?: string[] | null;
+  seriesRules?: OrdemSeriesRules | null;
   createdAt: string;
   dm?: { username: string };
   characters?: Array<{
@@ -56,6 +58,7 @@ export interface InviteData {
     requiredNex?: number | null;
     requiredPatent?: string | null;
     allowedSources?: string[] | null;
+    seriesRules?: OrdemSeriesRules | null;
     dm: { username: string };
   };
 }
@@ -72,6 +75,7 @@ export interface CharacterData {
     id: string;
     name: string;
     allowedSources?: string[] | null;
+    seriesRules?: OrdemSeriesRules | null;
   } | null;
 }
 
@@ -176,6 +180,7 @@ export async function createCampaign(
     requiredNex?: number | null;
     requiredPatent?: string | null;
     allowedSources?: string[] | null;
+    seriesRules?: OrdemSeriesRules | null;
   }
 ): Promise<CampaignData> {
   const response = await fetch(`${API_URL}/campaigns`, {
@@ -188,6 +193,7 @@ export async function createCampaign(
       requiredNex: options?.requiredNex ?? null,
       requiredPatent: options?.requiredPatent ?? null,
       allowedSources: options?.allowedSources ?? null,
+      seriesRules: options?.seriesRules ?? null,
     }),
   });
   const data = await response.json();
@@ -206,6 +212,20 @@ export async function updateCampaignAllowedSources(
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Erro ao atualizar suplementos da mesa.');
+  return data;
+}
+
+export async function updateCampaignSeriesRules(
+  campaignId: string,
+  seriesRules: OrdemSeriesRules
+): Promise<CampaignData> {
+  const response = await fetch(`${API_URL}/campaigns/${campaignId}/permissions`, {
+    method: 'PUT',
+    headers: getAuthHeader(),
+    body: JSON.stringify({ seriesRules }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao atualizar Ficha de Série da mesa.');
   return data;
 }
 
@@ -263,6 +283,17 @@ export async function declineCampaignInvite(inviteId: string): Promise<void> {
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Erro ao recusar convite.');
+}
+
+export async function fetchCampaignByCode(
+  inviteCode: string
+): Promise<Omit<InviteData['campaign'], 'dm'>> {
+  const response = await fetch(`${API_URL}/campaigns/by-code/${encodeURIComponent(inviteCode)}`, {
+    headers: getAuthHeader(),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao buscar a mesa pelo código.');
+  return data;
 }
 
 export async function joinCampaignByCode(inviteCode: string, characterId: string): Promise<void> {
@@ -324,6 +355,7 @@ export interface FullCharacterResponse extends FullCharacterPayload {
     name: string;
     dmId: string;
     allowedSources?: string[] | null;
+    seriesRules?: OrdemSeriesRules | null;
   }) | null;
 }
 
@@ -384,7 +416,7 @@ export async function fetchContentPack(): Promise<{
   stats: ContentPackApplyStats | null;
   pack: TotalRpgContentPack | null;
 }> {
-  const response = await fetch(`${API_URL}/content-pack`);
+  const response = await fetch(`${API_URL}/content-pack`, { headers: getAuthHeader() });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Erro ao buscar Content Pack.');
   return data;
@@ -440,6 +472,43 @@ export async function deleteCompendiumEntry(id: string): Promise<void> {
   if (!response.ok) throw new Error(data.error || 'Erro ao remover item do compêndio.');
 }
 
+/** Imagem de uma criatura só nesta mesa (o Mestre); `null` volta para a imagem padrão do Bestiário. */
+export async function updateCampaignBestiaryImage(
+  campaignId: string,
+  templateId: string,
+  imageUrl: string | null
+): Promise<{ ok: boolean; templateId: string; imageUrl: string | null; bestiaryImages: Record<string, string> }> {
+  const response = await fetch(
+    `${API_URL}/campaigns/${encodeURIComponent(campaignId)}/bestiary-images/${encodeURIComponent(templateId)}`,
+    {
+      method: 'PUT',
+      headers: getAuthHeader(),
+      body: JSON.stringify({ imageUrl: imageUrl || '' }),
+    }
+  );
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao salvar imagem da criatura nesta mesa.');
+  return data;
+}
+
+export async function updateBestiaryTemplateImage(
+  templateId: string,
+  imageUrl: string | null,
+  creatureName?: string
+): Promise<{ ok: boolean; templateId: string; imageUrl: string | null; entry: CompendiumEntryData | null }> {
+  const response = await fetch(
+    `${API_URL}/compendium/bestiary/${encodeURIComponent(templateId)}/image`,
+    {
+      method: 'PUT',
+      headers: getAuthHeader(),
+      body: JSON.stringify({ imageUrl: imageUrl || '', creatureName }),
+    }
+  );
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao salvar imagem da criatura.');
+  return data;
+}
+
 export async function upsertSystemSkill(
   payload: Omit<SystemSkillDefinition, 'id'>
 ): Promise<SystemSkillDefinition> {
@@ -468,12 +537,16 @@ export interface DMScreenCampaignData extends SheetPermissions {
   system: SystemId;
   inviteCode: string;
   dmId: string;
+  allowedSources?: string[] | null;
+  seriesRules?: OrdemSeriesRules | null;
   dmNotes?: string;
   combatState?: any;
   threats?: any[];
   campaignItems?: any[];
   merchants?: any[];
   postIts?: any[];
+  /** Imagens de criaturas só desta mesa: { [templateId]: url } */
+  bestiaryImages?: Record<string, string> | null;
   characters: DMScreenCharacter[];
   invites: Array<{
     id: string;
@@ -488,6 +561,17 @@ export async function fetchDMScreenData(campaignId: string): Promise<DMScreenCam
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Erro ao carregar Escudo do Mestre.');
+  return data;
+}
+
+export async function fetchCampaignHorrorScene(
+  campaignId: string
+): Promise<{ horrorScene: import('@totalrpg/shared').HorrorSceneState | null }> {
+  const response = await fetch(`${API_URL}/campaigns/${campaignId}/horror-scene`, {
+    headers: getAuthHeader(),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao buscar estado da cena.');
   return data;
 }
 
@@ -533,6 +617,7 @@ export interface TradeTargetCharacter {
   name: string;
   ownerId: string;
   owner: { username: string };
+  isDead?: boolean;
 }
 
 export async function fetchCampaignTradeTargets(campaignId: string): Promise<{

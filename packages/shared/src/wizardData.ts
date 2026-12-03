@@ -1,4 +1,5 @@
-import { OrdemAttributes, T20Attributes, RuleModifier, CharacterAbility } from './index';
+import { OrdemAttributes, T20Attributes, RuleModifier, CharacterAbility, CompendiumEntryData } from './index';
+import { SAH_SURVIVOR_CLASS_DEF } from './sahSurvivor';
 
 // ============================================================================
 // 1. ORDEM PARANORMAL RPG v1.3 — METADADOS DAS 28 PERÍCIAS (TABELA 2.1, p. 41)
@@ -603,11 +604,43 @@ export const ORDEM_ORIGINS: OrdemOriginDefinition[] = [
   },
 ];
 
+/**
+ * Entrada de Compêndio (categoria "origin") gerada a partir de uma origem.
+ * Reconstruída pelo Content Pack depois que os textos completos são aplicados.
+ */
+export function buildOrdemOriginCompendiumEntry(o: OrdemOriginDefinition): CompendiumEntryData {
+  const skillNames = o.skills.map((id) => ORDEM_SKILLS_METADATA.find((s) => s.id === id)?.name || id);
+  const skillsText = skillNames.length
+    ? skillNames.join(' e ')
+    : o.freeSkillChoices
+    ? `${o.freeSkillChoices} à escolha do mestre`
+    : '—';
+  const power = `${o.powerName}${o.powerCost ? ` (${o.powerCost} PE)` : ''}: ${o.powerDescription}`;
+  return {
+    id: `ord-origin-${o.id}`,
+    system: 'ordem-paranormal',
+    category: 'origin',
+    name: o.name,
+    description: `${o.description}
+
+Perícias treinadas: ${skillsText}.
+
+${power}`,
+    cost: o.powerCost || 0,
+    modifiers: o.modifiers || [],
+    metadata: { requirements: `Perícias: ${skillsText}`, ...(o.sourceId ? { sourceId: o.sourceId } : {}) },
+  };
+}
+
+export function buildOrdemOriginCompendiumEntries(): CompendiumEntryData[] {
+  return ORDEM_ORIGINS.map(buildOrdemOriginCompendiumEntry);
+}
+
 // ============================================================================
 // 3. ORDEM PARANORMAL RPG v1.3 — AS 4 CLASSES OFICIAIS (p. 24-35, 171-172)
 // ============================================================================
 export interface OrdemClassDefinition {
-  id: 'combatente' | 'especialista' | 'ocultista' | 'mundano';
+  id: 'combatente' | 'especialista' | 'ocultista' | 'mundano' | 'sobrevivente';
   name: string;
   sourceId?: string;
   subtitle: string;
@@ -752,10 +785,12 @@ export const ORDEM_CLASSES: OrdemClassDefinition[] = [
         cost: 1,
         description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
         isActive: false,
-        modifiers: [{ id: 'cls-mund-emp', targetType: 'skill_bonus', targetKey: 'all', value: 2 }],
+        // +2 vale para um único teste (botão na lista de perícias), não como bônus fixo na ficha
+        modifiers: [],
       },
     ],
   },
+  SAH_SURVIVOR_CLASS_DEF,
 ];
 
 // ============================================================================
@@ -767,6 +802,10 @@ export interface OrdemTrailPower {
   cost: number;
   description: string;
   isActive?: boolean;
+  /** Treina a perícia ou dá +2 se já for treinado (aplicado com applyGeneralPowerSkillGrants) */
+  grantsSkillTraining?: string;
+  /** Bônus quando a perícia já é treinada (padrão 2; 0 = nenhum) */
+  trainingBonus?: number;
   modifiers: RuleModifier[];
 }
 
@@ -1391,6 +1430,393 @@ export const ORDEM_TRAILS: OrdemTrailDefinition[] = [
         name: 'Lâmina do Medo (Lâmina Paranormal 99%)',
         cost: 0,
         description: 'Consulte o Livro de Regras v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+    ],
+  },
+  // --- SOBREVIVENDO AO HORROR v1.3: 9 novas trilhas (p. 15-28) ---
+  {
+    id: 'agente_secreto',
+    classId: 'combatente',
+    name: 'Agente Secreto',
+    sourceId: 'sobrevivendo-ao-horror',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    powers: [
+      {
+        nex: 10,
+        name: 'Carteirada (Agente Secreto 10%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 40,
+        name: 'O Sorriso (Agente Secreto 40%)',
+        cost: 2,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [
+          { id: 'tr-agsec-40-dip', targetType: 'skill_bonus', targetKey: 'diplomacia', value: 2 },
+          { id: 'tr-agsec-40-eng', targetType: 'skill_bonus', targetKey: 'enganacao', value: 2 },
+        ],
+      },
+      {
+        nex: 65,
+        name: 'Método Investigativo (Agente Secreto 65%)',
+        cost: 2,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 99,
+        name: 'Multifacetado (Agente Secreto 99%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+    ],
+  },
+  {
+    id: 'cacador',
+    classId: 'combatente',
+    name: 'Caçador',
+    sourceId: 'sobrevivendo-ao-horror',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    powers: [
+      {
+        nex: 10,
+        name: 'Rastrear o Paranormal (Caçador 10%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        grantsSkillTraining: 'sobrevivencia',
+        modifiers: [],
+      },
+      {
+        nex: 40,
+        name: 'Estudar Fraquezas (Caçador 40%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 65,
+        name: 'Atacar das Sombras (Caçador 65%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 99,
+        name: 'Estudar a Presa (Caçador 99%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+    ],
+  },
+  {
+    id: 'monstruoso',
+    classId: 'combatente',
+    name: 'Monstruoso',
+    sourceId: 'sobrevivendo-ao-horror',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    powers: [
+      {
+        nex: 10,
+        name: 'Ser Amaldiçoado (Monstruoso 10%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        grantsSkillTraining: 'ocultismo',
+        modifiers: [],
+      },
+      {
+        nex: 40,
+        name: 'Ser Macabro (Monstruoso 40%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 65,
+        name: 'Ser Assustador (Monstruoso 65%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        // Presença reduzida permanentemente em 1
+        modifiers: [{ id: 'tr-monstro-65-pre', targetType: 'attribute', targetKey: 'pre', value: -1 }],
+      },
+      {
+        nex: 99,
+        name: 'Ser Aterrorizante (Monstruoso 99%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+    ],
+  },
+  {
+    id: 'bibliotecario',
+    classId: 'especialista',
+    name: 'Bibliotecário',
+    sourceId: 'sobrevivendo-ao-horror',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    powers: [
+      {
+        nex: 10,
+        name: 'Conhecimento Prático (Bibliotecário 10%)',
+        cost: 2,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 40,
+        name: 'Leitor Contumaz (Bibliotecário 40%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 65,
+        name: 'Rato de Biblioteca (Bibliotecário 65%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 99,
+        name: 'A Força do Saber (Bibliotecário 99%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [
+          { id: 'tr-biblio-99-int', targetType: 'attribute', targetKey: 'int', value: 1 },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'perseverante',
+    classId: 'especialista',
+    name: 'Perseverante',
+    sourceId: 'sobrevivendo-ao-horror',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    powers: [
+      {
+        nex: 10,
+        name: 'Soluções Improvisadas (Perseverante 10%)',
+        cost: 2,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 40,
+        name: 'Fuga Obstinada (Perseverante 40%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 65,
+        name: 'Determinação Inquestionável (Perseverante 65%)',
+        cost: 5,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 99,
+        name: 'Só Mais um Passo... (Perseverante 99%)',
+        cost: 5,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+    ],
+  },
+  {
+    id: 'muambeiro',
+    classId: 'especialista',
+    name: 'Muambeiro',
+    sourceId: 'sobrevivendo-ao-horror',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    powers: [
+      {
+        nex: 10,
+        name: 'Mascate (Muambeiro 10%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        grantsSkillTraining: 'profissao',
+        trainingBonus: 0,
+        modifiers: [
+          { id: 'tr-muamb-10-carga', targetType: 'load_limit', targetKey: 'load', value: 5 },
+        ],
+      },
+      {
+        nex: 40,
+        name: 'Fabricação Própria (Muambeiro 40%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 65,
+        name: 'Laboratório de Campo (Muambeiro 65%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        grantsSkillTraining: 'profissao',
+        trainingBonus: 5,
+        modifiers: [],
+      },
+      {
+        nex: 99,
+        name: 'Achado Conveniente (Muambeiro 99%)',
+        cost: 5,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+    ],
+  },
+  {
+    id: 'exorcista',
+    classId: 'ocultista',
+    name: 'Exorcista',
+    sourceId: 'sobrevivendo-ao-horror',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    powers: [
+      {
+        nex: 10,
+        name: 'Revelação do Mal (Exorcista 10%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        grantsSkillTraining: 'religiao',
+        modifiers: [],
+      },
+      {
+        nex: 40,
+        name: 'Poder da Fé (Exorcista 40%)',
+        cost: 2,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 65,
+        name: 'Parareligiosidade (Exorcista 65%)',
+        cost: 2,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 99,
+        name: 'Chagas da Resistência (Exorcista 99%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+    ],
+  },
+  {
+    id: 'possuido',
+    classId: 'ocultista',
+    name: 'Possuído',
+    sourceId: 'sobrevivendo-ao-horror',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    powers: [
+      {
+        nex: 10,
+        name: 'Poder Não Desejado (Possuído 10%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 40,
+        name: 'As Sombras Dentro de Mim (Possuído 40%)',
+        cost: 2,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 65,
+        name: 'Ele Me Ensina (Possuído 65%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 99,
+        name: 'Tornamo-nos Um (Possuído 99%)',
+        cost: 6,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+    ],
+  },
+  {
+    id: 'parapsicologo',
+    classId: 'ocultista',
+    name: 'Parapsicólogo',
+    sourceId: 'sobrevivendo-ao-horror',
+    description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+    requirementText: 'Treinado em Profissão (psicólogo)',
+    requiredSkill: 'profissao',
+    powers: [
+      {
+        nex: 10,
+        name: 'Terapia (Parapsicólogo 10%)',
+        cost: 2,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 40,
+        name: 'Palavras-chave (Parapsicólogo 40%)',
+        cost: 0,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 65,
+        name: 'Reprogramação Mental (Parapsicólogo 65%)',
+        cost: 5,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
+        isActive: true,
+        modifiers: [],
+      },
+      {
+        nex: 99,
+        name: 'A Sanidade Está Lá Fora (Parapsicólogo 99%)',
+        cost: 5,
+        description: 'Consulte o suplemento Sobrevivendo ao Horror v1.3 para a descrição completa.',
         isActive: true,
         modifiers: [],
       },

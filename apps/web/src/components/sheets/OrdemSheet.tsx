@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  skippedTrail65Power,
   OrdemSheetData,
   OrdemAttributes,
   OrdemSkill,
@@ -13,9 +14,10 @@ import {
   ComputedBonuses,
   SystemSkillDefinition,
   ORDEM_ORIGINS,
-  getOrdemOcultismoAttr,
+  getOrdemSkillAttrOverride,
   type OrdemOriginDefinition,
   ORDEM_TRAILS,
+  getOrdemTrailDisplayName,
   ORDEM_PATENTS,
   ORDEM_SKILLS_METADATA,
   ORDEM_PROFICIENCY_OPTIONS,
@@ -23,17 +25,52 @@ import {
   getOrdemRitualPeLimit,
   getOrdemRitualDT,
   getOrdemEffectiveCredit,
+  formatOrdemDiceLabel,
+  getLerDieSides,
+  hasAbsorverConhecimento,
+  getSurvivorTrailDef,
+  hasEntendidoActive,
+  hasEntendidoPeritoDiscount,
+  hasEmpenho,
+  CompendiumEntryData,
+  OrdemSeriesRules,
+  getEffectiveClassProgressionNex,
+  getEffectiveExperienceLevel,
+  isSeparateNexAndLevelActive,
+  nexToExperienceLevel,
+  isDeterminationPointsActive,
+  isDebilitatingInjuriesActive,
+  isPermanentLesoesActive,
+  ORDEM_AGE_BRACKETS,
+  ORDEM_AGE_DISADVANTAGES,
+  computeNarrativeTake10,
+  isNarrativeCombatActive,
+  isNonLethalMadnessActive,
+  isVariedAgeActive,
+  isPlayingWithoutMapActive,
+  meterToZoneLabel,
+  NarrativeActionComplexity,
+  SAH_PATENT_EVOLUTION_TIERS,
+  isPatentEvolutionActive,
+  getPatentEvolutionTier,
+  getNextPatentEvolutionTier,
+  getPatentPeritoTiers,
 } from '@totalrpg/shared';
 
 import { Icon } from '../ui/Icon';
 import { ElementBadge, elementChoiceClasses } from '../ui/ElementBadge';
 import { SourceTagBadge } from '../ui/ContentSourceFilterBar';
+import { SahNexExperiencePanel } from './SahNexExperiencePanel';
+import { SahSheetInjuriesBanner } from './SahInjuriesAndPdControls';
+import { NarrativeAndZonelessBar } from './SahOptionalRulesPanels';
 interface OrdemSheetProps {
   data: OrdemSheetData;
   bonuses: ComputedBonuses;
   customSkills: SystemSkillDefinition[];
   abilities?: CharacterAbility[];
+  compendiumEntries?: CompendiumEntryData[];
   allowedSources?: string[] | null;
+  seriesRules?: Partial<OrdemSeriesRules> | null;
   isInCampaign?: boolean;
   isOverloaded?: boolean;
   isMachucado?: boolean;
@@ -42,14 +79,36 @@ interface OrdemSheetProps {
   currentRoundNumber?: number;
   peSpentThisTurn?: number;
   isEditMode: boolean;
+  canEditVitals?: boolean;
   canEditAttributes: boolean;
   canEditAbilities: boolean;
+  onLogActivity?: (entry: {
+    category: 'condition' | 'vital' | 'system';
+    summary: string;
+    details?: string;
+    tone?: 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'purple';
+  }) => void;
   onChange: (updated: OrdemSheetData) => void;
   onSyncTrailAbilities?: (trailId: string, nex: number) => void;
+  onUpdateAbilities?: (nextAbilities: CharacterAbility[]) => void;
+  onUpdateSceneEffects?: (nextEffects: SceneEffect[]) => void;
+  onTranscendAtMilestone?: (
+    milestone: number,
+    power: CharacterAbility,
+    affinityElement?: string
+  ) => void;
+  onFeedback?: (msg: string) => void;
   onOpenNexEvolution?: () => void;
+  onOpenPatentPromotion?: () => void;
+  onOpenSurvivorStage?: () => void;
+  onOpenSurvivorRecruit?: () => void;
+  onConvertMundanoToSurvivor?: () => void;
   onCheckResource?: (amount: number, powerLabel?: string) => boolean;
+  /** Combate Narrativo: PE a mais quando há habilidade aplicada ao teste */
+  narrativePeExtra?: number;
+  onAgeBodyDamage?: (label: string) => void;
   onSpendResource?: (amount: number, extraSceneEffect?: SceneEffect) => boolean;
-  onLoseSanity?: (amount: number, reason: string) => void;
+  onLoseSanity?: (amount: number, reason: string, kind?: 'loss' | 'damage' | 'cost') => void;
   onHealPv?: (amount: number, label?: string) => void;
   onRoll: (
     label: string,
@@ -60,6 +119,7 @@ interface OrdemSheetProps {
     extraOpts?: {
       extraDice?: Array<{ count: number; sides: number; label: string }>;
       mapaCelestePayload?: DiceRollResult['mapaCelestePayload'];
+      fixedRolls?: number[];
     }
   ) => void;
   onTriggerOriginSpecial?: (originId: string) => void;
@@ -78,6 +138,9 @@ export function OrdemSheet({
   bonuses,
   customSkills,
   abilities = [],
+  compendiumEntries = [],
+  allowedSources,
+  seriesRules,
   isInCampaign = false,
   isOverloaded = false,
   isMachucado = false,
@@ -86,12 +149,24 @@ export function OrdemSheet({
   currentRoundNumber = 1,
   peSpentThisTurn = 0,
   isEditMode,
+  canEditVitals = false,
   canEditAttributes,
   canEditAbilities,
+  onLogActivity,
   onChange,
   onSyncTrailAbilities,
+  onUpdateAbilities,
+  onUpdateSceneEffects,
+  onTranscendAtMilestone,
+  onFeedback,
   onOpenNexEvolution,
+  onOpenPatentPromotion,
+  onOpenSurvivorStage,
+  onOpenSurvivorRecruit,
+  onConvertMundanoToSurvivor,
   onCheckResource,
+  narrativePeExtra = 0,
+  onAgeBodyDamage,
   onSpendResource,
   onLoseSanity,
   onHealPv,
@@ -131,6 +206,15 @@ export function OrdemSheet({
 
   const allowAttrEdit = isEditMode && canEditAttributes;
   const allowSkillEdit = isEditMode && canEditAbilities;
+  const patentEvoActive = isPatentEvolutionActive(safeData, seriesRules, Boolean(isInCampaign));
+  const curPatentTier = getPatentEvolutionTier(safeData.patent);
+  const nextPatentTier = getNextPatentEvolutionTier(safeData.patent);
+  const separateNexActive = isSeparateNexAndLevelActive(safeData, seriesRules, isInCampaign);
+  const effectiveLevel = getEffectiveExperienceLevel(safeData, seriesRules, isInCampaign);
+  const classProgNex = getEffectiveClassProgressionNex(safeData, seriesRules, isInCampaign);
+  const pdActive = isDeterminationPointsActive(seriesRules, Boolean(isInCampaign), safeData);
+  const debInjuriesActive = isDebilitatingInjuriesActive(seriesRules, Boolean(isInCampaign));
+  const permLesoesActive = isPermanentLesoesActive(seriesRules, Boolean(isInCampaign));
 
   const effectiveFor = safeData.attributes.for + (bonuses.attributes['for'] || 0);
   const effectiveAgi = safeData.attributes.agi + (bonuses.attributes['agi'] || 0);
@@ -193,11 +277,20 @@ export function OrdemSheet({
   const hasPerito =
     isEspecialista ||
     abilities.some((a) => a.name.toLowerCase().includes('perito'));
-  const hasConhecimentoAplicado = abilities.some(
+  const hasConhecimentoAplicadoPower = abilities.some(
     (a) =>
       a.id === 'ord-pwr-esp-conhecimento-aplicado' ||
       a.name.toLowerCase().includes('conhecimento aplicado')
   );
+  // Bibliotecário 10% (Conhecimento Prático, SaH): mesmo efeito; com Conhecimento Aplicado o custo cai 1 PE
+  const hasConhecimentoPratico = abilities.some((a) => a.id === 'trail-bibliotecario-10');
+  const hasConhecimentoAplicado = hasConhecimentoAplicadoPower || hasConhecimentoPratico;
+  const intSwapCost = hasConhecimentoAplicadoPower && hasConhecimentoPratico ? 1 : 2;
+  const intSwapLabel = hasConhecimentoPratico && !hasConhecimentoAplicadoPower ? 'Conhecimento Prático' : 'Conhecimento Aplicado';
+  // Bibliotecário 40% (Leitor Contumaz): dado de Ler vira d8 e vale para qualquer perícia; Absorver Conhecimento sobe +1 passo
+  const hasLeitorContumaz = abilities.some((a) => a.id === 'trail-bibliotecario-40');
+  const lerDieSides = getLerDieSides(abilities);
+  const hasAbsorver = hasAbsorverConhecimento(abilities);
   const hasPeritoExplosivos = abilities.some(
     (a) =>
       a.id === 'ord-pwr-esp-perito-explosivos' ||
@@ -257,7 +350,9 @@ export function OrdemSheet({
         a.name.toLowerCase().includes('identificacao paranormal'))
   );
   const hasInabalavel =
-    (safeData.trail === 'intuitivo' && safeData.nex >= 65) ||
+    (safeData.trail === 'intuitivo' &&
+      classProgNex >= 65 &&
+      !skippedTrail65Power('intuitivo', abilities)) ||
     abilities.some(
       (a) =>
         a.id === 'trail-intuitivo-65' ||
@@ -298,6 +393,8 @@ export function OrdemSheet({
   const interludeMental = Math.max(0, Number(safeData.interludeBonusDice?.mental || 0));
   const [armInterludePhysical, setArmInterludePhysical] = useState(false);
   const [armInterludeMental, setArmInterludeMental] = useState(false);
+  // Leitor Contumaz (Bibliotecário 40%, SaH): +1 dado no bônus de Ler por 2 PE
+  const [armLeitorExtra, setArmLeitorExtra] = useState(false);
 
   function adjustInterludeDice(kind: 'physical' | 'mental', delta: number) {
     const nextPhys =
@@ -312,24 +409,43 @@ export function OrdemSheet({
   const [armIntuicaoParanormal, setArmIntuicaoParanormal] = useState(false);
 
   const [armedEcleticoDegree, setArmedEcleticoDegree] = useState<0 | 5 | 10 | 15>(0);
-  const maxPeritoTierDice: 6 | 8 | 10 | 12 =
-    safeData.nex >= 85 ? 12 : safeData.nex >= 55 ? 10 : safeData.nex >= 25 ? 8 : 6;
+  const peritoTierList: Array<{ dice: 6 | 8 | 10 | 12; cost: number; minNex: number }> =
+    patentEvoActive
+      ? getPatentPeritoTiers(safeData.patent).map((t) => ({
+          dice: t.dice,
+          cost: t.cost,
+          minNex: 0,
+        }))
+      : [
+          { dice: 6, cost: 2, minNex: 5 },
+          { dice: 8, cost: 3, minNex: 25 },
+          { dice: 10, cost: 4, minNex: 55 },
+          { dice: 12, cost: 5, minNex: 85 },
+        ];
+  const maxPeritoTierDice: 6 | 8 | 10 | 12 = patentEvoActive
+    ? peritoTierList[peritoTierList.length - 1]?.dice ?? 6
+    : classProgNex >= 85
+    ? 12
+    : classProgNex >= 55
+    ? 10
+    : classProgNex >= 25
+    ? 8
+    : 6;
   const [selectedPeritoTierDice, setSelectedPeritoTierDice] = useState<6 | 8 | 10 | 12>(
     maxPeritoTierDice
   );
   const [armPerito, setArmPerito] = useState(false);
   const [armConhecimentoAplicado, setArmConhecimentoAplicado] = useState(false);
-
-  const peritoTierList: Array<{ dice: 6 | 8 | 10 | 12; cost: number; minNex: number }> = [
-    { dice: 6, cost: 2, minNex: 5 },
-    { dice: 8, cost: 3, minNex: 25 },
-    { dice: 10, cost: 4, minNex: 55 },
-    { dice: 12, cost: 5, minNex: 85 },
-  ];
   const activePeritoDice: 6 | 8 | 10 | 12 =
     selectedPeritoTierDice <= maxPeritoTierDice ? selectedPeritoTierDice : maxPeritoTierDice;
-  const peritoCost =
+  const peritoBaseCost =
     peritoTierList.find((t) => t.dice === activePeritoDice)?.cost ?? 2;
+  const peritoCost = Math.max(
+    1,
+    peritoBaseCost - (hasEntendidoPeritoDiscount(abilities) ? 1 : 0)
+  );
+  const hasEntendido = hasEntendidoActive(abilities);
+  const hasEmpenhoPower = hasEmpenho(abilities);
   const ecleticoCost =
     armedEcleticoDegree === 15
       ? 6
@@ -365,10 +481,12 @@ export function OrdemSheet({
   }
   const reflexosInfo = getDefenseSkillInfo('reflexos');
   const fortitudeInfo = getDefenseSkillInfo('fortitude');
-  const esquivaTotal = totalDefense + reflexosInfo.total;
+  const dodgeBonus = bonuses.dodgeBonus || 0;
+  const esquivaTotal = totalDefense + reflexosInfo.total + dodgeBonus;
   const esquivaCampoProtetor = esquivaTotal + 5;
   const cascaGrossaRd = hasCascaGrossa ? Math.max(0, effectiveVig) : 0;
-  const blockBaseRd = fortitudeInfo.total + cascaGrossaRd;
+  const blockRdBonus = bonuses.blockRdBonus || 0;
+  const blockBaseRd = fortitudeInfo.total + cascaGrossaRd + blockRdBonus;
   const passivePhysicalRd =
     bonuses.damageResistances
       .filter((rd) => {
@@ -396,17 +514,26 @@ export function OrdemSheet({
   });
 
   // Limite de PE/turno e DT de Rituais automáticos (v1.3)
-  const peLimitPerTurn = getOrdemPeLimit(safeData.nex, safeData.origin, abilities);
-  const ritualPeLimit = getOrdemRitualPeLimit(
-    safeData.nex,
-    safeData.origin,
-    abilities,
-    effectivePre,
-    safeData.trail
-  );
+  const basePeLimitPerTurn = getOrdemPeLimit(classProgNex, safeData.origin, abilities);
+  const isEuforiaCatatonica =
+    isNonLethalMadnessActive(seriesRules, Boolean(isInCampaign)) &&
+    safeData.nonLethalMadnessEffect?.key === 'euforia_catatonica';
+  const ageRuleActive = isVariedAgeActive(seriesRules, Boolean(isInCampaign));
+  const peLimitPerTurn = isEuforiaCatatonica ? basePeLimitPerTurn * 2 : basePeLimitPerTurn;
+  const ritualPeLimit =
+    (isEuforiaCatatonica ? 2 : 1) *
+    getOrdemRitualPeLimit(
+      classProgNex,
+      safeData.origin,
+      abilities,
+      effectivePre,
+      safeData.trail
+    );
+  const narrativeCombatActive = isNarrativeCombatActive(seriesRules, Boolean(isInCampaign));
+  const playingWithoutMapActive = isPlayingWithoutMapActive(seriesRules, Boolean(isInCampaign));
   const ritualDT =
     getOrdemRitualDT(
-      safeData.nex,
+      classProgNex,
       effectivePre,
       safeData.trail,
       abilities,
@@ -478,6 +605,7 @@ export function OrdemSheet({
           'psicologo',
           'jovem_mistico',
           'cosplayer',
+          ...(pdActive ? ['vitima'] : []),
         ].includes(originId) && (
           <div className="mb-3 p-3 rounded-xl bg-amber-950/20 border border-amber-700/40 flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-amber-200 min-w-0 flex-1 basis-64">
@@ -563,6 +691,32 @@ export function OrdemSheet({
                   Terapia: Resistência Mental (-2 PE)
                 </button>
               </div>
+            ) : originId === 'vitima' && pdActive ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const vonSk = safeData.skills.find((s) => s.id === 'vontade');
+                  const vonDice =
+                    effectivePre +
+                    bonuses.skillDiceAll +
+                    (bonuses.skillDice['vontade'] || 0) +
+                    1;
+                  const vonMod =
+                    (vonSk?.trainingDegree || 0) +
+                    (vonSk?.otherModifier || 0) +
+                    bonuses.skillBonusAll +
+                    (bonuses.skillBonus['vontade'] || 0);
+                  onRoll(
+                    'Vontade vs Medo (Cicatrizes Psicológicas • +1d20)',
+                    vonDice,
+                    20,
+                    vonMod
+                  );
+                }}
+                className="px-3 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-600 text-white text-xs font-bold cursor-pointer shrink-0 shadow"
+              >
+                Rolar Vontade vs Medo (+1d20)
+              </button>
             ) : originId === 'cosplayer' ? (
               <button
                 type="button"
@@ -711,6 +865,21 @@ export function OrdemSheet({
 
   return (
     <div className="flex flex-col gap-6">
+      <SahSheetInjuriesBanner
+        sheetData={safeData}
+        injuriesActive={permLesoesActive}
+        debilitatingInjuriesActive={debInjuriesActive}
+        allowEdit={allowAttrEdit}
+        canEditVitals={canEditVitals}
+        effectiveVig={effectiveVig}
+        vigExtraDice={bonuses.skillDiceAll + (bonuses.skillDice['vig'] || 0)}
+        effectiveExpLevel={effectiveLevel}
+        onUpdateSheet={(patch) => onChange({ ...safeData, ...patch })}
+        onRoll={(label, count, sides, mod, cursePrompt, extraOpts) =>
+          onRoll(label, count, sides, mod, cursePrompt, extraOpts)
+        }
+        onLogActivity={onLogActivity}
+      />
       {/* Cabeçalho Biográfico & Progressão de Ordem Paranormal v1.3 */}
       <div className="bg-zinc-900 p-4 rounded-xl border border-zinc-800 space-y-4">
         <div className="grid grid-cols-2 md:grid-cols-6 gap-3 [&>*]:min-w-0">
@@ -731,31 +900,135 @@ export function OrdemSheet({
               Classe
             </label>
             <p className="text-sm font-semibold text-amber-400 uppercase">
-              {safeData.characterClass}
+              {safeData.characterClass === 'sobrevivente'
+                ? `Sobrevivente (Est. ${safeData.survivorStage || 1}/5)`
+                : safeData.characterClass}
+              {safeData.recruitedFromSurvivorStage && safeData.characterClass !== 'sobrevivente' && (
+                <span className="ml-1.5 text-[10px] font-bold text-zinc-400 normal-case">
+                  (Ex-Sobrev. Est. {safeData.recruitedFromSurvivorStage})
+                </span>
+              )}
             </p>
           </div>
 
-          {/* Trilha (10%+ — Fixa após ser escolhida) */}
+          {/* Trilha (10%+ ou Estágio 2+ no Sobrevivente) */}
           <div>
             <label className="block text-[11px] uppercase tracking-wider text-zinc-500 font-bold mb-1">
-              Trilha (NEX 10%+)
+              {safeData.characterClass === 'sobrevivente' ? 'Trilha (Estágio 2+)' : 'Trilha (NEX 10%+)'}
             </label>
             <p className="text-sm font-semibold text-amber-300">
-              {activeTrailObj
-                ? activeTrailObj.name
-                : safeData.nex >= 10
+              {safeData.characterClass === 'sobrevivente'
+                ? getSurvivorTrailDef(safeData.survivorTrail || safeData.trail)?.name ||
+                  ((safeData.survivorStage || 1) >= 2 ? 'Não escolhida' : 'Bloqueada (Est. 1)')
+                : activeTrailObj
+                ? getOrdemTrailDisplayName(activeTrailObj.id, abilities)
+                : classProgNex >= 10
                 ? 'Não escolhida'
+                : separateNexActive
+                ? 'Bloqueada (Nível 1)'
                 : 'Bloqueada (<10%)'}
             </p>
           </div>
 
-          {/* NEX (%) + Botão Evoluir NEX */}
+          {/* NEX (%) / Nível de Experiência / Estágio + Botões de Evolução & Recrutamento */}
           <div>
             <label className="block text-[11px] uppercase tracking-wider text-zinc-500 font-bold mb-1">
-              Exposição (NEX)
+              {safeData.characterClass === 'sobrevivente'
+                ? 'Estágio & Exposição'
+                : separateNexActive
+                ? 'Nível & Exposição (NEX)'
+                : 'Exposição (NEX)'}
             </label>
             <div className="flex flex-wrap items-center gap-1.5">
-              {allowAttrEdit ? (
+              {safeData.characterClass === 'sobrevivente' ? (
+                <span className="text-sm font-mono font-black text-white">
+                  Est. {safeData.survivorStage || 1} (0%)
+                </span>
+              ) : patentEvoActive ? (
+                <>
+                  <span className="px-2 py-1 rounded bg-violet-950/60 border border-violet-500/40 text-xs font-bold text-violet-200">
+                    Nív. eq. {curPatentTier.equivalentLevel} • Lim. {curPatentTier.pdLimit} PD
+                  </span>
+                  {allowAttrEdit ? (
+                    <input
+                      type="number"
+                      min={0}
+                      max={99}
+                      value={safeData.nex}
+                      onChange={(e) =>
+                        onChange({
+                          ...safeData,
+                          nex: Math.max(0, Math.min(99, Math.trunc(Number(e.target.value) || 0))),
+                        })
+                      }
+                      aria-label="Exposição Paranormal (NEX %)"
+                      className="w-16 bg-zinc-950 border border-purple-700/70 rounded px-2 py-1.5 text-xs text-purple-200 font-mono text-center"
+                    />
+                  ) : (
+                    <span className="text-sm font-mono font-bold text-purple-300">
+                      • {safeData.nex}% NEX
+                    </span>
+                  )}
+                  {canEditAttributes && nextPatentTier && onOpenPatentPromotion && (
+                    <button
+                      type="button"
+                      onClick={onOpenPatentPromotion}
+                      title="Abrir promoção guiada de patente"
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer shadow whitespace-nowrap ${
+                        (safeData.prestigePoints ?? 0) >= nextPatentTier.minPrestige
+                          ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 animate-pulse'
+                          : 'bg-zinc-800 hover:bg-zinc-700 text-amber-200 border border-amber-600/40'
+                      }`}
+                    >
+                      <Icon name="trending" size={13} />{' '}
+                      {(safeData.prestigePoints ?? 0) >= nextPatentTier.minPrestige
+                        ? `Promover → ${nextPatentTier.name}`
+                        : 'Promover Patente'}
+                    </button>
+                  )}
+                </>
+              ) : separateNexActive ? (
+                <>
+                  {allowAttrEdit ? (
+                    <select
+                      value={effectiveLevel}
+                      onChange={(e) => onChange({ ...safeData, level: Number(e.target.value) })}
+                      aria-label="Nível de Experiência"
+                      className="bg-zinc-950 border border-amber-600/70 rounded px-2 py-1.5 text-xs text-amber-200 font-mono font-bold"
+                    >
+                      {Array.from({ length: 20 }, (_, i) => i + 1).map((lv) => (
+                        <option key={lv} value={lv}>
+                          Nív. {lv}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="text-base font-mono font-black text-amber-300">
+                      Nív. {effectiveLevel}
+                    </span>
+                  )}
+                  {allowAttrEdit ? (
+                    <input
+                      type="number"
+                      min={0}
+                      max={99}
+                      value={safeData.nex}
+                      onChange={(e) =>
+                        onChange({
+                          ...safeData,
+                          nex: Math.max(0, Math.min(99, Math.trunc(Number(e.target.value) || 0))),
+                        })
+                      }
+                      aria-label="Exposição Paranormal (NEX %)"
+                      className="w-16 bg-zinc-950 border border-purple-700/70 rounded px-2 py-1.5 text-xs text-purple-200 font-mono text-center"
+                    />
+                  ) : (
+                    <span className="text-sm font-mono font-bold text-purple-300">
+                      • {safeData.nex}% NEX
+                    </span>
+                  )}
+                </>
+              ) : allowAttrEdit ? (
                 <select
                   value={safeData.nex}
                   onChange={(e) => onChange({ ...safeData, nex: Number(e.target.value) })}
@@ -775,29 +1048,101 @@ export function OrdemSheet({
                 </span>
               )}
 
-              {canEditAttributes && safeData.nex < 99 && onOpenNexEvolution && (
-                <button
-                  type="button"
-                  onClick={onOpenNexEvolution}
-                  title="Abrir Assistente Guiado de Evolução de NEX"
-                  className="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-black transition cursor-pointer shadow whitespace-nowrap"
-                >
-                  <Icon name="trending" size={15} /> Evoluir NEX
-                </button>
+              {safeData.characterClass === 'sobrevivente' ? (
+                <>
+                  {canEditAttributes &&
+                    (safeData.survivorStage || 1) < 5 &&
+                    onOpenSurvivorStage && (
+                      <button
+                        type="button"
+                        onClick={onOpenSurvivorStage}
+                        title="Subir para o próximo estágio de Sobrevivente"
+                        className="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-black transition cursor-pointer shadow whitespace-nowrap"
+                      >
+                        <Icon name="trending" size={14} /> +Estágio
+                      </button>
+                    )}
+                  {canEditAttributes && onOpenSurvivorRecruit && (
+                    <button
+                      type="button"
+                      onClick={onOpenSurvivorRecruit}
+                      title="Treinamento Especial: ingressar na Ordo Realitas em NEX 5% (SaH p. 32)"
+                      className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 text-white rounded-lg text-[11px] font-black transition cursor-pointer shadow whitespace-nowrap"
+                    >
+                      <Icon name="award" size={14} /> Recrutar
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  {canEditAttributes &&
+                    !patentEvoActive &&
+                    (separateNexActive ? effectiveLevel < 20 : safeData.nex < 99) &&
+                    onOpenNexEvolution && (
+                      <button
+                        type="button"
+                        onClick={onOpenNexEvolution}
+                        title={
+                          separateNexActive
+                            ? 'Abrir Assistente Guiado de Evolução de Nível de Experiência'
+                            : 'Abrir Assistente Guiado de Evolução de NEX'
+                        }
+                        className="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-black transition cursor-pointer shadow whitespace-nowrap"
+                      >
+                        <Icon name="trending" size={15} /> {separateNexActive ? 'Evoluir Nível' : 'Evoluir NEX'}
+                      </button>
+                    )}
+                  {canEditAttributes &&
+                    safeData.characterClass === 'mundano' &&
+                    (!allowedSources ||
+                      allowedSources.length === 0 ||
+                      allowedSources.includes('sobrevivendo-ao-horror')) &&
+                    onConvertMundanoToSurvivor && (
+                      <button
+                        type="button"
+                        onClick={onConvertMundanoToSurvivor}
+                        title="Converter ficha Mundano para Sobrevivente (Estágio 1, Sobrevivendo ao Horror)"
+                        className="px-2 py-1 bg-zinc-800 hover:bg-amber-700 text-amber-200 hover:text-white border border-amber-700/60 rounded-lg text-[10px] font-bold transition cursor-pointer whitespace-nowrap"
+                      >
+                        → Sobrevivente
+                      </button>
+                    )}
+                </>
               )}
             </div>
-            {allowAttrEdit && (
+            {!isInCampaign && allowAttrEdit && safeData.characterClass !== 'sobrevivente' && (
               <label className="mt-1.5 flex items-center gap-1.5 text-[10px] text-zinc-400 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={Boolean(safeData.useSeparateNexAndLevel)}
                   onChange={(e) =>
-                    onChange({ ...safeData, useSeparateNexAndLevel: e.target.checked })
+                    onChange({
+                      ...safeData,
+                      useSeparateNexAndLevel: e.target.checked,
+                      level: e.target.checked
+                        ? safeData.level ?? nexToExperienceLevel(safeData.nex)
+                        : safeData.level,
+                    })
                   }
                   className="accent-amber-500"
                 />
                 NEX & Nível separados (SaH)
               </label>
+            )}
+            {separateNexActive && safeData.characterClass !== 'mundano' && (
+              <SahNexExperiencePanel
+                sheet={safeData}
+                abilities={abilities}
+                compendiumEntries={compendiumEntries}
+                allowedSources={allowedSources}
+                canEditAttributes={canEditAttributes}
+                canEditAbilities={canEditAbilities}
+                onUpdateSheet={onChange}
+                onUpdateAbilities={onUpdateAbilities}
+                onUpdateSceneEffects={onUpdateSceneEffects}
+                onTranscendAtMilestone={onTranscendAtMilestone}
+                onFeedback={onFeedback}
+              />
             )}
           </div>
 
@@ -813,18 +1158,22 @@ export function OrdemSheet({
                   onChange={(e) => onChange({ ...safeData, patent: e.target.value })}
                   className="flex-1 min-w-0 bg-zinc-950 border border-zinc-700 rounded px-2 py-1.5 text-xs text-white"
                 >
-                  {ORDEM_PATENTS.map((p) => (
+                  {(patentEvoActive ? SAH_PATENT_EVOLUTION_TIERS : ORDEM_PATENTS).map((p) => (
                     <option key={p.id} value={p.name}>
                       {p.name}
                     </option>
                   ))}
-                  <option value="Mundano">Mundano</option>
+                  {!patentEvoActive && <option value="Mundano">Mundano</option>}
                 </select>
                 <input
                   type="number"
                   value={safeData.prestigePoints ?? 0}
                   onChange={(e) => {
                     const pp = Math.max(0, Number(e.target.value));
+                    if (patentEvoActive) {
+                      onChange({ ...safeData, prestigePoints: pp });
+                      return;
+                    }
                     const autoPatent =
                       [...ORDEM_PATENTS].reverse().find((p) => pp >= p.minPrestige)?.name ||
                       safeData.patent;
@@ -845,7 +1194,32 @@ export function OrdemSheet({
                 </p>
                 <span className="inline-block text-[10px] font-mono text-emerald-400">
                   <Icon name="coins" /> Crédito: <strong>{effectiveCredit}</strong>
+                  {patentEvoActive && ` • Recup. Interlúdio: ${curPatentTier.recoveryBase}`}
                 </span>
+                {!isInCampaign &&
+                  allowAttrEdit &&
+                  safeData.characterClass !== 'sobrevivente' &&
+                  safeData.characterClass !== 'mundano' && (
+                    <label className="mt-1 flex items-center gap-1.5 text-[10px] text-violet-300 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(safeData.usePatentEvolution)}
+                        onChange={(e) => {
+                          const on = e.target.checked;
+                          onChange({
+                            ...safeData,
+                            usePatentEvolution: on,
+                            patent:
+                              on && (!safeData.patent || safeData.patent === 'Mundano')
+                                ? 'Recruta'
+                                : safeData.patent,
+                          });
+                        }}
+                        className="accent-violet-500"
+                      />
+                      Evolução por Patentes (SaH)
+                    </label>
+                  )}
               </div>
             )}
           </div>
@@ -898,21 +1272,21 @@ export function OrdemSheet({
           >
             <div>
               <span className="block text-[10px] uppercase font-bold text-amber-400">
-                <Icon name="zap" /> Limite de PE / Turno
+                <Icon name="zap" /> {pdActive ? 'Limite de PD / Turno' : 'Limite de PE / Turno'}
                 {hasActiveInitiativeOrder && isMyTurnInCombat ? ` • SEU TURNO (Rod. ${currentRoundNumber})` : ''}
               </span>
               <span className="text-[10px] text-zinc-500">
                 {hasActiveInitiativeOrder
-                  ? `Gasto neste turno: ${peSpentThisTurn} / ${peLimitPerTurn} PE`
+                  ? `Gasto neste turno: ${peSpentThisTurn} / ${peLimitPerTurn} ${pdActive ? 'PD' : 'PE'}`
                   : ritualPeLimit > peLimitPerTurn
-                  ? `Rituais: ${ritualPeLimit} PE (Presença Poderosa)`
-                  : 'Máx. de PE gasto por rodada'}
+                  ? `Rituais: ${ritualPeLimit} ${pdActive ? 'PD' : 'PE'} (Presença Poderosa)`
+                  : `Máx. de ${pdActive ? 'PD' : 'PE'} gasto por rodada`}
               </span>
             </div>
             <span className="text-xl font-black font-mono text-amber-300">
               {ritualPeLimit > peLimitPerTurn
-                ? `${peLimitPerTurn}/${ritualPeLimit} PE`
-                : `${peLimitPerTurn} PE`}
+                ? `${peLimitPerTurn}/${ritualPeLimit} ${pdActive ? 'PD' : 'PE'}`
+                : `${peLimitPerTurn} ${pdActive ? 'PD' : 'PE'}`}
             </span>
           </div>
 
@@ -950,9 +1324,78 @@ export function OrdemSheet({
               }`}
             >
               {effectiveDisplacement}m
+              {playingWithoutMapActive && (
+                <span className="block text-[10px] font-bold text-cyan-300 text-right">
+                  ({meterToZoneLabel(effectiveDisplacement, '7zones')})
+                </span>
+              )}
             </span>
           </div>
         </div>
+
+        {(narrativeCombatActive || playingWithoutMapActive) && (
+          <NarrativeAndZonelessBar
+            narrativeCombatActive={narrativeCombatActive}
+            playingWithoutMapActive={playingWithoutMapActive}
+            complexity={
+              (safeData.narrativeActionComplexity as NarrativeActionComplexity) || 'simple'
+            }
+            onChangeComplexity={(next) =>
+              onChange({ ...safeData, narrativeActionComplexity: next })
+            }
+          />
+        )}
+
+        {ageRuleActive && ((safeData.ageBracket && safeData.ageBracket !== 'jovem') ||
+          (safeData.ageDisadvantages && safeData.ageDisadvantages.length > 0)) && (
+          <div className="rounded-xl border border-amber-800/50 bg-amber-950/15 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-amber-300">
+                Idade Variada:{' '}
+                {ORDEM_AGE_BRACKETS.find((b) => b.id === safeData.ageBracket)?.label ||
+                  safeData.ageBracket}
+              </span>
+              {(safeData.ageDisadvantages || []).map((disId) => {
+                const disDef = ORDEM_AGE_DISADVANTAGES.find((d) => d.id === disId);
+                return (
+                  <span
+                    key={disId}
+                    title={disDef?.effectSummary}
+                    className="px-2 py-0.5 rounded bg-rose-950/60 border border-rose-700/50 text-rose-200 text-[10px] font-semibold"
+                  >
+                    {disDef?.name || disId}
+                  </span>
+                );
+              })}
+            </div>
+            {(safeData.ageDisadvantages || []).includes('tosse') && (
+              <button
+                type="button"
+                onClick={() => onRoll('Tosse (Peso da Idade — 1 gera acesso)', 1, 6, 0)}
+                className="px-2.5 py-1 rounded bg-rose-800/70 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+              >
+                Tosse: Rolar 1d6
+              </button>
+            )}
+            {onAgeBodyDamage &&
+              ['gota', 'pulmao_ruim']
+                .filter((id) => (safeData.ageDisadvantages || []).includes(id))
+                .map((id) => {
+                  const nm = ORDEM_AGE_DISADVANTAGES.find((d) => d.id === id)?.name || id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => onAgeBodyDamage(nm)}
+                      title="Rola 1d6 e desconta dos PV"
+                      className="px-2.5 py-1 rounded bg-rose-800/70 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      {nm}: sofrer 1d6 PV
+                    </button>
+                  );
+                })}
+          </div>
+        )}
 
         {/* Painel Visual de Ações Especiais de Defesa (Reação • 1x/Rodada, Cap. 4 p. 88) */}
         <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-3 flex flex-col gap-2.5">
@@ -973,6 +1416,7 @@ export function OrdemSheet({
                   <span className="text-xs font-extrabold text-white block"><Icon name="footprints" /> Se Esquivar</span>
                   <span className="text-[10px] text-zinc-400">
                     Defesa ({totalDefense}) + Reflexos ({reflexosInfo.total >= 0 ? `+${reflexosInfo.total}` : reflexosInfo.total})
+                    {dodgeBonus > 0 ? ` + ${dodgeBonus} (Bastão Policial)` : ''}
                   </span>
                 </div>
                 <span className="text-lg font-black font-mono text-sky-300">
@@ -1007,6 +1451,15 @@ export function OrdemSheet({
                   <span className="text-[10px] text-zinc-400">
                     Fortitude ({fortitudeInfo.total})
                     {cascaGrossaRd > 0 ? ` + ${cascaGrossaRd} VIG (Casca Grossa)` : ''}
+                    {blockRdBonus > 0
+                      ? ` + ${blockRdBonus} (${
+                          blockRdBonus === 2
+                            ? 'Braçadeira'
+                            : blockRdBonus === 20
+                            ? 'Faca Tática'
+                            : 'Braçadeira + Faca Tática'
+                        })`
+                      : ''}
                     {passivePhysicalRd > 0 ? ` + ${passivePhysicalRd} RD passiva` : ''}
                   </span>
                 </div>
@@ -1196,6 +1649,12 @@ export function OrdemSheet({
           {bonuses.vestimentaLimitExceeded && (
             <div className="bg-amber-950/50 border border-amber-600/70 rounded-lg px-3 py-1.5 text-[11px] text-amber-200 font-semibold">
               <strong>Limite de Vestimentas (p. 63):</strong> Você tem mais de {bonuses.maxVestimentas} vestimentas equipadas. Apenas as {bonuses.maxVestimentas} primeiras concedem bônus simultaneamente.
+            </div>
+          )}
+
+          {bonuses.wornLimitExceeded && bonuses.maxWornItems !== null && (
+            <div className="bg-red-950/50 border border-red-600/70 rounded-lg px-3 py-1.5 text-[11px] text-red-200 font-semibold">
+              <strong>Limite de {bonuses.maxWornItems} Itens Vestidos (SaH, p. 43):</strong> Você tem {bonuses.equippedWornCount} itens vestidos com benefício equipados. Do 5º em diante, os bônus mecânicos ficam bloqueados até que remova outro.
             </div>
           )}
 
@@ -1389,7 +1848,7 @@ export function OrdemSheet({
           <span className="text-xs text-zinc-500">
             {allowAttrEdit
               ? 'Modo Edição: altere os valores base'
-              : 'Modo Jogo: clique para rolar d20 (Atributo 0 rola 2d20 e pega o menor)'}
+              : 'Modo Jogo: clique para rolar d20 (0 ou menos rola 2 + |total| dados e pega o menor)'}
           </span>
         </div>
 
@@ -1449,9 +1908,23 @@ export function OrdemSheet({
                   }`}
                 >
                   <Icon name="library" /> Ler ({interludeMental}):{' '}
-                  {hasOriginPower('nerd_entusiasta') ? '+2d6 INT/PRE (O Inteligentão)' : '+1d6 INT/PRE'}
+                  {`+${hasOriginPower('nerd_entusiasta') ? 2 : 1}d${lerDieSides} ${hasLeitorContumaz ? 'qualquer perícia (Leitor Contumaz)' : 'INT/PRE'}${hasOriginPower('nerd_entusiasta') ? ' (O Inteligentão)' : ''}${hasAbsorver ? ' (Absorver Conhecimento)' : ''}`}
                   {armInterludeMental ? ' ✓ ARMADO' : ''}
                 </button>
+                {hasLeitorContumaz && armInterludeMental && (
+                  <button
+                    type="button"
+                    onClick={() => setArmLeitorExtra((v) => !v)}
+                    title="Leitor Contumaz: aumenta o bônus de Ler em +1 dado"
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                      armLeitorExtra
+                        ? 'bg-purple-600 text-white border-purple-400 shadow'
+                        : 'bg-zinc-950 hover:bg-zinc-800 text-purple-300 border-purple-700/70'
+                    }`}
+                  >
+                    +1d{lerDieSides} (-2 PE){armLeitorExtra ? ' ✓' : ''}
+                  </button>
+                )}
                 {allowAttrEdit && (
                   <>
                     <button
@@ -1513,11 +1986,15 @@ export function OrdemSheet({
                       adjustInterludeDice('physical', -1);
                       setArmInterludePhysical(false);
                     } else if (isInterludeMentAttr) {
-                      labelSuffix += ` [Ler +${lerDiceBonusCount}d6]`;
+                      const leitorExtra =
+                        hasLeitorContumaz && armLeitorExtra && (!onSpendResource || onSpendResource(2)) ? 1 : 0;
+                      if (armLeitorExtra) setArmLeitorExtra(false);
+                      const lerCount = lerDiceBonusCount + leitorExtra;
+                      labelSuffix += ` [Ler +${lerCount}d${lerDieSides}${leitorExtra ? ' (Leitor Contumaz -2 PE)' : ''}]`;
                       extraDiceForAttr = [
                         {
-                          count: lerDiceBonusCount,
-                          sides: 6,
+                          count: lerCount,
+                          sides: lerDieSides,
                           label:
                             hasOriginPower('nerd_entusiasta')
                               ? 'Ler (O Inteligentão)'
@@ -1572,7 +2049,7 @@ export function OrdemSheet({
                       )}
                     </div>
                     <span className="text-[10px] font-mono text-zinc-500">
-                      {rawTotalDice <= 0 ? '2d20 (menor)' : `${rawTotalDice}d20`}
+                      {formatOrdemDiceLabel(rawTotalDice)}
                     </span>
                   </>
                 )}
@@ -1636,7 +2113,7 @@ export function OrdemSheet({
                 {hasEcletico && (
                   <>
                     <span className="text-[11px] font-extrabold uppercase tracking-wider text-blue-300 mr-1">
-                      <Icon name="zap" /> Eclético{safeData.nex >= 40 ? ' / Engenhosidade' : ''}:
+                      <Icon name="zap" /> Eclético{!patentEvoActive && classProgNex >= 40 ? ' / Engenhosidade' : ''}:
                     </span>
                     <button
                       type="button"
@@ -1649,9 +2126,9 @@ export function OrdemSheet({
                           : 'bg-zinc-900 hover:bg-blue-950 text-blue-200 border-blue-800/70'
                       }`}
                     >
-                      Treinado (+5 • -2 PE)
+                      Treinado (+5 • -2 {pdActive ? 'PD' : 'PE'})
                     </button>
-                    {safeData.nex >= 40 && (
+                    {!patentEvoActive && classProgNex >= 40 && (
                       <button
                         type="button"
                         onClick={() =>
@@ -1663,10 +2140,10 @@ export function OrdemSheet({
                             : 'bg-zinc-900 hover:bg-blue-950 text-blue-200 border-blue-800/70'
                         }`}
                       >
-                        Veterano (+10 • -4 PE)
+                        Veterano (+10 • -4 {pdActive ? 'PD' : 'PE'})
                       </button>
                     )}
-                    {safeData.nex >= 75 && (
+                    {!patentEvoActive && classProgNex >= 75 && (
                       <button
                         type="button"
                         onClick={() =>
@@ -1678,7 +2155,7 @@ export function OrdemSheet({
                             : 'bg-zinc-900 hover:bg-blue-950 text-blue-200 border-blue-800/70'
                         }`}
                       >
-                        Expert (+15 • -6 PE)
+                        Expert (+15 • -6 {pdActive ? 'PD' : 'PE'})
                       </button>
                     )}
                   </>
@@ -1693,9 +2170,9 @@ export function OrdemSheet({
                         ? 'bg-cyan-600 text-white border-cyan-300 shadow'
                         : 'bg-zinc-900 hover:bg-cyan-950 text-cyan-200 border-cyan-800/70'
                     }`}
-                    title="Muda o atributo-base da próxima perícia (exceto Luta e Pontaria) para Intelecto por 2 PE"
+                    title={`Muda o atributo-base da próxima perícia (exceto Luta e Pontaria) para Intelecto por ${intSwapCost} PE`}
                   >
-                    <Icon name="brain" /> Conhecimento Aplicado (-2 PE → Usar INT [{effectiveInt}d20])
+                    <Icon name="brain" /> {intSwapLabel} (-{intSwapCost} PE → Usar INT [{effectiveInt}d20])
                   </button>
                 )}
               </div>
@@ -1708,7 +2185,7 @@ export function OrdemSheet({
               const eligiblePeritoSkills = safeData.skills.filter(
                 (s) => s.trainingDegree > 0 && s.id !== 'luta' && s.id !== 'pontaria'
               );
-              const availableTiers = peritoTierList.filter((t) => safeData.nex >= t.minNex);
+              const availableTiers = peritoTierList.filter((t) => classProgNex >= t.minNex);
 
               return (
                 <div className="flex flex-col gap-2 pt-2 border-t border-blue-900/40">
@@ -1728,7 +2205,7 @@ export function OrdemSheet({
                               : 'bg-zinc-900 text-zinc-400 border-zinc-700 hover:text-white'
                           }`}
                         >
-                          +1d{t.dice} (-{t.cost} PE)
+                          +1d{t.dice} (-{t.cost} {pdActive ? 'PD' : 'PE'})
                         </button>
                       ))}
                     </div>
@@ -1817,16 +2294,17 @@ export function OrdemSheet({
               armConhecimentoAplicado && skill.id !== 'luta' && skill.id !== 'pontaria';
             const useForForIntimidacao =
               skill.id === 'intimidacao' && hasValentao && effectiveFor >= effectivePre;
-            // Olhar Sinistro (Ocultista, SaH): Presença no lugar de Intelecto em Ocultismo
-            const usePreForOcultismo =
-              skill.id === 'ocultismo' &&
-              getOrdemOcultismoAttr(abilities, effectiveInt, effectivePre).attr === 'pre';
+            // Olhar Sinistro (Ocultismo com PRE) e Racionalidade Inflexível (Vontade com INT), SaH
+            const attrOverride = getOrdemSkillAttrOverride(skill.id, abilities, {
+              int: effectiveInt,
+              pre: effectivePre,
+            });
             const attrForSkill = canUseConhecimentoAplicadoHere
               ? 'int'
               : useForForIntimidacao
               ? 'for'
-              : usePreForOcultismo
-              ? 'pre'
+              : attrOverride
+              ? attrOverride.attr
               : skill.attribute;
             const baseAttr =
               safeData.attributes[attrForSkill] +
@@ -1843,7 +2321,7 @@ export function OrdemSheet({
             const isInterludeMentSkill =
               armInterludeMental &&
               interludeMental > 0 &&
-              ['int', 'pre'].includes(attrForSkill);
+              (hasLeitorContumaz || ['int', 'pre'].includes(attrForSkill));
             const lerDiceBonusSkillCount = hasOriginPower('nerd_entusiasta') ? 2 : 1;
             const rawDiceCount =
               baseAttr +
@@ -1874,12 +2352,21 @@ export function OrdemSheet({
               loadSkillPenalty +
               missingKitPenalty;
 
+            const isUntrainedOcultismoUnlocked =
+              skill.id === 'ocultismo' && separateNexActive && safeData.nex >= 25;
             const isUntrainedLocked =
-              Boolean(meta?.trainedOnly) && effectiveTraining === 0;
+              Boolean(meta?.trainedOnly) &&
+              effectiveTraining === 0 &&
+              !isUntrainedOcultismoUnlocked;
             const isPeritoSkill = (safeData.peritoSkills || []).includes(skill.id);
+            const isEntendidoSkill = Boolean(
+              hasEntendido && (safeData.entendidoSkills || []).includes(skill.id)
+            );
 
             function handleExecuteSkillRoll(opts?: {
               forcePerito?: boolean;
+              forceEntendido?: boolean;
+              forceEmpenho?: boolean;
               forceMaosRapidas?: boolean;
               forceIdentificacaoParanormal?: boolean;
             }) {
@@ -1908,8 +2395,8 @@ export function OrdemSheet({
 
               // 2. Conhecimento Aplicado
               if (canUseConhecimentoAplicadoHere) {
-                peToSpend += 2;
-                suffixParts.push('Conhecimento Aplicado (INT)');
+                peToSpend += intSwapCost;
+                suffixParts.push(`${intSwapLabel} (INT)`);
               }
 
               // 2b. Intuição Paranormal (Ocultista)
@@ -1925,13 +2412,27 @@ export function OrdemSheet({
                 suffixParts.push('Identificação Paranormal +10');
               }
 
-              // 3. Perito
+              // 3. Perito / Entendido (Sobrevivente Esperto Estágio 4)
               const usedPerito = Boolean((armPerito || opts?.forcePerito) && isPeritoSkill);
               if (usedPerito) {
                 const peritoDieResult = Math.floor(Math.random() * activePeritoDice) + 1;
                 rollMod += peritoDieResult;
                 peToSpend += peritoCost;
                 suffixParts.push(`Perito +1d${activePeritoDice}: +${peritoDieResult}`);
+              }
+              const usedEntendido = Boolean(opts?.forceEntendido && isEntendidoSkill);
+              if (usedEntendido) {
+                const entResult = Math.floor(Math.random() * 4) + 1;
+                rollMod += entResult;
+                peToSpend += 1;
+                suffixParts.push(`Entendido +1d4: +${entResult}`);
+              }
+              // Empenho (Sobrevivente Estágio 1): 1 PE para +2 neste teste
+              const usedEmpenho = Boolean(opts?.forceEmpenho && hasEmpenhoPower);
+              if (usedEmpenho) {
+                rollMod += 2;
+                peToSpend += 1;
+                suffixParts.push('Empenho +2');
               }
 
               // 4. Primeira Impressão (+2d20 na 1ª vez da cena)
@@ -1990,6 +2491,15 @@ export function OrdemSheet({
                 }
               }
 
+              if (
+                peToSpend > 0 &&
+                narrativePeExtra > 0 &&
+                !['fortitude', 'reflexos', 'vontade', 'iniciativa'].includes(skill.id)
+              ) {
+                peToSpend += narrativePeExtra;
+                suffixParts.push(`Complexidade +${narrativePeExtra} PE`);
+              }
+
               if ((peToSpend > 0 || sceneEffectToAdd) && onSpendResource) {
                 if (!onSpendResource(peToSpend, sceneEffectToAdd)) {
                   setArmedOriginId(null);
@@ -2012,11 +2522,15 @@ export function OrdemSheet({
                 adjustInterludeDice('physical', -1);
                 setArmInterludePhysical(false);
               } else if (isInterludeMentSkill) {
-                suffixParts.push(`Ler +${lerDiceBonusSkillCount}d6`);
+                const leitorExtra =
+                  hasLeitorContumaz && armLeitorExtra && (!onSpendResource || onSpendResource(2)) ? 1 : 0;
+                if (armLeitorExtra) setArmLeitorExtra(false);
+                const lerCount = lerDiceBonusSkillCount + leitorExtra;
+                suffixParts.push(`Ler +${lerCount}d${lerDieSides}${leitorExtra ? ' (Leitor Contumaz -2 PE)' : ''}`);
                 extraDiceForSkill = [
                   {
-                    count: lerDiceBonusSkillCount,
-                    sides: 6,
+                    count: lerCount,
+                    sides: lerDieSides,
                     label:
                       hasOriginPower('nerd_entusiasta')
                         ? 'Ler (O Inteligentão)'
@@ -2070,7 +2584,7 @@ export function OrdemSheet({
                         : 'bg-zinc-900 hover:bg-amber-600 text-amber-400 hover:text-white border-zinc-700'
                     }`}
                   >
-                    <Icon name="d20" /> {rawDiceCount <= 0 ? '2d20(menor)' : `${rawDiceCount}d20`}
+                    <Icon name="d20" /> {formatOrdemDiceLabel(rawDiceCount)}
                     {totalBonus >= 0 ? `+${totalBonus}` : totalBonus}
                   </button>
 
@@ -2082,6 +2596,28 @@ export function OrdemSheet({
                       className="px-2 py-1 bg-blue-950/70 hover:bg-blue-600 text-blue-200 hover:text-white border border-blue-700/70 rounded text-[10px] font-mono font-bold transition cursor-pointer shrink-0"
                     >
                       <Icon name="graduation" /> +1d{activePeritoDice} (-{peritoCost} PE)
+                    </button>
+                  )}
+
+                  {isEntendidoSkill && (
+                    <button
+                      type="button"
+                      onClick={() => handleExecuteSkillRoll({ forceEntendido: true })}
+                      title={`Entendido (Sobrevivente Esperto Est. 4): somar +1d4 em ${skill.name} (-1 PE)`}
+                      className="px-2 py-1 bg-amber-950/70 hover:bg-amber-600 text-amber-200 hover:text-white border border-amber-700/70 rounded text-[10px] font-mono font-bold transition cursor-pointer shrink-0"
+                    >
+                      +1d4 (-1 PE)
+                    </button>
+                  )}
+
+                  {hasEmpenhoPower && (
+                    <button
+                      type="button"
+                      onClick={() => handleExecuteSkillRoll({ forceEmpenho: true })}
+                      title={`Empenho (Sobrevivente): somar +2 neste teste de ${skill.name} (-1 PE)`}
+                      className="px-2 py-1 bg-amber-950/70 hover:bg-amber-600 text-amber-200 hover:text-white border border-amber-700/70 rounded text-[10px] font-mono font-bold transition cursor-pointer shrink-0"
+                    >
+                      +2 (-1 PE)
                     </button>
                   )}
 
@@ -2176,12 +2712,12 @@ export function OrdemSheet({
                           Valentão (FOR)
                         </span>
                       )}
-                      {usePreForOcultismo && (
+                      {attrOverride && (
                         <span
                           className="text-[9px] font-black px-1.5 py-0.5 rounded bg-purple-950 text-purple-200 border border-purple-700/80"
-                          title="Olhar Sinistro: usando Presença no lugar de Intelecto para Ocultismo"
+                          title={`${attrOverride.source}: usando ${attrOverride.attr.toUpperCase()} nesta perícia`}
                         >
-                          Olhar Sinistro (PRE)
+                          {attrOverride.source} ({attrOverride.attr.toUpperCase()})
                         </span>
                       )}
                     </div>
@@ -2194,6 +2730,14 @@ export function OrdemSheet({
                         <span className="text-[10px] font-mono text-emerald-400">
                           [Efeito: {extraDice !== 0 ? `${extraDice > 0 ? '+' : ''}${extraDice}d20 ` : ''}
                           {autoBonus !== 0 ? `${autoBonus > 0 ? '+' : ''}${autoBonus}` : ''}]
+                        </span>
+                      )}
+                      {narrativeCombatActive && (
+                        <span
+                          className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-950/60 text-cyan-200 border border-cyan-800/60"
+                          title="Escolher 10 no Combate Narrativo (10 + bônus + 3 × dados extras)"
+                        >
+                          Escolher 10: {computeNarrativeTake10(rawDiceCount, totalBonus)}
                         </span>
                       )}
                     </div>
