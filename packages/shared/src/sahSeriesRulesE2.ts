@@ -2,6 +2,10 @@ import type { ComputedBonuses } from './ruleEngine';
 import type { OrdemAttributes, OrdemSheetData } from './index';
 import type { OrdemSeriesRules } from './seriesRules';
 import { getEffectiveClassProgressionNex } from './sahSeriesRulesMechanics';
+import {
+  calculatePatentEvolutionBasePd,
+  isPatentEvolutionActive,
+} from './sahPatentEvolution';
 
 export type OrdemPdMentalState = 'sao' | 'perturbado' | 'enlouquecendo';
 
@@ -44,9 +48,17 @@ export const INJURY_ATTRIBUTE_LABELS: Record<keyof OrdemAttributes, string> = {
 
 export function isDeterminationPointsActive(
   seriesRules?: Partial<OrdemSeriesRules> | null,
-  isInCampaign = false
+  isInCampaign = false,
+  sheetData?: Pick<Partial<OrdemSheetData>, 'usePatentEvolution' | 'characterClass'> | null
 ): boolean {
-  return Boolean(isInCampaign && seriesRules?.determinationPoints);
+  if (isInCampaign) {
+    return Boolean(seriesRules?.determinationPoints || seriesRules?.patentEvolution);
+  }
+  return Boolean(
+    sheetData?.usePatentEvolution &&
+      sheetData?.characterClass !== 'sobrevivente' &&
+      sheetData?.characterClass !== 'mundano'
+  );
 }
 
 export function isDebilitatingInjuriesActive(
@@ -128,6 +140,10 @@ export function calculateOrdemBasePdMax(
     return Math.max(1, mundanoPd);
   }
 
+  if (isPatentEvolutionActive(sheetData, seriesRules, isInCampaign)) {
+    return calculatePatentEvolutionBasePd(sheetData);
+  }
+
   const progNex = getEffectiveClassProgressionNex(sheetData, seriesRules, isInCampaign);
   const totalSteps =
     progNex <= 5 ? 1 : progNex === 99 ? 20 : Math.max(1, Math.floor(progNex / 5));
@@ -163,7 +179,7 @@ export function resolveOrdemPdState(
   seriesRules?: Partial<OrdemSeriesRules> | null,
   isInCampaign = false
 ): OrdemPdResolvedState {
-  const active = isDeterminationPointsActive(seriesRules, isInCampaign);
+  const active = isDeterminationPointsActive(seriesRules, isInCampaign, sheetData);
   const basePdMax =
     typeof sheetData?.pdMaxOverride === 'number' && sheetData.pdMaxOverride >= 1
       ? Math.trunc(sheetData.pdMaxOverride)
@@ -280,7 +296,7 @@ export function getPdGrowthPatch(
   seriesRules?: Partial<OrdemSeriesRules> | null,
   isInCampaign = false
 ): { pdCurrent?: number; pdMentalState?: OrdemPdMentalState } {
-  if (!isDeterminationPointsActive(seriesRules, isInCampaign)) return {};
+  if (!isDeterminationPointsActive(seriesRules, isInCampaign, nextSheet)) return {};
   if (typeof prevSheet.pdCurrent !== 'number') return {};
   const prev = resolveOrdemPdState(prevSheet, prevBonuses, seriesRules, isInCampaign);
   const next = resolveOrdemPdState(nextSheet, nextBonuses, seriesRules, isInCampaign);

@@ -14,6 +14,10 @@ import {
 } from './ordemEquipmentData';
 import type { OrdemSeriesRules } from './seriesRules';
 import { isDeterminationPointsActive } from './sahSeriesRulesE2';
+import {
+  getEffectiveExperienceLevel,
+  isSeparateNexAndLevelActive,
+} from './sahSeriesRulesMechanics';
 
 export interface ComputedBonuses {
   attributes: Record<string, number>;
@@ -160,16 +164,23 @@ export function calculateActiveBonuses(
     }
   }
 
-  // 2. Define o multiplicador de escalonamento (Nível em T20 ou Grau de NEX em Ordem: 99% = 20 graus)
+  // 2. Define o multiplicador de escalonamento (Nível em T20 ou Grau de NEX / Nível em Ordem: 99% = 20 graus)
+  const useLevelMultiplier =
+    system === 'ordem-paranormal' &&
+    Boolean(ordemSheetData) &&
+    isSeparateNexAndLevelActive(ordemSheetData, seriesRules, isInCampaign);
   const multiplier =
     system === 'ordem-paranormal'
-      ? levelOrNex === 99
+      ? useLevelMultiplier
+        ? getEffectiveExperienceLevel(ordemSheetData, seriesRules, isInCampaign)
+        : levelOrNex === 99
         ? 20
         : Math.max(1, Math.floor(levelOrNex / 5))
       : Math.max(1, levelOrNex);
 
   const pdActive =
-    system === 'ordem-paranormal' && isDeterminationPointsActive(seriesRules, isInCampaign);
+    system === 'ordem-paranormal' &&
+    isDeterminationPointsActive(seriesRules, isInCampaign, ordemSheetData);
 
   // 3. Processa cada modificador somando no alvo correspondente
   for (const mod of activeModifiers) {

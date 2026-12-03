@@ -21,6 +21,8 @@ export interface FlashbackChoice {
 }
 
 export interface SahPowerProps {
+  /** NEX efetivo da progressão (nível ou patente); `sheet.nex` é só a exposição nessas regras. */
+  progNex?: number;
   ab: CharacterAbility;
   sheet: OrdemSheetData;
   abilities: CharacterAbility[];

@@ -66,7 +66,11 @@ import {
   isPlayingWithoutMapActive,
   isResoluteInspirationActive,
   isDeterminationPointsActive,
+  isPatentEvolutionActive,
   OrdemSheetData,
+  SAH_MISSION_PRESTIGE_EVENTS,
+  computeMissionPrestigeDelta,
+  getNextPatentEvolutionTier,
 } from '@totalrpg/shared';
 import {
   DMScreenCampaignData,
@@ -312,6 +316,12 @@ export function DMScreen({
   const [isDMInterludeModalOpen, setIsDMInterludeModalOpen] = useState(false);
   const [isSeriesRulesModalOpen, setIsSeriesRulesModalOpen] = useState(false);
   const [isSavingSeriesRules, setIsSavingSeriesRules] = useState(false);
+  const [missionCaseSolved, setMissionCaseSolved] = useState(false);
+  const [missionExtraClues, setMissionExtraClues] = useState(0);
+  const [missionInnocentDeaths, setMissionInnocentDeaths] = useState(0);
+  const [missionPartyDeaths, setMissionPartyDeaths] = useState(0);
+  const [missionManualDelta, setMissionManualDelta] = useState(0);
+  const [isApplyingMissionPrestige, setIsApplyingMissionPrestige] = useState(false);
   const [dmInterludeMode, setDmInterludeMode] = useState<'all' | 'individual'>('all');
   const [dmInterludeGlobalComfort, setDmInterludeGlobalComfort] = useState<0.5 | 1 | 2 | 3>(1);
   const [dmInterludePerCharComfort, setDmInterludePerCharComfort] = useState<
@@ -487,6 +497,7 @@ export function DMScreen({
           if (patch.conditions !== undefined) nextRaw.conditions = patch.conditions;
           if (patch.sceneEffects !== undefined) nextRaw.sceneEffects = patch.sceneEffects;
           if (patch.pendingInterlude !== undefined) nextRaw.pendingInterlude = patch.pendingInterlude;
+          if (patch.prestigePoints !== undefined) nextRaw.prestigePoints = patch.prestigePoints;
         if (patch.dyingTurns !== undefined) nextRaw.dyingTurns = patch.dyingTurns;
         if (patch.deathAt !== undefined) nextRaw.deathAt = patch.deathAt;
           return {
@@ -1067,7 +1078,7 @@ async function handleDeliverItemToCharacter(
     const ally = curCamp?.characters.find((c) => c.id === allyId);
     if (!curCamp || !ally) return;
     const allyRaw = (ally.sheetData || {}) as Record<string, any>;
-    const pdActiveHere = isDeterminationPointsActive(curCamp.seriesRules, true);
+    const pdActiveHere = isDeterminationPointsActive(curCamp.seriesRules, true, allyRaw as any);
     let nextVitals = [...ally.vitals];
     let nextEffects: SceneEffect[] = Array.isArray(allyRaw.sceneEffects)
       ? [...allyRaw.sceneEffects]
@@ -1306,7 +1317,7 @@ async function handleDeliverItemToCharacter(
       hasApegoAngustiado(raw.abilities) &&
       !(Array.isArray(raw.conditions) && raw.conditions.some(isUnconsciousCondition));
     const seriesRules = latestCampaignRef.current?.seriesRules;
-    const pdActive = Boolean(seriesRules?.determinationPoints);
+    const pdActive = isDeterminationPointsActive(seriesRules, true, raw as any);
     const injuriesActive = Boolean(seriesRules?.injuries);
 
     let apegoPdPatch: Record<string, any> = {};
@@ -1998,6 +2009,99 @@ async function handleDeliverItemToCharacter(
     }
   }
 
+  async function handleApplyMissionPrestige() {
+    const campaign = latestCampaignRef.current;
+    if (!campaign || isApplyingMissionPrestige) return;
+    const delta = computeMissionPrestigeDelta({
+      caseSolved: missionCaseSolved,
+      extraClues: missionExtraClues,
+      innocentDeaths: missionInnocentDeaths,
+      partyDeaths: missionPartyDeaths,
+      manualDelta: missionManualDelta,
+    });
+    if (delta === 0) {
+      setSceneEndToast('Marque o que aconteceu na missão: o total está em 0 PP.');
+      setTimeout(() => setSceneEndToast(''), 3500);
+      return;
+    }
+    const livingChars = campaign.characters.filter((ch) => {
+      const r = (ch.sheetData || {}) as Record<string, any>;
+      const conds = Array.isArray(r.conditions) ? r.conditions : [];
+      const isDead =
+        Boolean(deathAtOf(r)) ||
+        conds.some((c: any) => String(c?.name || '').toLowerCase() === 'morto');
+      return !isDead;
+    });
+    if (livingChars.length === 0) {
+      setSceneEndToast('Nenhum personagem sobrevivente elegível para receber Prestígio.');
+      setTimeout(() => setSceneEndToast(''), 3500);
+      return;
+    }
+
+    setIsApplyingMissionPrestige(true);
+    const livingIds = new Set(livingChars.map((c) => c.id));
+    const promoReadyNames: string[] = [];
+    const updatedChars = campaign.characters.map((ch) => {
+      if (!livingIds.has(ch.id)) return ch;
+      const r = (ch.sheetData || {}) as Record<string, any>;
+      const prevPP = Number(r.prestigePoints ?? 0);
+      const nextPP = Math.max(0, prevPP + delta);
+      const nextTier = getNextPatentEvolutionTier(r.patent);
+      if (nextTier && nextPP >= nextTier.minPrestige) {
+        promoReadyNames.push(`${ch.name} (${nextTier.name})`);
+      }
+      return {
+        ...ch,
+        sheetData: {
+          ...r,
+          prestigePoints: nextPP,
+        },
+      };
+    });
+
+    setCampaign({ ...campaign, characters: updatedChars });
+    const patches = updatedChars
+      .filter((c) => livingIds.has(c.id))
+      .map((c) => ({
+        characterId: c.id,
+        prestigePoints: Number((c.sheetData as any)?.prestigePoints ?? 0),
+      }));
+    onBroadcastBatchCharacterPatch?.(patches);
+
+    try {
+      await Promise.all(
+        updatedChars
+          .filter((c) => livingIds.has(c.id))
+          .map((c) => updateCharacter(c.id, { sheetData: c.sheetData }))
+      );
+      onBroadcastCharacterSync('ALL');
+      // Zera o formulário: um segundo clique não repete a missão
+      setMissionCaseSolved(false);
+      setMissionExtraClues(0);
+      setMissionInnocentDeaths(0);
+      setMissionPartyDeaths(0);
+      setMissionManualDelta(0);
+      const promoNote =
+        promoReadyNames.length > 0
+          ? ` • Elegível para promoção: ${promoReadyNames.join(', ')}`
+          : '';
+      onLogActivity?.({
+        characterName: 'Mestre',
+        category: 'progression',
+        summary: `Prestígio da missão aplicado (${delta >= 0 ? `+${delta}` : delta} PP para ${livingChars.length} agente(s))${promoNote}`,
+        tone: delta >= 0 ? 'success' : 'warning',
+      });
+      setSceneEndToast(
+        `Prestígio aplicado (${delta >= 0 ? `+${delta}` : delta} PP) aos agentes sobreviventes!`
+      );
+      setTimeout(() => setSceneEndToast(''), 4000);
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setIsApplyingMissionPrestige(false);
+    }
+  }
+
   async function handleApplyConditionToChar(char: DMScreenCharacter, condEntry: CompendiumEntryData) {
     const rawSheet = (char.sheetData || {}) as Record<string, any>;
     const currentConditions: ActiveCondition[] = Array.isArray(rawSheet.conditions)
@@ -2159,9 +2263,14 @@ async function handleDeliverItemToCharacter(
           if (pv + temp > 0) handleQuickVitalChange(latest, 'pv', -(pv + temp));
         }
         if (preset.recoversSanPer5Nex) {
-          const amount = Math.max(0, Math.floor(Number(raw.nex ?? 0) / 5));
+          const sceneRules = latestCampaignRef.current?.seriesRules;
+          // Por patentes o NEX da ficha é só exposição: vale o NEX equivalente da patente
+          const recoveryNex = isPatentEvolutionActive(raw as any, sceneRules, true)
+            ? getEffectiveClassProgressionNex(raw as any, sceneRules, true)
+            : Number(raw.nex ?? 0);
+          const amount = Math.max(0, Math.floor(recoveryNex / 5));
           if (amount > 0) {
-            if (latestCampaignRef.current?.seriesRules?.determinationPoints) {
+            if (isDeterminationPointsActive(sceneRules, true, raw as any)) {
               const bonusesForPd = calculateActiveBonuses(
                 latest.system,
                 getEffectiveClassProgressionNex(
@@ -2987,6 +3096,117 @@ async function handleDeliverItemToCharacter(
                 )}
               </div>
 
+              {campaign.system === 'ordem-paranormal' && campaign.seriesRules?.patentEvolution && (
+                <div className="p-4 rounded-xl bg-zinc-950/85 border border-amber-500/40 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-bold text-amber-300 flex items-center gap-1.5">
+                        <Icon name="award" size={15} /> Pontos de Prestígio por Missão (Evolução por Patentes)
+                      </h4>
+                      <p className="text-[11px] text-zinc-400">
+                        {SAH_MISSION_PRESTIGE_EVENTS.map((ev) => `${ev.label}: ${ev.delta > 0 ? `+${ev.delta}` : ev.delta}`).join(' • ')}
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-black font-mono">
+                      Total:{' '}
+                      {(() => {
+                        const d = computeMissionPrestigeDelta({
+                          caseSolved: missionCaseSolved,
+                          extraClues: missionExtraClues,
+                          innocentDeaths: missionInnocentDeaths,
+                          partyDeaths: missionPartyDeaths,
+                          manualDelta: missionManualDelta,
+                        });
+                        return `${d >= 0 ? `+${d}` : d} PP`;
+                      })()}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end">
+                    <label className="flex items-center gap-2 p-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={missionCaseSolved}
+                        onChange={(e) => setMissionCaseSolved(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      <span>Caso Solucionado (+10)</span>
+                    </label>
+                    <label className="block text-[11px] text-zinc-300">
+                      <span className="block font-semibold mb-1">Pistas Extras (+2, máx. 3)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={3}
+                        value={missionExtraClues}
+                        onChange={(e) =>
+                          setMissionExtraClues(Math.max(0, Math.min(3, Math.trunc(Number(e.target.value) || 0))))
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-xs text-white font-mono"
+                      />
+                    </label>
+                    <label className="block text-[11px] text-zinc-300">
+                      <span className="block font-semibold mb-1">Inocentes Mortos (−2)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={missionInnocentDeaths}
+                        onChange={(e) =>
+                          setMissionInnocentDeaths(Math.max(0, Math.trunc(Number(e.target.value) || 0)))
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-xs text-white font-mono"
+                      />
+                    </label>
+                    <label className="block text-[11px] text-zinc-300">
+                      <span className="block font-semibold mb-1">Baixas na Equipe (−5)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={missionPartyDeaths}
+                        onChange={(e) =>
+                          setMissionPartyDeaths(Math.max(0, Math.trunc(Number(e.target.value) || 0)))
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-xs text-white font-mono"
+                      />
+                    </label>
+                    <label className="block text-[11px] text-zinc-300">
+                      <span className="block font-semibold mb-1">Ajuste Extra (±PP)</span>
+                      <input
+                        type="number"
+                        value={missionManualDelta}
+                        onChange={(e) =>
+                          setMissionManualDelta(Math.trunc(Number(e.target.value) || 0))
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-xs text-white font-mono"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="text-[11px] text-zinc-400">
+                      Perder Prestígio nunca rebaixa a patente atual (SaH p. 109).
+                    </span>
+                    <button
+                      type="button"
+                      disabled={
+                        isApplyingMissionPrestige ||
+                        computeMissionPrestigeDelta({
+                          caseSolved: missionCaseSolved,
+                          extraClues: missionExtraClues,
+                          innocentDeaths: missionInnocentDeaths,
+                          partyDeaths: missionPartyDeaths,
+                          manualDelta: missionManualDelta,
+                        }) === 0
+                      }
+                      onClick={handleApplyMissionPrestige}
+                      className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-zinc-950 text-xs font-extrabold cursor-pointer"
+                    >
+                      {isApplyingMissionPrestige ? 'Aplicando...' : 'Aplicar Prestígio à Equipe'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* CARTÕES TÁTICOS DOS JOGADORES */}
               <h3 className="text-base font-semibold text-zinc-100">
                 <Icon name="shield" /> Grupo de Personagens na Mesa ({campaign.characters.length})
@@ -3019,7 +3239,7 @@ async function handleDeliverItemToCharacter(
                   );
                   const pdActiveCard =
                     char.system === 'ordem-paranormal' &&
-                    Boolean(campaign.seriesRules?.determinationPoints);
+                    isDeterminationPointsActive(campaign.seriesRules, true, raw as any);
                   const pdCardState = pdActiveCard
                     ? resolveOrdemPdState(raw as any, bonuses, campaign.seriesRules, true)
                     : null;
@@ -3646,7 +3866,7 @@ async function handleDeliverItemToCharacter(
               isSecretRoll={isSecretRoll}
               partyTotalNex={partyTotalNex}
               activeProjectionId={monitorDirector.activeProjection?.id}
-              determinationPoints={Boolean(campaign.seriesRules?.determinationPoints)}
+              determinationPoints={isDeterminationPointsActive(campaign.seriesRules, true)}
               onUpdateThreats={setThreats}
               onRefreshCompendium={async () => {
                 const comp = await fetchCompendium(campaign.system);
@@ -3672,7 +3892,7 @@ async function handleDeliverItemToCharacter(
               onApplyPresetToCharacters={handleApplyHorrorPresetToChars}
               onNextRound={handleHorrorNextRound}
               timedEffectsCount={horrorTimedEffectsCount}
-              determinationPoints={Boolean(campaign.seriesRules?.determinationPoints)}
+              determinationPoints={isDeterminationPointsActive(campaign.seriesRules, true)}
             />
           )}
 

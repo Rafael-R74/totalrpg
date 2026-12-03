@@ -26,6 +26,7 @@ export interface SahItemActionsProps {
   inventory: RPGItem[];
   ordemSheetData: OrdemSheetData;
   bonuses: ComputedBonuses;
+  progNex?: number;
   abilities: CharacterAbility[];
   onUpdateItem: (updated: RPGItem) => void;
   onConsumeUnit: (itemId: string) => void;
@@ -145,7 +146,7 @@ export function SahItemActions(p: SahItemActionsProps) {
   ) : null;
 
   if (!k) return improvisedBanner;
-  const peLimit = getOrdemPeLimit(ordemSheetData.nex, ordemSheetData.origin, abilities);
+  const peLimit = getOrdemPeLimit(p.progNex ?? ordemSheetData.nex, ordemSheetData.origin, abilities);
   const effAgi = (ordemSheetData.attributes.agi || 0) + (bonuses.attributes.agi || 0);
   const effInt = (ordemSheetData.attributes.int || 0) + (bonuses.attributes.int || 0);
   const hasPeritoExplosivos = abilities.some(

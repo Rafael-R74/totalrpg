@@ -22,6 +22,7 @@ export * from './seriesRules';
 export * from './sahSeriesRulesMechanics';
 export * from './sahSeriesRulesE2';
 export * from './sahSeriesRulesE3';
+export * from './sahPatentEvolution';
 // Sistemas de RPG suportados
 export type SystemId = 'tormenta20' | 'ordem-paranormal' | 'duna';
 
@@ -161,6 +162,10 @@ export interface SegurarGatilhoPayload {
   dieSides: number;
   hasAtaqueEspecial: boolean;
   maxAeTotalBonus: number;
+  /** Evolução por Patentes: cada +5 custa 1 PD (sem o 1 a mais da regra por NEX). */
+  aePatentCost?: boolean;
+  /** A ficha usa Pontos de Determinação: a janela fala em PD. */
+  usesPd?: boolean;
   aeMult: number;
   peTurnLimit: number;
   maximizeCritDamage?: boolean;
@@ -320,6 +325,7 @@ export interface CharacterLivePatch {
   permanentLesoes?: import('./sahSeriesRulesE2').OrdemPermanentLesao[];
   lesaoCheckPending?: boolean;
   lesaoCheckedInScene?: boolean;
+  prestigePoints?: number;
   patchTimestamp: number;
 }
 
@@ -609,6 +615,9 @@ export interface OrdemSheetData {
   sangueFerventeAttr?: 'for' | 'agi';
   useSeparateNexAndLevel?: boolean;
   level?: number;                   // Nível de Experiência (1–20) sob NEX & Experiência (SaH p. 98)
+  usePatentEvolution?: boolean;     // Evolução por Patentes no Cofre Livre (SaH p. 108)
+  eliteTrailPowerNex?: 65 | 99;     // Agente de Elite: escolha entre 3ª (65%) ou 4ª (99%) hab. da trilha
+  ocultistaInitialSkillChoice?: 'ocultismo' | 'vontade';
   nexProgElement?: import('./nexProgression').NexProgressionElement; // Elemento de Progressão de NEX (50%+)
   nexProgChoices?: { pen25?: string; attr35?: string; pen35?: string }; // Escolhas gerais (25%/35%)
   nexTranscendedMilestones?: number[]; // Marcos de NEX (25,35,50,60,75,90) nos quais realizou Transcender

@@ -1,5 +1,6 @@
 import type { CharacterAbility, OrdemSheetData, RPGItem } from './index';
 import type { OrdemSeriesRules } from './seriesRules';
+import { getPatentEvolutionTier, isPatentEvolutionActive } from './sahPatentEvolution';
 
 // ============================================================================
 // 1. NEX & Experiência (SaH, p. 98–103)
@@ -38,21 +39,35 @@ export function experienceLevelToEquivalentNex(level: number): number {
  * Fora de campanha (Cofre Livre), usa o toggle individual `sheetData.useSeparateNexAndLevel`.
  */
 export function isSeparateNexAndLevelActive(
-  sheetData?: Pick<Partial<OrdemSheetData>, 'useSeparateNexAndLevel' | 'characterClass'> | null,
+  sheetData?: Pick<
+    Partial<OrdemSheetData>,
+    'useSeparateNexAndLevel' | 'usePatentEvolution' | 'characterClass'
+  > | null,
   seriesRules?: Partial<OrdemSeriesRules> | null,
   isInCampaign = false
 ): boolean {
-  if (sheetData?.characterClass === 'sobrevivente') return false;
+  if (sheetData?.characterClass === 'sobrevivente' || sheetData?.characterClass === 'mundano') {
+    return false;
+  }
+  if (isPatentEvolutionActive(sheetData, seriesRules, isInCampaign)) {
+    return true;
+  }
   return isInCampaign
     ? Boolean(seriesRules?.separateNexAndLevel)
     : Boolean(sheetData?.useSeparateNexAndLevel);
 }
 
 export function getEffectiveExperienceLevel(
-  sheetData?: Pick<Partial<OrdemSheetData>, 'nex' | 'level' | 'useSeparateNexAndLevel' | 'characterClass'> | null,
+  sheetData?: Pick<
+    Partial<OrdemSheetData>,
+    'nex' | 'level' | 'patent' | 'useSeparateNexAndLevel' | 'usePatentEvolution' | 'characterClass'
+  > | null,
   seriesRules?: Partial<OrdemSeriesRules> | null,
   isInCampaign = false
 ): number {
+  if (isPatentEvolutionActive(sheetData, seriesRules, isInCampaign)) {
+    return getPatentEvolutionTier(sheetData?.patent).equivalentLevel;
+  }
   const fallback = nexToExperienceLevel(Number(sheetData?.nex ?? 5));
   if (!isSeparateNexAndLevelActive(sheetData, seriesRules, isInCampaign)) {
     return fallback;
@@ -64,14 +79,21 @@ export function getEffectiveExperienceLevel(
 
 /**
  * NEX efetivo para progressão mundana/de classe (PV/PE/SAN, limite de PE, perícias, trilhas, Calejado):
+ * - Quando `patentEvolution` está ativa, usa o equivalente do Limite de PD da Patente (`5, 15, 30, 50, 75`).
  * - Quando `separateNexAndLevel` está ativa e não é Sobrevivente/Mundano, usa `experienceLevelToEquivalentNex(level)`.
  * - Caso contrário, usa `sheetData.nex`.
  */
 export function getEffectiveClassProgressionNex(
-  sheetData?: Pick<Partial<OrdemSheetData>, 'nex' | 'level' | 'useSeparateNexAndLevel' | 'characterClass'> | null,
+  sheetData?: Pick<
+    Partial<OrdemSheetData>,
+    'nex' | 'level' | 'patent' | 'useSeparateNexAndLevel' | 'usePatentEvolution' | 'characterClass'
+  > | null,
   seriesRules?: Partial<OrdemSeriesRules> | null,
   isInCampaign = false
 ): number {
+  if (isPatentEvolutionActive(sheetData, seriesRules, isInCampaign)) {
+    return getPatentEvolutionTier(sheetData?.patent).equivalentNex;
+  }
   const actualNex = Number(sheetData?.nex ?? 5);
   if (!isSeparateNexAndLevelActive(sheetData, seriesRules, isInCampaign)) {
     return actualNex;

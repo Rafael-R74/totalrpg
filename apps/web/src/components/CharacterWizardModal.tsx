@@ -39,6 +39,13 @@ import {
   ORDEM_AGE_DISADVANTAGES,
   getAgeBracketDef,
   getOcultistaMaxLearnedRitualsAtBuild,
+  SAH_PATENT_EVOLUTION_TIERS,
+  PATENT_CLASS_VITALS_CONFIG,
+  getPatentEvolutionTier,
+  getPatentMaxRitualCircle,
+  getPatentOcultistaInitialRitualCount,
+  getPatentUnlockedTrailPowers,
+  calculateOrdemBasePdMax,
 } from '@totalrpg/shared';
 import { CharacterData, createCharacter } from '../services/api';
 import { ImageUploadField } from './ImageUploadField';
@@ -96,7 +103,11 @@ export function CharacterWizardModal({
   const initialLockedNex =
     typeof lockedNex === 'number' ? lockedNex : isNexZeroActive ? 0 : 5;
   const campaignLocksSeparateNex = Boolean(seriesRules?.separateNexAndLevel);
+  const campaignLocksPatentEvo = Boolean(seriesRules?.patentEvolution);
   const [useSeparateNexLevel, setUseSeparateNexLevel] = useState<boolean>(campaignLocksSeparateNex);
+  const [usePatentEvolution, setUsePatentEvolution] = useState<boolean>(campaignLocksPatentEvo);
+  const [eliteTrailPowerNex, setEliteTrailPowerNex] = useState<65 | 99>(65);
+  const [ocultistaSkillChoice, setOcultistaSkillChoice] = useState<'ocultismo' | 'vontade'>('ocultismo');
   const [ordemLevel, setOrdemLevel] = useState<number>(
     initialLockedNex > 0 ? nexToExperienceLevel(initialLockedNex) : 1
   );
@@ -161,17 +172,32 @@ export function CharacterWizardModal({
   const [combatDefenseSkill, setCombatDefenseSkill] = useState<'fortitude' | 'reflexos'>('fortitude');
   const [ordemFreeSkills, setOrdemFreeSkills] = useState<string[]>([]);
   const [upgradedSkillDegrees, setUpgradedSkillDegrees] = useState<Record<string, 10 | 15>>({});
-  // Se o NEX baixar depois das promoções: Expert exige NEX 70%, qualquer grau exige NEX 35%.
+  // --- Memos Ordem Paranormal ---
+  const patentEvoActive =
+    usePatentEvolution && !isZeroNexCivilianClass(ordemClassId);
+  const selectedPatentTier = useMemo(
+    () => getPatentEvolutionTier(ordemPatent),
+    [ordemPatent]
+  );
+
+  // Se o NEX ou Patente baixar depois das promoções: Expert exige NEX 70% (ou Elite), qualquer grau exige NEX 35% (ou Agente Especial).
   useEffect(() => {
+    const effectiveSkillMilestoneNex = patentEvoActive
+      ? selectedPatentTier.rank >= 5
+        ? 70
+        : selectedPatentTier.rank >= 3
+        ? 35
+        : 5
+      : ordemNex;
     setUpgradedSkillDegrees((prev) => {
-      if (ordemNex >= 70) return prev;
-      if (ordemNex < 35) return Object.keys(prev).length ? {} : prev;
+      if (effectiveSkillMilestoneNex >= 70) return prev;
+      if (effectiveSkillMilestoneNex < 35) return Object.keys(prev).length ? {} : prev;
       if (!Object.values(prev).includes(15)) return prev;
       const next: Record<string, 10 | 15> = {};
-      for (const [k, v] of Object.entries(prev)) next[k] = 10;
+      for (const [k] of Object.entries(prev)) next[k] = 10;
       return next;
     });
-  }, [ordemNex]);
+  }, [ordemNex, patentEvoActive, selectedPatentTier.rank]);
   const [peritoSkills, setPeritoSkills] = useState<string[]>([]);
   const [chosenRitualIds, setChosenRitualIds] = useState<string[]>([]);
   const [ritualSearch, setRitualSearch] = useState<string>('');
@@ -272,11 +298,15 @@ export function CharacterWizardModal({
       ? survivorStage >= 3
         ? 1
         : 0
+      : patentEvoActive
+      ? [2, 4].filter((r) => selectedPatentTier.rank >= r).length
       : [20, 50, 80, 95].filter((n) => effectiveOrdemNex >= n).length;
-  // Sobrevivente não pode aumentar um atributo além de 3 mesmo no 3º estágio (SaH p. 31)
+  // Sobrevivente limita a 3; Evolução por Patentes permite até 4; padrão vai até 5.
   const maxOrdemAttrCap =
     ordemClassId === 'sobrevivente'
       ? 3
+      : patentEvoActive
+      ? 4
       : bonusNexAttrPoints > 0
       ? Math.min(5, 3 + bonusNexAttrPoints)
       : 3;
@@ -319,10 +349,15 @@ export function CharacterWizardModal({
     [allowedClassTrails, activeTrailBook]
   );
   const effectiveTrailId = useMemo(() => {
-    if (ordemNex < 10 || isZeroNexCivilianClass(ordemClassId)) return '';
+    if (isZeroNexCivilianClass(ordemClassId)) return '';
+    if (patentEvoActive) {
+      if (selectedPatentTier.rank < 3) return '';
+    } else if (ordemNex < 10) {
+      return '';
+    }
     if (availableClassTrails.some((t) => t.id === ordemTrailId)) return ordemTrailId;
     return availableClassTrails[0]?.id || '';
-  }, [ordemNex, ordemClassId, availableClassTrails, ordemTrailId]);
+  }, [ordemNex, ordemClassId, patentEvoActive, selectedPatentTier.rank, availableClassTrails, ordemTrailId]);
   const selectedTrailObj = useMemo(
     () => availableClassTrails.find((t) => t.id === effectiveTrailId),
     [availableClassTrails, effectiveTrailId]
@@ -331,6 +366,8 @@ export function CharacterWizardModal({
   const classPowerMilestoneCount =
     isZeroNexCivilianClass(ordemClassId)
       ? 0
+      : patentEvoActive
+      ? Math.max(0, selectedPatentTier.rank - 1)
       : [15, 30, 45, 60, 75, 90].filter((n) => effectiveOrdemNex >= n).length;
   const totalClassPowerSlots =
     classPowerMilestoneCount +
@@ -338,6 +375,7 @@ export function CharacterWizardModal({
       ? ageBracketDef.extraClassPowers
       : 0) +
     (!isZeroNexCivilianClass(ordemClassId) &&
+    !patentEvoActive &&
     effectiveOrdemNex >= 50 &&
     versatilityMode === 'class_power'
       ? 1
@@ -353,19 +391,26 @@ export function CharacterWizardModal({
     [chosenClassPowerIds, totalClassPowerSlots]
   );
 
-  const maxRitualCircle: 1 | 2 | 3 | 4 =
-    effectiveOrdemNex >= 85
-      ? 4
-      : effectiveOrdemNex >= 55
-      ? 3
-      : effectiveOrdemNex >= 25
-      ? 2
-      : 1;
-  const maxInitialRituals = getOcultistaMaxLearnedRitualsAtBuild(
-    effectiveOrdemNex,
-    seriesRules,
-    Boolean(seriesRules)
-  );
+  const maxRitualCircle: 1 | 2 | 3 | 4 = patentEvoActive
+    ? getPatentMaxRitualCircle(ordemPatent)
+    : effectiveOrdemNex >= 85
+    ? 4
+    : effectiveOrdemNex >= 55
+    ? 3
+    : effectiveOrdemNex >= 25
+    ? 2
+    : 1;
+  const maxInitialRituals = patentEvoActive
+    ? getPatentOcultistaInitialRitualCount(ordemPatent, seriesRules, Boolean(seriesRules)) +
+      // Graduado (Saber Ampliado): 1 ritual extra por promoção a partir de Agente Especial
+      (ordemClassId === 'ocultista' && ordemTrailId === 'graduado'
+        ? Math.max(0, selectedPatentTier.rank - 2)
+        : 0)
+    : getOcultistaMaxLearnedRitualsAtBuild(
+        effectiveOrdemNex,
+        seriesRules,
+        Boolean(seriesRules)
+      );
 
   // Perícias obrigatórias da classe Ordem e cálculo de colisão com a Origem (p. 22)
   const classMandatorySkillIds = useMemo(() => {
@@ -373,10 +418,10 @@ export function CharacterWizardModal({
       return [combatAttackSkill, combatDefenseSkill];
     }
     if (ordemClassId === 'ocultista') {
-      return ['ocultismo', 'vontade'];
+      return patentEvoActive ? [ocultistaSkillChoice] : ['ocultismo', 'vontade'];
     }
     return [];
-  }, [ordemClassId, combatAttackSkill, combatDefenseSkill]);
+  }, [ordemClassId, combatAttackSkill, combatDefenseSkill, patentEvoActive, ocultistaSkillChoice]);
 
   const classOriginCollisionBonusSlots = useMemo(() => {
     let collisions = 0;
@@ -418,8 +463,14 @@ export function CharacterWizardModal({
       originIdOrName: selectedOrdemOrigin.id,
       transcendedCount: transcendedCountPreview,
       survivorStage: ordemClassId === 'sobrevivente' ? survivorStage : undefined,
+      patentEvolution: patentEvoActive,
+      patent: ordemPatent,
     });
-    const nexMult = ordemNex === 99 ? 20 : Math.max(1, Math.floor(ordemNex / 5));
+    const nexMult = patentEvoActive
+      ? selectedPatentTier.equivalentLevel
+      : ordemNex === 99
+      ? 20
+      : Math.max(1, Math.floor(ordemNex / 5));
     const duraoExtraPv =
       ordemClassId === 'sobrevivente' && survivorStage >= 2 && survivorTrailId === 'durao'
         ? survivorStage >= 3
@@ -433,9 +484,25 @@ export function CharacterWizardModal({
         ? 5
         : 0) + duraoExtraPv;
     const extraSan = selectedOrdemOrigin.id === 'vitima' ? nexMult : 0;
+    const pdPreview =
+      patentEvoActive || seriesRules?.determinationPoints
+        ? calculateOrdemBasePdMax(
+            {
+              characterClass: ordemClassId,
+              nex: ordemNex,
+              patent: ordemPatent,
+              usePatentEvolution: patentEvoActive,
+              attributes: ordemAttrs,
+              origin: selectedOrdemOrigin.id,
+              survivorStage: ordemClassId === 'sobrevivente' ? survivorStage : undefined,
+            },
+            seriesRules,
+            Boolean(seriesRules)
+          )
+        : null;
     return {
       pv: base.pvMax + extraPv,
-      pe: base.peMax,
+      pe: pdPreview ?? base.peMax,
       san: base.sanMax + extraSan,
       defense: 10 + ordemAttrs.agi,
       maxSlots: ordemAttrs.for <= 0 ? 2 : ordemAttrs.for * 5,
@@ -489,9 +556,15 @@ export function CharacterWizardModal({
 
   // Aba da escolha de poderes: de classe, gerais (SaH) ou paranormais (Transcender)
   const [powerPickTab, setPowerPickTab] = useState<'class' | 'general' | 'paranormal'>('class');
-  const isMonstruoso = ordemClassId === 'combatente' && effectiveTrailId === 'monstruoso' && ordemNex >= 10;
+  const isMonstruoso =
+    ordemClassId === 'combatente' &&
+    effectiveTrailId === 'monstruoso' &&
+    (patentEvoActive ? selectedPatentTier.rank >= 3 : ordemNex >= 10);
   // Possuído (SaH, 10%): todo novo poder de ocultista vira Transcender
-  const possuidoOnlyTranscend = ordemClassId === 'ocultista' && effectiveTrailId === 'possuido' && ordemNex >= 10;
+  const possuidoOnlyTranscend =
+    ordemClassId === 'ocultista' &&
+    effectiveTrailId === 'possuido' &&
+    (patentEvoActive ? selectedPatentTier.rank >= 3 : ordemNex >= 10);
   const powerTabOf = (e: { id: string; category: string; metadata?: any }) =>
     e.category === 'paranormal_power' ? 'paranormal' : isOrdemGeneralPower(e as any) ? 'general' : 'class';
 
@@ -859,10 +932,11 @@ export function CharacterWizardModal({
               }, 0)
             : 0;
         const separateActiveForBuild =
-          useSeparateNexLevel && !isZeroNexCivilianClass(ordemClassId);
-        const finalNexForBuild = separateActiveForBuild
-          ? Math.min(99, ordemInitialExposureNex + learnedRitualCirclesSum)
-          : effectiveOrdemNex;
+          !patentEvoActive && useSeparateNexLevel && !isZeroNexCivilianClass(ordemClassId);
+        const finalNexForBuild =
+          patentEvoActive || separateActiveForBuild
+            ? Math.min(99, ordemInitialExposureNex + learnedRitualCirclesSum)
+            : effectiveOrdemNex;
 
         if (isVariedAgeRuleActive && ageDisadvantages.length < ageBracketDef.requiredDisadvantages) {
           setErrorMsg(
@@ -899,6 +973,11 @@ export function CharacterWizardModal({
           nex: finalNexForBuild,
           level: separateActiveForBuild ? effectiveOrdemLevel : undefined,
           useSeparateNexAndLevel: separateActiveForBuild,
+          usePatentEvolution: patentEvoActive,
+          eliteTrailPowerNex:
+            patentEvoActive && selectedPatentTier.rank === 5 ? eliteTrailPowerNex : undefined,
+          ocultistaInitialSkillChoice:
+            patentEvoActive && ordemClassId === 'ocultista' ? ocultistaSkillChoice : undefined,
           patent: ordemPatent,
           trailId: effectiveTrailId || undefined,
           ageBracket: isVariedAgeRuleActive ? ageBracket : undefined,
@@ -931,7 +1010,7 @@ export function CharacterWizardModal({
           monstruosoElement: isMonstruoso ? monstruosoElement : undefined,
           chosenClassPowerIds: chosenClassPowerIds.slice(0, totalClassPowerSlots),
           versatilityTrailId:
-            ordemNex >= 50 && versatilityMode === 'trail_10'
+            !patentEvoActive && ordemNex >= 50 && versatilityMode === 'trail_10'
               ? versatilityTrailId || undefined
               : undefined,
           skillTrainingDegrees: upgradedSkillDegrees,
@@ -1163,27 +1242,87 @@ export function CharacterWizardModal({
 
               {system === 'ordem-paranormal' && (
                 <div className="space-y-3 bg-zinc-950/60 p-4 rounded-xl border border-indigo-500/30">
-                  {(!seriesRules && isSahAllowedInWizard) && (
-                    <label className="flex items-center gap-2 text-xs text-amber-200 font-semibold cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={useSeparateNexLevel}
-                        onChange={(e) => {
-                          const on = e.target.checked;
-                          setUseSeparateNexLevel(on);
-                          if (on && ordemNex > 0) {
-                            const lv = nexToExperienceLevel(ordemNex);
-                            setOrdemLevel(lv);
-                            setOrdemNex(experienceLevelToEquivalentNex(lv));
-                          }
-                        }}
-                        className="accent-amber-500"
-                      />
-                      Usar regra opcional NEX &amp; Experiência separados (SaH, p. 98)
-                    </label>
+                  {!seriesRules && isSahAllowedInWizard && (
+                    <div className="flex flex-wrap gap-4">
+                      <label className="flex items-center gap-2 text-xs text-amber-200 font-semibold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={useSeparateNexLevel && !usePatentEvolution}
+                          onChange={(e) => {
+                            const on = e.target.checked;
+                            setUseSeparateNexLevel(on);
+                            if (on) {
+                              setUsePatentEvolution(false);
+                              if (ordemNex > 0) {
+                                const lv = nexToExperienceLevel(ordemNex);
+                                setOrdemLevel(lv);
+                                setOrdemNex(experienceLevelToEquivalentNex(lv));
+                              }
+                            }
+                          }}
+                          className="accent-amber-500"
+                        />
+                        Usar regra opcional NEX &amp; Experiência separados (SaH, p. 98)
+                      </label>
+                      <label className="flex items-center gap-2 text-xs text-violet-200 font-semibold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={usePatentEvolution}
+                          onChange={(e) => {
+                            const on = e.target.checked;
+                            setUsePatentEvolution(on);
+                            if (on) {
+                              setUseSeparateNexLevel(false);
+                              const nextPat =
+                                ordemPatent === 'Mundano' ? 'Recruta' : ordemPatent;
+                              const patTier = getPatentEvolutionTier(nextPat);
+                              setOrdemPatent(nextPat);
+                              if (isZeroNexCivilianClass(ordemClassId)) {
+                                setOrdemClassId('combatente');
+                              }
+                              setOrdemNex(patTier.equivalentNex);
+                              setOrdemAttrs({ agi: 1, for: 1, int: 1, pre: 1, vig: 1 });
+                            }
+                          }}
+                          className="accent-violet-500"
+                        />
+                        Evolução por Patentes (SaH, p. 108)
+                      </label>
+                    </div>
                   )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {useSeparateNexLevel && ordemNex > 0 ? (
+                    {patentEvoActive ? (
+                      <div className="space-y-2">
+                        <div className="p-2.5 rounded-lg bg-violet-950/30 border border-violet-500/40 text-xs text-violet-200">
+                          <span className="font-bold block">
+                            Evolução por Patentes Ativa • Limite {selectedPatentTier.pdLimit} PD/turno
+                          </span>
+                          <span className="text-[11px] text-zinc-400">
+                            Progressão por Patente (Nível eq. {selectedPatentTier.equivalentLevel} • {selectedPatentTier.maxCircle}º Círculo • Recup. {selectedPatentTier.recoveryBase})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <label className="text-[11px] font-bold text-purple-300 whitespace-nowrap">
+                            Exposição Base (NEX %):
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={99}
+                            value={ordemInitialExposureNex}
+                            onChange={(e) =>
+                              setOrdemInitialExposureNex(
+                                Math.max(0, Math.min(99, Math.trunc(Number(e.target.value) || 0)))
+                              )
+                            }
+                            className="w-20 px-2 py-1 rounded bg-zinc-900 border border-purple-700/60 text-xs font-mono text-purple-200"
+                          />
+                          <span className="text-[10px] text-zinc-400">
+                            (apenas exposição/alterações; usa Pontos de Determinação)
+                          </span>
+                        </div>
+                      </div>
+                    ) : useSeparateNexLevel && ordemNex > 0 ? (
                       <div className="space-y-2">
                         <div>
                           <label className="block text-xs font-bold uppercase text-amber-300 mb-1">
@@ -1287,14 +1426,22 @@ export function CharacterWizardModal({
                         value={ordemPatent}
                         disabled={Boolean(lockedPatent)}
                         onChange={(e) => {
-                          setOrdemPatent(e.target.value);
+                          const nextPat = e.target.value;
+                          setOrdemPatent(nextPat);
                           setChosenItemQuantities({});
                           setItemCategoryFilter('ALL');
+                          if (patentEvoActive) {
+                            const nextTier = getPatentEvolutionTier(nextPat);
+                            setOrdemNex(nextTier.equivalentNex);
+                            setOrdemAttrs({ agi: 1, for: 1, int: 1, pre: 1, vig: 1 });
+                          }
                         }}
                         className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-white text-sm disabled:opacity-60"
                       >
-                        <option value="Mundano">Mundano (1 item Cat. I)</option>
-                        {ORDEM_PATENTS.map((p) => (
+                        {!patentEvoActive && (
+                          <option value="Mundano">Mundano (1 item Cat. I)</option>
+                        )}
+                        {(patentEvoActive ? SAH_PATENT_EVOLUTION_TIERS : ORDEM_PATENTS).map((p) => (
                           <option key={p.id} value={p.name}>
                             {p.name} (Cat I:{p.categoryLimits[1]} II:{p.categoryLimits[2]} III:{p.categoryLimits[3]} IV:{p.categoryLimits[4]} • Créd. {p.creditLimit})
                           </option>
@@ -1883,7 +2030,8 @@ export function CharacterWizardModal({
                     {bonusNexAttrPoints > 0 && (
                       <span className="text-indigo-300 font-bold">
                         {' '}
-                        + {bonusNexAttrPoints} aumento(s) por NEX {ordemNex}%
+                        + {bonusNexAttrPoints} aumento(s) por{' '}
+                        {patentEvoActive ? `Patente (${ordemPatent})` : `NEX ${ordemNex}%`}
                       </span>
                     )}{' '}
                     para distribuir (máximo por atributo: <strong>{maxOrdemAttrCap}</strong>). Você pode reduzir no máximo 1 atributo para 0 para receber +1 ponto extra.
@@ -2120,6 +2268,8 @@ export function CharacterWizardModal({
                             ? `Estágio ${survivorStage} • NEX 0%`
                             : cls.id === 'mundano'
                             ? 'NEX 0%'
+                            : patentEvoActive
+                            ? `${ordemPatent} • PD`
                             : `NEX ${ordemNex}%`}
                         </span>
                       </div>
@@ -2265,11 +2415,11 @@ export function CharacterWizardModal({
                 </div>
               )}
 
-              {/* Resumo Matemático Calculado em Tempo Real (Escalonado por NEX) */}
+              {/* Resumo Matemático Calculado em Tempo Real */}
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-zinc-950 p-4 rounded-xl border border-zinc-800">
                 <div className="text-center">
                   <span className="text-[10px] font-bold uppercase text-red-400">
-                    <Icon name="heart" /> PV (NEX {ordemNex}%)
+                    <Icon name="heart" /> PV ({patentEvoActive ? ordemPatent : `NEX ${ordemNex}%`})
                   </span>
                   <div className="text-2xl font-black text-white">
                     {ordemVitalsPreview.pv}
@@ -2277,7 +2427,7 @@ export function CharacterWizardModal({
                 </div>
                 <div className="text-center">
                   <span className="text-[10px] font-bold uppercase text-amber-400">
-                    <Icon name="zap" /> PE (NEX {ordemNex}%)
+                    <Icon name="zap" /> {patentEvoActive || seriesRules?.determinationPoints ? 'PD' : 'PE'} ({patentEvoActive ? ordemPatent : `NEX ${ordemNex}%`})
                   </span>
                   <div className="text-2xl font-black text-white">
                     {ordemVitalsPreview.pe}
@@ -2285,10 +2435,17 @@ export function CharacterWizardModal({
                 </div>
                 <div className="text-center">
                   <span className="text-[10px] font-bold uppercase text-blue-400">
-                    <Icon name="brain" /> SAN (NEX {ordemNex}%)
+                    <Icon name="brain" />{' '}
+                    {patentEvoActive || seriesRules?.determinationPoints
+                      ? 'Lim. PD/turno'
+                      : `SAN (NEX ${ordemNex}%)`}
                   </span>
                   <div className="text-2xl font-black text-white">
-                    {ordemVitalsPreview.san}
+                    {patentEvoActive
+                      ? selectedPatentTier.pdLimit
+                      : seriesRules?.determinationPoints
+                      ? Math.max(1, ordemNex === 99 ? 20 : Math.floor(ordemNex / 5))
+                      : ordemVitalsPreview.san}
                   </div>
                 </div>
                 <div className="text-center">
@@ -2337,16 +2494,20 @@ export function CharacterWizardModal({
                 </div>
               </div>
 
-              {/* Trilha de Classe (Desbloqueada em NEX >= 10%) */}
-              {ordemNex >= 10 && !isZeroNexCivilianClass(ordemClassId) && availableClassTrails.length > 0 && (
+              {/* Trilha de Classe (Desbloqueada em NEX >= 10% ou Agente Especial em Evolução por Patentes) */}
+              {(patentEvoActive ? selectedPatentTier.rank >= 3 : ordemNex >= 10) &&
+                !isZeroNexCivilianClass(ordemClassId) &&
+                availableClassTrails.length > 0 && (
                 <div className="p-4 rounded-xl bg-zinc-950 border border-indigo-500/40 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h4 className="text-sm font-semibold text-zinc-100">
-                        <Icon name="route" /> Trilha de Classe (NEX {ordemNex}%)
+                        <Icon name="route" /> Trilha de Classe (
+                        {patentEvoActive ? ordemPatent : `NEX ${ordemNex}%`})
                       </h4>
                       <p className="text-[11px] text-zinc-400">
-                        Escolha sua trilha; todos os poderes desbloqueados até {ordemNex}% NEX serão adicionados automaticamente.
+                        Escolha sua trilha; todos os poderes desbloqueados até{' '}
+                        {patentEvoActive ? ordemPatent : `${ordemNex}% NEX`} serão adicionados automaticamente.
                       </p>
                     </div>
                     <select
@@ -2410,10 +2571,42 @@ export function CharacterWizardModal({
                       <Icon name="warning" /> Requisito: {selectedTrailObj.requirementText}. Garanta essa perícia no passo Perícias.
                     </p>
                   )}
+                  {patentEvoActive && selectedPatentTier.rank === 5 && selectedTrailObj && (
+                    <div className="p-3 rounded-lg bg-sky-950/30 border border-sky-500/40 space-y-2">
+                      <span className="text-xs font-bold text-sky-200 block">
+                        Agente de Elite (SaH p. 109): Escolha o 3º Poder (65%) OU o 4º Poder (99%) da Trilha
+                      </span>
+                      <div className="flex gap-2">
+                        {([65, 99] as const).map((stepN) => {
+                          const pObj = selectedTrailObj.powers.find((p) => p.nex === stepN);
+                          return (
+                            <button
+                              key={stepN}
+                              type="button"
+                              onClick={() => setEliteTrailPowerNex(stepN)}
+                              className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold border text-left cursor-pointer ${
+                                eliteTrailPowerNex === stepN
+                                  ? 'bg-sky-600/30 border-sky-400 text-white'
+                                  : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                              }`}
+                            >
+                              {stepN}%: {pObj?.name || `${stepN}%`}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                   {selectedTrailObj && (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       {selectedTrailObj.powers
-                        .filter((tp) => ordemNex >= tp.nex)
+                        .filter((tp) =>
+                          patentEvoActive
+                            ? getPatentUnlockedTrailPowers(ordemPatent, eliteTrailPowerNex).includes(
+                                tp.nex
+                              )
+                            : ordemNex >= tp.nex
+                        )
                         .map((tp) => (
                           <div
                             key={tp.nex}
@@ -2438,7 +2631,7 @@ export function CharacterWizardModal({
               )}
 
               {/* Afinidade Elemental & Versatilidade (NEX >= 50% / Nível 10) */}
-              {ordemNex >= 50 && !isZeroNexCivilianClass(ordemClassId) && (
+              {!patentEvoActive && ordemNex >= 50 && !isZeroNexCivilianClass(ordemClassId) && (
                 <div className="p-4 rounded-xl bg-zinc-950 border border-purple-500/40 space-y-3">
                   <h4 className="text-sm font-semibold text-zinc-100">
                     <Icon name="conhecimento" />{' '}
@@ -2534,7 +2727,13 @@ export function CharacterWizardModal({
                         <Icon name="zap" /> Poderes de Classe & Transcender Acumulados ({chosenClassPowerIds.length} / {totalClassPowerSlots})
                       </h4>
                       <p className="text-[11px] text-zinc-400">
-                        Marcos 15%, 30%, 45%, 60%, 75%, 90%{ordemNex >= 50 && versatilityMode === 'class_power' ? ' + Versatilidade 50%' : ''}. Poderes Paranormais descontam SAN por Transcender ({transcendedCountPreview} selecionado(s)).
+                        {patentEvoActive
+                          ? `Concedidos por patente (${ordemPatent}): 1 poder por promoção após Recruta.`
+                          : `Marcos 15%, 30%, 45%, 60%, 75%, 90%${
+                              ordemNex >= 50 && versatilityMode === 'class_power'
+                                ? ' + Versatilidade 50%'
+                                : ''
+                            }. Poderes Paranormais descontam SAN por Transcender (${transcendedCountPreview} selecionado(s)).`}
                       </p>
                     </div>
                     <input
@@ -2566,7 +2765,7 @@ export function CharacterWizardModal({
                         ([id]) =>
                           possuidoOnlyTranscend
                             ? id === 'paranormal'
-                            : useSeparateNexLevel && id === 'paranormal'
+                            : (useSeparateNexLevel || patentEvoActive) && id === 'paranormal'
                             ? false
                             : id === 'class' ||
                               selectableClassAndParanormalPowers.some((pw) => powerTabOf(pw) === id)
@@ -2679,7 +2878,9 @@ export function CharacterWizardModal({
                         <Icon name="sigil" /> Escolhido pelo Outro Lado: Selecione seus Rituais ({chosenRitualIds.length}/{maxInitialRituals} máx • mín. 3 • até {maxRitualCircle}º Círculo)
                       </h4>
                       <p className="text-xs text-zinc-400">
-                        Em NEX {ordemNex}%, você pode escolher até {maxInitialRituals} rituais até o {maxRitualCircle}º Círculo.
+                        {patentEvoActive
+                          ? `Na patente ${ordemPatent}, você pode escolher até ${maxInitialRituals} rituais até o ${maxRitualCircle}º Círculo.`
+                          : `Em NEX ${ordemNex}%, você pode escolher até ${maxInitialRituals} rituais até o ${maxRitualCircle}º Círculo.`}
                       </p>
                     </div>
                     <input
@@ -2912,6 +3113,31 @@ export function CharacterWizardModal({
           {/* ============================================================== */}
           {step === 4 && system === 'ordem-paranormal' && (
             <div className="space-y-6">
+              {/* Escolha de Ocultista sob Evolução por Patentes: Ocultismo OU Vontade (SaH p. 111) */}
+              {ordemClassId === 'ocultista' && patentEvoActive && (
+                <div className="bg-zinc-950 p-4 rounded-xl border border-purple-500/40 space-y-2">
+                  <label className="block text-xs font-bold uppercase text-purple-300">
+                    <Icon name="sigil" /> Perícia Inicial de Ocultista (Evolução por Patentes — Escolha 1)
+                  </label>
+                  <div className="flex gap-2">
+                    {(['ocultismo', 'vontade'] as const).map((sk) => (
+                      <button
+                        key={sk}
+                        type="button"
+                        onClick={() => setOcultistaSkillChoice(sk)}
+                        className={`flex-1 py-2 rounded-lg font-bold text-xs border cursor-pointer ${
+                          ocultistaSkillChoice === sk
+                            ? 'bg-purple-600 text-white border-purple-400'
+                            : 'bg-zinc-900 text-zinc-400 border-zinc-700'
+                        }`}
+                      >
+                        {sk === 'ocultismo' ? 'Ocultismo (INT)' : 'Vontade (PRE)'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Escolhas de Classe (Combatente) */}
               {ordemClassId === 'combatente' && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-zinc-950 p-4 rounded-xl border border-zinc-800">
@@ -3090,21 +3316,32 @@ export function CharacterWizardModal({
                   </div>
                 )}
 
-              {/* Graus de Treinamento Avançados (NEX >= 35% Veterano +10 / NEX >= 70% Expert +15) */}
-              {ordemNex >= 35 && !isZeroNexCivilianClass(ordemClassId) && (
+              {/* Graus de Treinamento Avançados (NEX >= 35% Veterano +10 / NEX >= 70% Expert +15, ou Ag. Especial/Elite) */}
+              {(patentEvoActive ? selectedPatentTier.rank >= 3 : ordemNex >= 35) &&
+                !isZeroNexCivilianClass(ordemClassId) && (() => {
+                const trainingUnlockedExpert = patentEvoActive
+                  ? selectedPatentTier.rank >= 5
+                  : ordemNex >= 70;
+                const trainingBaseForCls = patentEvoActive
+                  ? PATENT_CLASS_VITALS_CONFIG[
+                      ordemClassId === 'especialista' || ordemClassId === 'ocultista'
+                        ? ordemClassId
+                        : 'combatente'
+                    ].trainingUpgradeBase
+                  : selectedOrdemClass.trainingUpgradeBase;
+                const perMilestone = trainingBaseForCls + Math.max(0, ordemAttrs.int);
+                const totalPromotions = perMilestone * (trainingUnlockedExpert ? 2 : 1);
+                return (
                 <div className="bg-zinc-950 p-4 rounded-xl border border-indigo-500/40 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h4 className="text-sm font-semibold text-zinc-100">
-                        <Icon name="award" /> Graus de Treinamento (Veterano +10{ordemNex >= 70 ? ' / Expert +15' : ''})
+                        <Icon name="award" /> Graus de Treinamento (Veterano +10{trainingUnlockedExpert ? ' / Expert +15' : ''})
                       </h4>
                       <p className="text-xs text-zinc-400 max-w-[60ch]">
-                        {(() => {
-                          const per = selectedOrdemClass.trainingUpgradeBase + Math.max(0, ordemAttrs.int);
-                          return ordemNex >= 70
-                            ? `Em NEX 35% e de novo em NEX 70%, ${per} perícias treinadas sobem um grau. Cada degrau conta como uma promoção: de +5 para +10 é uma, de +10 para +15 é outra. Até ${per} perícias podem chegar a Expert.`
-                            : `Em NEX 35%, ${per} perícias treinadas sobem de Treinado (+5) para Veterano (+10).`;
-                        })()}
+                        {trainingUnlockedExpert
+                          ? `Em Agente Especial/NEX 35% e em Agente de Elite/NEX 70%, ${perMilestone} perícias treinadas sobem um grau. Até ${perMilestone} perícias podem chegar a Expert.`
+                          : `Em ${patentEvoActive ? 'Agente Especial' : 'NEX 35%'}, ${perMilestone} perícias treinadas sobem de Treinado (+5) para Veterano (+10).`}
                       </p>
                     </div>
                     <span className="text-xs font-semibold text-indigo-200 trpg-num">
@@ -3113,7 +3350,7 @@ export function CharacterWizardModal({
                         (acc, skId) => acc + (((upgradedSkillDegrees[skId] as 5 | 10 | 15 | undefined) ?? 5) - 5) / 5,
                         0
                       )}{' '}
-                      / {(selectedOrdemClass.trainingUpgradeBase + Math.max(0, ordemAttrs.int)) * (ordemNex >= 70 ? 2 : 1)}
+                      / {totalPromotions}
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -3121,9 +3358,6 @@ export function CharacterWizardModal({
                       const meta = ORDEM_SKILLS_METADATA.find((m) => m.id === id);
                       const deg: 5 | 10 | 15 =
                         (upgradedSkillDegrees[id] as 5 | 10 | 15 | undefined) ?? 5;
-                      // Grau de Treinamento: (base da classe + INT) perícias sobem UM grau em NEX 35% e de novo em NEX 70%.
-                      const perMilestone = selectedOrdemClass.trainingUpgradeBase + Math.max(0, ordemAttrs.int);
-                      const totalPromotions = perMilestone * (ordemNex >= 70 ? 2 : 1);
                       const degOf = (skId: string) =>
                         ((upgradedSkillDegrees[skId] as 5 | 10 | 15 | undefined) ?? 5);
                       const usedPromotions = allOrdemTrainedList.reduce((acc, skId) => acc + (degOf(skId) - 5) / 5, 0);
@@ -3135,7 +3369,7 @@ export function CharacterWizardModal({
                           onClick={() => {
                             const curr = deg;
                             const nextDeg: 5 | 10 | 15 =
-                              curr === 5 ? 10 : curr === 10 && ordemNex >= 70 ? 15 : 5;
+                              curr === 5 ? 10 : curr === 10 && trainingUnlockedExpert ? 15 : 5;
                             const isPromotion = nextDeg > curr;
                             if (isPromotion && usedPromotions + 1 > totalPromotions) {
                               showWizardNotice(
@@ -3145,7 +3379,7 @@ export function CharacterWizardModal({
                             }
                             if (nextDeg === 15 && expertCount + 1 > perMilestone) {
                               showWizardNotice(
-                                `No máximo ${perMilestone} perícias podem chegar a Expert (+15): cada marco de NEX sobe uma perícia só um grau.`
+                                `No máximo ${perMilestone} perícias podem chegar a Expert (+15): cada marco sobe uma perícia só um grau.`
                               );
                               return;
                             }
@@ -3170,7 +3404,8 @@ export function CharacterWizardModal({
                     })}
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {/* Arsenal & Equipamento Inicial conforme Patente Selecionada */}
               <div className="bg-zinc-950 p-4 rounded-xl border border-zinc-800 space-y-3">

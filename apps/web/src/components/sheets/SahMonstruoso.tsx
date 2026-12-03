@@ -216,7 +216,8 @@ export function MonstruosoTierAbilities({ p, element, active }: { p: Props; elem
 
 /** Transformação Monstruosa: NEX 75% (banido, perturbado) e 99% (SAN 1, confuso ao enlouquecer). */
 export function MonstruosoTransformationWarning({ p }: { p: Props }) {
-  const nex = Number(p.sheet.nex || 5);
+  // Agente de Elite com o poder de 99% (Patentes) tem a transformação completa mesmo com exposição baixa
+  const nex = has(p, 99) ? 99 : Number(p.sheet.nex || 5);
   if (nex < 75) {
     return (
       <span className="text-[11px] text-amber-300/80 text-right">

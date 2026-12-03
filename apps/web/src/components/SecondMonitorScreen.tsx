@@ -22,6 +22,8 @@ import {
   isOrdemPenaltyFormula,
   OrdemSeriesRules,
   resolveOrdemPdState,
+  isDeterminationPointsActive,
+  isPatentEvolutionActive,
 } from '@totalrpg/shared';
 import { DMScreenCampaignData, DMScreenCharacter, fetchDMScreenData } from '../services/api';
 import { CombatantEntry } from './DMScreen';
@@ -1317,7 +1319,7 @@ function PartyCard({
     true
   );
 
-  const pdActive = isOrdem && Boolean(seriesRules?.determinationPoints);
+  const pdActive = isOrdem && isDeterminationPointsActive(seriesRules, true, raw as any);
   const pdState = pdActive
     ? resolveOrdemPdState(raw as any, bonuses, seriesRules, true)
     : null;
@@ -1336,7 +1338,11 @@ function PartyCard({
 
   const meta =
     char.system === 'ordem-paranormal'
-      ? `${raw.characterClass || 'Combatente'}, NEX ${levelOrNex}%`
+      ? `${raw.characterClass || 'Combatente'}, ${
+          isPatentEvolutionActive(raw as any, seriesRules, true)
+            ? raw.patent || 'Recruta'
+            : `NEX ${levelOrNex}%`
+        }`
       : `${raw.race || 'Humano'} ${raw.characterClass || 'Guerreiro'}, nível ${levelOrNex}`;
 
   return (

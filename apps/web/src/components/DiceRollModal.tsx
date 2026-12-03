@@ -217,8 +217,9 @@ export function DiceRollModal({
     const clampedAe = clampBatchAeConfig(aeAtk, aeDmg, maxBonus);
     const aeTotalInvested = clampedAe.atk + clampedAe.dmg;
     const aeSteps = aeTotalInvested / 5;
-    const aePeCost = useAeOnNextShot && aeSteps > 0 ? 1 + aeSteps : 0;
+    const aePeCost = useAeOnNextShot && aeSteps > 0 ? (sg?.aePatentCost ? aeSteps : 1 + aeSteps) : 0;
     const totalShotPe = sgPeCost + aePeCost;
+    const costUnit = sg?.usesPd ? 'PD' : 'PE';
 
     const selectedAttackRolls = attackRolls.filter((r) => selectedHitIds[r.id] !== false);
     const isDamagePhase = damageRolls.length > 0;
@@ -387,7 +388,7 @@ export function DiceRollModal({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-orange-100 flex items-center gap-2">
                     <Icon name="flame" size={16} className="text-orange-300" /> Disparo extra ({attackRolls.length + 1}º)
-                    <span className="trpg-badge bg-orange-950! text-orange-200! trpg-num">{sgPeCost} PE</span>
+                    <span className="trpg-badge bg-orange-950! text-orange-200! trpg-num">{sgPeCost} {costUnit}</span>
                   </span>
                   {sg.hasAtaqueEspecial && (
                     <label className="flex items-center gap-2 text-sm text-zinc-200 cursor-pointer">
@@ -463,8 +464,8 @@ export function DiceRollModal({
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <span className="text-xs text-zinc-400 trpg-num">
                     {formatOrdemDiceLabel(sg.baseAttackDice)}
-                    {signed(sg.baseAttackBonus + (useAeOnNextShot ? clampedAe.atk * sg.aeMult : 0))} — custa {totalShotPe} PE,
-                    limite {sg.peTurnLimit} PE por turno
+                    {signed(sg.baseAttackBonus + (useAeOnNextShot ? clampedAe.atk * sg.aeMult : 0))} — custa {totalShotPe} {costUnit},
+                    limite {sg.peTurnLimit} {costUnit} por turno
                   </span>
                   <button
                     type="button"
@@ -474,7 +475,7 @@ export function DiceRollModal({
                         return;
                       }
                       if (totalShotPe > sg.peTurnLimit) {
-                        setSgErrorMsg(`O disparo custa ${totalShotPe} PE e seu limite é ${sg.peTurnLimit} PE por turno.`);
+                        setSgErrorMsg(`O disparo custa ${totalShotPe} ${costUnit} e seu limite é ${sg.peTurnLimit} ${costUnit} por turno.`);
                         return;
                       }
                       const appliedAtk = useAeOnNextShot ? clampedAe.atk * sg.aeMult : 0;
@@ -494,12 +495,12 @@ export function DiceRollModal({
                             typeof sg.remainingAmmoAfterShot === 'number' &&
                             sg.remainingAmmoAfterShot <= 0
                           ? 'Munição esgotada no carregador para este disparo extra.'
-                          : 'PE insuficiente para este disparo.'
+                          : `${costUnit} insuficiente para este disparo.`
                       );
                     }}
                     className="trpg-btn-secondary border-orange-700! text-orange-100!"
                   >
-                    <Icon name="flame" size={16} /> Atirar de novo (−{totalShotPe} PE)
+                    <Icon name="flame" size={16} /> Atirar de novo (−{totalShotPe} {costUnit})
                   </button>
                 </div>
               </div>

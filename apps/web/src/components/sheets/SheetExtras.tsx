@@ -74,6 +74,9 @@ import {
   isPlayingWithoutMapActive,
   isUnknownRitualsActive,
   meterToZoneLabel,
+  isPatentEvolutionActive,
+  getPatentAtaqueEspecialTiers,
+  getPatentMaxRitualCircle,
 } from '@totalrpg/shared';
 import { ImageUploadField } from '../ImageUploadField';
 import { ItemCustomizationModal } from './ItemCustomizationModal';
@@ -400,6 +403,8 @@ export function SheetExtras({
   const ordemNex = isOrdemSystem
     ? getEffectiveClassProgressionNex(ordemSheetData, seriesRules, isInCampaign)
     : actualOrdemNex;
+  const patentEvoActive =
+    isOrdemSystem && isPatentEvolutionActive(ordemSheetData, seriesRules, Boolean(isInCampaign));
   const ammoCountingActive = Boolean(isOrdemSystem && seriesRules?.ammoCounting);
 
   const latestInvForSgRef = useRef(inventory);
@@ -443,7 +448,9 @@ export function SheetExtras({
     (ordemSheetData!.characterClass === 'combatente' ||
       abilities.some((a) => a.name.toLowerCase().includes('ataque especial')));
   const maxAeTotalBonus = isOrdemSystem
-    ? getOrdemAtaqueEspecialMaxTier(ordemNex).totalBonus
+    ? patentEvoActive
+      ? getPatentAtaqueEspecialTiers(ordemSheetData?.patent).slice(-1)[0]?.totalBonus ?? 5
+      : getOrdemAtaqueEspecialMaxTier(ordemNex).totalBonus
     : 5;
 
   const combateDefensivoAb = abilities.find(
@@ -3117,8 +3124,9 @@ export function SheetExtras({
                 const aeTotalInvested = aeAtkInvest + aeDmgInvest;
                 const aeSteps = aeTotalInvested / 5;
                 const aePancadaDiscount = hasPancadaForteAeDiscount(abilities) ? 1 : 0;
+                const aeBaseCost = patentEvoActive ? aeSteps : 1 + aeSteps;
                 const aePeCostCalculated =
-                  aeSteps > 0 ? Math.max(1, 1 + aeSteps - aePancadaDiscount) : 0;
+                  aeSteps > 0 ? Math.max(1, aeBaseCost - aePancadaDiscount) : 0;
                 const aeMult = hasPotenciaMaxima && isMelee ? 2 : 1;
                 const appliedAeAtk = aeAtkInvest * aeMult;
                 const appliedAeDmg = aeDmgInvest * aeMult;
@@ -3183,6 +3191,8 @@ export function SheetExtras({
                     dieSides: effectiveDamageSides,
                     hasAtaqueEspecial,
                     maxAeTotalBonus,
+                    aePatentCost: patentEvoActive || undefined,
+                    usesPd: vitalsNow?.pdActive || undefined,
                     aeMult,
                     peTurnLimit,
                     maximizeCritDamage: isAtirarParaMatarActive,
@@ -4100,7 +4110,7 @@ export function SheetExtras({
                             )}
                           </div>
                           <span className="text-[11px] font-mono font-extrabold text-amber-300 bg-zinc-950 border border-amber-700/50 px-2 py-0.5 rounded">
-                            <Icon name="zap" /> Custo: {totalAeConfirmPe} PE
+                            <Icon name="zap" /> Custo: {totalAeConfirmPe} {vitalsNow?.pdActive ? 'PD' : 'PE'}
                             {tecnicaSecretaCost > 0
                               ? ` (${aePeCostCalculated} AE + ${tecnicaSecretaCost} Téc.)`
                               : ''}
@@ -4380,7 +4390,8 @@ export function SheetExtras({
                               }}
                               className="px-3 py-1 bg-red-600 hover:bg-red-500 disabled:bg-zinc-800 disabled:text-zinc-500 disabled:cursor-not-allowed text-white rounded-lg text-xs font-extrabold cursor-pointer shadow"
                             >
-                              <Icon name="zap" /> Confirmar Ataque (-{totalAeConfirmPe + narrativePeExtra} PE)
+                              <Icon name="zap" /> Confirmar Ataque (-{totalAeConfirmPe + narrativePeExtra}{' '}
+                              {vitalsNow?.pdActive ? 'PD' : 'PE'})
                             </button>
                           </div>
                         </div>
@@ -4876,14 +4887,15 @@ export function SheetExtras({
                 ? Number(ordemSheetData.attributes?.pre ?? 1) + (bonuses?.attributes?.['pre'] || 0)
                 : 0;
 
-            const baseProgCircle =
-              ordemSheetData && ordemNex >= 85
-                ? 4
-                : ordemSheetData && ordemNex >= 55
-                ? 3
-                : ordemSheetData && ordemNex >= 25
-                ? 2
-                : 1;
+            const baseProgCircle = patentEvoActive
+              ? getPatentMaxRitualCircle(ordemSheetData?.patent)
+              : ordemSheetData && ordemNex >= 85
+              ? 4
+              : ordemSheetData && ordemNex >= 55
+              ? 3
+              : ordemSheetData && ordemNex >= 25
+              ? 2
+              : 1;
             const baseRitualPeLimit = ordemSheetData
               ? (isEuforia ? 2 : 1) *
                 getOrdemRitualPeLimit(
@@ -5731,6 +5743,7 @@ export function SheetExtras({
                             const sahProps: SahPowerProps = {
                               ab,
                               sheet: ordemSheetData,
+                              progNex: ordemNex,
                               abilities,
                               inventory,
                               bonuses,
@@ -6890,6 +6903,7 @@ export function SheetExtras({
                           onUpdateInventory={onUpdateInventory}
                           seriesRules={seriesRules}
                           ordemSheetData={ordemSheetData}
+                          progNex={ordemNex}
                           bonuses={bonuses}
                           abilities={abilities}
                           compendiumEntries={compendiumEntries}

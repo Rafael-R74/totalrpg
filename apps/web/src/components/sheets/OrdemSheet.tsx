@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  skippedTrail65Power,
   OrdemSheetData,
   OrdemAttributes,
   OrdemSkill,
@@ -49,6 +50,11 @@ import {
   isPlayingWithoutMapActive,
   meterToZoneLabel,
   NarrativeActionComplexity,
+  SAH_PATENT_EVOLUTION_TIERS,
+  isPatentEvolutionActive,
+  getPatentEvolutionTier,
+  getNextPatentEvolutionTier,
+  getPatentPeritoTiers,
 } from '@totalrpg/shared';
 
 import { Icon } from '../ui/Icon';
@@ -93,6 +99,7 @@ interface OrdemSheetProps {
   ) => void;
   onFeedback?: (msg: string) => void;
   onOpenNexEvolution?: () => void;
+  onOpenPatentPromotion?: () => void;
   onOpenSurvivorStage?: () => void;
   onOpenSurvivorRecruit?: () => void;
   onConvertMundanoToSurvivor?: () => void;
@@ -153,6 +160,7 @@ export function OrdemSheet({
   onTranscendAtMilestone,
   onFeedback,
   onOpenNexEvolution,
+  onOpenPatentPromotion,
   onOpenSurvivorStage,
   onOpenSurvivorRecruit,
   onConvertMundanoToSurvivor,
@@ -198,10 +206,13 @@ export function OrdemSheet({
 
   const allowAttrEdit = isEditMode && canEditAttributes;
   const allowSkillEdit = isEditMode && canEditAbilities;
+  const patentEvoActive = isPatentEvolutionActive(safeData, seriesRules, Boolean(isInCampaign));
+  const curPatentTier = getPatentEvolutionTier(safeData.patent);
+  const nextPatentTier = getNextPatentEvolutionTier(safeData.patent);
   const separateNexActive = isSeparateNexAndLevelActive(safeData, seriesRules, isInCampaign);
   const effectiveLevel = getEffectiveExperienceLevel(safeData, seriesRules, isInCampaign);
   const classProgNex = getEffectiveClassProgressionNex(safeData, seriesRules, isInCampaign);
-  const pdActive = isDeterminationPointsActive(seriesRules, Boolean(isInCampaign));
+  const pdActive = isDeterminationPointsActive(seriesRules, Boolean(isInCampaign), safeData);
   const debInjuriesActive = isDebilitatingInjuriesActive(seriesRules, Boolean(isInCampaign));
   const permLesoesActive = isPermanentLesoesActive(seriesRules, Boolean(isInCampaign));
 
@@ -339,7 +350,9 @@ export function OrdemSheet({
         a.name.toLowerCase().includes('identificacao paranormal'))
   );
   const hasInabalavel =
-    (safeData.trail === 'intuitivo' && classProgNex >= 65) ||
+    (safeData.trail === 'intuitivo' &&
+      classProgNex >= 65 &&
+      !skippedTrail65Power('intuitivo', abilities)) ||
     abilities.some(
       (a) =>
         a.id === 'trail-intuitivo-65' ||
@@ -396,20 +409,33 @@ export function OrdemSheet({
   const [armIntuicaoParanormal, setArmIntuicaoParanormal] = useState(false);
 
   const [armedEcleticoDegree, setArmedEcleticoDegree] = useState<0 | 5 | 10 | 15>(0);
-  const maxPeritoTierDice: 6 | 8 | 10 | 12 =
-    classProgNex >= 85 ? 12 : classProgNex >= 55 ? 10 : classProgNex >= 25 ? 8 : 6;
+  const peritoTierList: Array<{ dice: 6 | 8 | 10 | 12; cost: number; minNex: number }> =
+    patentEvoActive
+      ? getPatentPeritoTiers(safeData.patent).map((t) => ({
+          dice: t.dice,
+          cost: t.cost,
+          minNex: 0,
+        }))
+      : [
+          { dice: 6, cost: 2, minNex: 5 },
+          { dice: 8, cost: 3, minNex: 25 },
+          { dice: 10, cost: 4, minNex: 55 },
+          { dice: 12, cost: 5, minNex: 85 },
+        ];
+  const maxPeritoTierDice: 6 | 8 | 10 | 12 = patentEvoActive
+    ? peritoTierList[peritoTierList.length - 1]?.dice ?? 6
+    : classProgNex >= 85
+    ? 12
+    : classProgNex >= 55
+    ? 10
+    : classProgNex >= 25
+    ? 8
+    : 6;
   const [selectedPeritoTierDice, setSelectedPeritoTierDice] = useState<6 | 8 | 10 | 12>(
     maxPeritoTierDice
   );
   const [armPerito, setArmPerito] = useState(false);
   const [armConhecimentoAplicado, setArmConhecimentoAplicado] = useState(false);
-
-  const peritoTierList: Array<{ dice: 6 | 8 | 10 | 12; cost: number; minNex: number }> = [
-    { dice: 6, cost: 2, minNex: 5 },
-    { dice: 8, cost: 3, minNex: 25 },
-    { dice: 10, cost: 4, minNex: 55 },
-    { dice: 12, cost: 5, minNex: 85 },
-  ];
   const activePeritoDice: 6 | 8 | 10 | 12 =
     selectedPeritoTierDice <= maxPeritoTierDice ? selectedPeritoTierDice : maxPeritoTierDice;
   const peritoBaseCost =
@@ -918,6 +944,49 @@ export function OrdemSheet({
                 <span className="text-sm font-mono font-black text-white">
                   Est. {safeData.survivorStage || 1} (0%)
                 </span>
+              ) : patentEvoActive ? (
+                <>
+                  <span className="px-2 py-1 rounded bg-violet-950/60 border border-violet-500/40 text-xs font-bold text-violet-200">
+                    Nív. eq. {curPatentTier.equivalentLevel} • Lim. {curPatentTier.pdLimit} PD
+                  </span>
+                  {allowAttrEdit ? (
+                    <input
+                      type="number"
+                      min={0}
+                      max={99}
+                      value={safeData.nex}
+                      onChange={(e) =>
+                        onChange({
+                          ...safeData,
+                          nex: Math.max(0, Math.min(99, Math.trunc(Number(e.target.value) || 0))),
+                        })
+                      }
+                      aria-label="Exposição Paranormal (NEX %)"
+                      className="w-16 bg-zinc-950 border border-purple-700/70 rounded px-2 py-1.5 text-xs text-purple-200 font-mono text-center"
+                    />
+                  ) : (
+                    <span className="text-sm font-mono font-bold text-purple-300">
+                      • {safeData.nex}% NEX
+                    </span>
+                  )}
+                  {canEditAttributes && nextPatentTier && onOpenPatentPromotion && (
+                    <button
+                      type="button"
+                      onClick={onOpenPatentPromotion}
+                      title="Abrir promoção guiada de patente"
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer shadow whitespace-nowrap ${
+                        (safeData.prestigePoints ?? 0) >= nextPatentTier.minPrestige
+                          ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 animate-pulse'
+                          : 'bg-zinc-800 hover:bg-zinc-700 text-amber-200 border border-amber-600/40'
+                      }`}
+                    >
+                      <Icon name="trending" size={13} />{' '}
+                      {(safeData.prestigePoints ?? 0) >= nextPatentTier.minPrestige
+                        ? `Promover → ${nextPatentTier.name}`
+                        : 'Promover Patente'}
+                    </button>
+                  )}
+                </>
               ) : separateNexActive ? (
                 <>
                   {allowAttrEdit ? (
@@ -1007,6 +1076,7 @@ export function OrdemSheet({
               ) : (
                 <>
                   {canEditAttributes &&
+                    !patentEvoActive &&
                     (separateNexActive ? effectiveLevel < 20 : safeData.nex < 99) &&
                     onOpenNexEvolution && (
                       <button
@@ -1088,18 +1158,22 @@ export function OrdemSheet({
                   onChange={(e) => onChange({ ...safeData, patent: e.target.value })}
                   className="flex-1 min-w-0 bg-zinc-950 border border-zinc-700 rounded px-2 py-1.5 text-xs text-white"
                 >
-                  {ORDEM_PATENTS.map((p) => (
+                  {(patentEvoActive ? SAH_PATENT_EVOLUTION_TIERS : ORDEM_PATENTS).map((p) => (
                     <option key={p.id} value={p.name}>
                       {p.name}
                     </option>
                   ))}
-                  <option value="Mundano">Mundano</option>
+                  {!patentEvoActive && <option value="Mundano">Mundano</option>}
                 </select>
                 <input
                   type="number"
                   value={safeData.prestigePoints ?? 0}
                   onChange={(e) => {
                     const pp = Math.max(0, Number(e.target.value));
+                    if (patentEvoActive) {
+                      onChange({ ...safeData, prestigePoints: pp });
+                      return;
+                    }
                     const autoPatent =
                       [...ORDEM_PATENTS].reverse().find((p) => pp >= p.minPrestige)?.name ||
                       safeData.patent;
@@ -1120,7 +1194,32 @@ export function OrdemSheet({
                 </p>
                 <span className="inline-block text-[10px] font-mono text-emerald-400">
                   <Icon name="coins" /> Crédito: <strong>{effectiveCredit}</strong>
+                  {patentEvoActive && ` • Recup. Interlúdio: ${curPatentTier.recoveryBase}`}
                 </span>
+                {!isInCampaign &&
+                  allowAttrEdit &&
+                  safeData.characterClass !== 'sobrevivente' &&
+                  safeData.characterClass !== 'mundano' && (
+                    <label className="mt-1 flex items-center gap-1.5 text-[10px] text-violet-300 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(safeData.usePatentEvolution)}
+                        onChange={(e) => {
+                          const on = e.target.checked;
+                          onChange({
+                            ...safeData,
+                            usePatentEvolution: on,
+                            patent:
+                              on && (!safeData.patent || safeData.patent === 'Mundano')
+                                ? 'Recruta'
+                                : safeData.patent,
+                          });
+                        }}
+                        className="accent-violet-500"
+                      />
+                      Evolução por Patentes (SaH)
+                    </label>
+                  )}
               </div>
             )}
           </div>
@@ -2014,7 +2113,7 @@ export function OrdemSheet({
                 {hasEcletico && (
                   <>
                     <span className="text-[11px] font-extrabold uppercase tracking-wider text-blue-300 mr-1">
-                      <Icon name="zap" /> Eclético{classProgNex >= 40 ? ' / Engenhosidade' : ''}:
+                      <Icon name="zap" /> Eclético{!patentEvoActive && classProgNex >= 40 ? ' / Engenhosidade' : ''}:
                     </span>
                     <button
                       type="button"
@@ -2027,9 +2126,9 @@ export function OrdemSheet({
                           : 'bg-zinc-900 hover:bg-blue-950 text-blue-200 border-blue-800/70'
                       }`}
                     >
-                      Treinado (+5 • -2 PE)
+                      Treinado (+5 • -2 {pdActive ? 'PD' : 'PE'})
                     </button>
-                    {classProgNex >= 40 && (
+                    {!patentEvoActive && classProgNex >= 40 && (
                       <button
                         type="button"
                         onClick={() =>
@@ -2041,10 +2140,10 @@ export function OrdemSheet({
                             : 'bg-zinc-900 hover:bg-blue-950 text-blue-200 border-blue-800/70'
                         }`}
                       >
-                        Veterano (+10 • -4 PE)
+                        Veterano (+10 • -4 {pdActive ? 'PD' : 'PE'})
                       </button>
                     )}
-                    {classProgNex >= 75 && (
+                    {!patentEvoActive && classProgNex >= 75 && (
                       <button
                         type="button"
                         onClick={() =>
@@ -2056,7 +2155,7 @@ export function OrdemSheet({
                             : 'bg-zinc-900 hover:bg-blue-950 text-blue-200 border-blue-800/70'
                         }`}
                       >
-                        Expert (+15 • -6 PE)
+                        Expert (+15 • -6 {pdActive ? 'PD' : 'PE'})
                       </button>
                     )}
                   </>
@@ -2106,7 +2205,7 @@ export function OrdemSheet({
                               : 'bg-zinc-900 text-zinc-400 border-zinc-700 hover:text-white'
                           }`}
                         >
-                          +1d{t.dice} (-{t.cost} PE)
+                          +1d{t.dice} (-{t.cost} {pdActive ? 'PD' : 'PE'})
                         </button>
                       ))}
                     </div>

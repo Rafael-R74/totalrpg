@@ -6,6 +6,7 @@ import {
   SceneEffect,
   getEffectiveAllowedSources,
   isAcceptableImageUrl,
+  isPatentEvolutionActive,
   normalizeOrdemSeriesRules,
   validateCharacterSourcesForCampaign,
 } from '@totalrpg/shared';
@@ -247,14 +248,17 @@ campaignsRouter.post('/:campaignId/invite', async (req: AuthenticatedRequest, re
 function validateOrdemCharacterRequirements(
   character: { system: string; sheetData: any },
   expectedNex?: number | null,
-  expectedPatent?: string | null
+  expectedPatent?: string | null,
+  seriesRules?: any
 ): string | null {
   if (character.system !== 'ordem-paranormal') return null;
   const charRaw = (character.sheetData || {}) as Record<string, any>;
   const charNex = Number(charRaw.nex ?? 5);
   const charPatent = String(charRaw.patent || 'Recruta');
 
-  if (typeof expectedNex === 'number' && charNex !== expectedNex) {
+  // Evolução por Patentes: o NEX da ficha é só exposição e não mede progressão
+  const nexMatters = !isPatentEvolutionActive(charRaw as any, seriesRules, true);
+  if (nexMatters && typeof expectedNex === 'number' && charNex !== expectedNex) {
     return `O Mestre exige um personagem com NEX ${expectedNex}% para este convite (o personagem escolhido está em NEX ${charNex}%).`;
   }
   if (
@@ -308,7 +312,8 @@ campaignsRouter.post('/invites/:inviteId/accept', async (req: AuthenticatedReque
     const reqError = validateOrdemCharacterRequirements(
       character,
       expectedNex,
-      expectedPatent
+      expectedPatent,
+      (invite.campaign as any).seriesRules
     );
     if (reqError) {
       return res.status(400).json({ error: reqError });
@@ -440,7 +445,8 @@ campaignsRouter.post('/join-code', async (req: AuthenticatedRequest, res) => {
     const reqError = validateOrdemCharacterRequirements(
       character,
       expectedNex,
-      expectedPatent
+      expectedPatent,
+      (campaign as any).seriesRules
     );
     if (reqError) {
       return res.status(400).json({ error: reqError });

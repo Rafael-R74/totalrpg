@@ -2378,7 +2378,7 @@ export function computeOrdemInventoryDerivedEffects(
     peKeyAttrCandidates.push('int');
   }
   const rawPre = Number(sheetData?.attributes?.pre ?? 0);
-  const pdActiveForSteps = isDeterminationPointsActive(seriesRules, isInCampaign);
+  const pdActiveForSteps = isDeterminationPointsActive(seriesRules, isInCampaign, sheetData);
   const isSurvivor = sheetData?.characterClass === 'sobrevivente';
   const effectiveExpLevel = getEffectiveExperienceLevel(sheetData, seriesRules, isInCampaign);
 

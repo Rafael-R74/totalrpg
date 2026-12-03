@@ -130,6 +130,9 @@ import {
   OrdemComplexCastProgress,
   OrdemAttributes,
   buildOrdemCharacter,
+  isPatentEvolutionActive,
+  getPatentEvolutionTier,
+  getPatentMaxRitualCircle,
 } from '@totalrpg/shared';
 import {
   FullCharacterResponse,
@@ -145,6 +148,7 @@ import { OrdemSheet } from './OrdemSheet';
 import { TormentaSheet } from './TormentaSheet';
 import { SheetExtras } from './SheetExtras';
 import { SahSurvivorRecruitModal, SahSurvivorStageModal } from './SahSurvivorModals';
+import { SahPatentPromotionModal } from './SahPatentPromotionModal';
 import {
   SahComplexCastingModal,
   ComplexCastingResolutionPayload,
@@ -400,6 +404,8 @@ export function SheetContainer({
       conditions: Array.isArray(raw.conditions) ? raw.conditions : [],
       sceneEffects: Array.isArray(raw.sceneEffects) ? raw.sceneEffects : [],
       pendingInterlude: raw.pendingInterlude ?? null,
+      prestigePoints:
+        typeof raw.prestigePoints === 'number' ? raw.prestigePoints : undefined,
       inventory: charState.inventory,
       dyingTurns: dyingTurnsOf(raw),
       deathAt: deathAtOf(raw),
@@ -661,6 +667,7 @@ export function SheetContainer({
   // para a ordem dos hooks não mudar quando a ficha termina de carregar.
   const [isSurvivorStageOpen, setIsSurvivorStageOpen] = useState(false);
   const [isSurvivorRecruitOpen, setIsSurvivorRecruitOpen] = useState(false);
+  const [isPatentPromoOpen, setIsPatentPromoOpen] = useState(false);
   const [interludeMaintenanceItemId, setInterludeMaintenanceItemId] = useState<string>('');
   const [interludeMaintenanceAmmoKey, setInterludeMaintenanceAmmoKey] = useState<string>('balas_curtas');
   const [interludeMaintenanceSealRitualId, setInterludeMaintenanceSealRitualId] = useState<string>('');
@@ -1035,6 +1042,7 @@ export function SheetContainer({
         if (patch.conditions !== undefined) nextRaw.conditions = patch.conditions;
         if (patch.sceneEffects !== undefined) nextRaw.sceneEffects = patch.sceneEffects;
         if (patch.pendingInterlude !== undefined) nextRaw.pendingInterlude = patch.pendingInterlude;
+        if (patch.prestigePoints !== undefined) nextRaw.prestigePoints = patch.prestigePoints;
         if (patch.dyingTurns !== undefined) nextRaw.dyingTurns = patch.dyingTurns;
         if (patch.deathAt !== undefined) nextRaw.deathAt = patch.deathAt;
 
@@ -1412,9 +1420,20 @@ export function SheetContainer({
     character.system === 'ordem-paranormal' && campaign ? campaignSeriesRules : undefined,
     Boolean(campaign)
   );
+  const patentEvoActive =
+    character.system === 'ordem-paranormal' &&
+    isPatentEvolutionActive(
+      rawSheet as Partial<OrdemSheetData>,
+      campaignSeriesRules,
+      Boolean(campaign)
+    );
   const pdActive =
     character.system === 'ordem-paranormal' &&
-    isDeterminationPointsActive(campaignSeriesRules, Boolean(campaign));
+    isDeterminationPointsActive(
+      campaignSeriesRules,
+      Boolean(campaign),
+      rawSheet as Partial<OrdemSheetData>
+    );
   const debInjuriesActive =
     character.system === 'ordem-paranormal' &&
     isDebilitatingInjuriesActive(campaignSeriesRules, Boolean(campaign));
@@ -3250,10 +3269,14 @@ export function SheetContainer({
       if (key !== 'amnesia_paranormal') {
         return { ...base, sheetData: { ...raw, nonLethalMadnessEffect: state } as any };
       }
+      // Compara sem o sufixo "(Combatente)" dos dois lados: poderes do banco têm outros ids
       const classPowerNames = new Set(
         ORDEM_COMPENDIUM_ENTRIES.filter(
-          (e) => e.category === 'power' && /-pwr-(comb|esp|ocu)/.test(e.id)
-        ).map((e) => e.name.trim().toLowerCase())
+          (e) =>
+            e.category === 'power' &&
+            !isOrdemGeneralPower(e) &&
+            (/-pwr-(comb|esp|ocu)/.test(e.id) || /qualquer classe/i.test(e.metadata?.requirements || ''))
+        ).map((e) => e.name.replace(/\s*\(.*\)\s*$/, '').trim().toLowerCase())
       );
       const isClassPower = (a: CharacterAbility) =>
         a.category !== 'origem' &&
@@ -4254,19 +4277,21 @@ export function SheetContainer({
       activeMadness?.key === 'euforia_catatonica';
     const lockedPreparedPe = getLockedPreparedRitualsPe(rawSheet as OrdemSheetData);
 
-    const peLimit = getOrdemPeLimit(levelOrNex, rawSheet.origin, characterAbilities);
+    const recoveryUnit = patentEvoActive
+      ? getPatentEvolutionTier(rawSheet.patent).recoveryBase
+      : getOrdemPeLimit(levelOrNex, rawSheet.origin, characterAbilities);
     const sleepBaseRecovery =
-      effectiveSleepComfort <= 0 ? 0 : Math.max(1, Math.floor(peLimit * effectiveSleepComfort));
-    const relaxBaseRecovery = Math.max(1, Math.floor(peLimit * interludeComfort));
+      effectiveSleepComfort <= 0 ? 0 : Math.max(1, Math.floor(recoveryUnit * effectiveSleepComfort));
+    const relaxBaseRecovery = Math.max(1, Math.floor(recoveryUnit * interludeComfort));
 
     const dishes = [interludeDish, interludeSecondDish].filter(Boolean);
     const extraPv =
-      dishes.filter((d) => d === 'nutritivo').length * (interludeSleep ? peLimit : 0);
+      dishes.filter((d) => d === 'nutritivo').length * (interludeSleep ? recoveryUnit : 0);
     // Jogando sem Sanidade: dormir recupera apenas PV, então o prato energético não rende PD
     const extraPe =
       pdActive || isEuforiaCatatonica
         ? 0
-        : dishes.filter((d) => d === 'energetico').length * (interludeSleep ? peLimit : 0);
+        : dishes.filter((d) => d === 'energetico').length * (interludeSleep ? recoveryUnit : 0);
     const hasNotebookInInv = (character.inventory || []).some((it) =>
       /notebook|tablet/i.test(it.name)
     );
@@ -4745,7 +4770,11 @@ export function SheetContainer({
     }
   }
 
-  function handleApplySurvivorTransition(nextSheet: OrdemSheetData, summary: string) {
+  function handleApplySurvivorTransition(
+    nextSheet: OrdemSheetData,
+    summary: string,
+    extraItems?: RPGItem[]
+  ) {
     const nextChar = applyLocalCharacterUpdate((prev) => {
       const prevRaw = (prev.sheetData || {}) as Record<string, any>;
       const prevAbilities: CharacterAbility[] = Array.isArray(prevRaw.abilities)
@@ -4754,6 +4783,10 @@ export function SheetContainer({
       const nextAbilities: CharacterAbility[] = Array.isArray(nextSheet.abilities)
         ? nextSheet.abilities
         : prevAbilities;
+      const mergedInv =
+        extraItems && extraItems.length > 0
+          ? [...(prev.inventory || []), ...extraItems]
+          : prev.inventory || [];
       const conds: ActiveCondition[] = Array.isArray(prevRaw.conditions) ? prevRaw.conditions : [];
       const effects: SceneEffect[] = Array.isArray(prevRaw.sceneEffects) ? prevRaw.sceneEffects : [];
       const oldBonuses = calculateActiveBonuses(
@@ -4779,7 +4812,7 @@ export function SheetContainer({
           Boolean(campaign)
         ),
         nextAbilities,
-        prev.inventory || [],
+        mergedInv,
         conds,
         effects,
         nextSheet,
@@ -4796,6 +4829,12 @@ export function SheetContainer({
         recruitedFromSurvivorStage: nextSheet.recruitedFromSurvivorStage,
         permanentPvSacrificed: nextSheet.permanentPvSacrificed,
         permanentPeSacrificed: nextSheet.permanentPeSacrificed,
+        patentEvolution: isPatentEvolutionActive(
+          nextSheet,
+          campaignSeriesRules,
+          Boolean(campaign)
+        ),
+        patent: nextSheet.patent,
       });
       const updatedVitals = prev.vitals.map((bar) => {
         const oldEffMax = bar.max + (oldBonuses.vitalMax[bar.id] || 0);
@@ -4831,6 +4870,7 @@ export function SheetContainer({
       return {
         ...prev,
         vitals: updatedVitals,
+        inventory: mergedInv,
         sheetData: {
           ...prevRaw,
           ...nextSheet,
@@ -4848,7 +4888,11 @@ export function SheetContainer({
     }, false);
     setIsSurvivorStageOpen(false);
     setIsSurvivorRecruitOpen(false);
-    if (nextChar) handleSaveSheet(nextChar);
+    setIsPatentPromoOpen(false);
+    if (nextChar) {
+      emitLivePatchFromCharacter(nextChar);
+      handleSaveSheet(nextChar);
+    }
     logSheetActivity({ category: 'progression', summary, tone: 'success' });
     showHoverToast(summary);
   }
@@ -5300,8 +5344,9 @@ export function SheetContainer({
               rEntry99 &&
               !nextAbilities.some(
                 (ab) =>
-                  ab.id.includes(fearRitualId) ||
-                  ab.name.toLowerCase().includes(rEntry99.name.split(' (')[0].toLowerCase())
+                  ab.category === 'ritual' &&
+                  (ab.id.includes(fearRitualId) ||
+                    ab.name.toLowerCase().includes(rEntry99.name.split(' (')[0].toLowerCase()))
               )
             ) {
               nextAbilities.push({
@@ -6895,7 +6940,9 @@ export function SheetContainer({
           activeMadness?.key === 'euforia_catatonica';
         const lockedPreparedModal = getLockedPreparedRitualsPe(rawSheet as OrdemSheetData);
 
-        const peLimitInterlude = getOrdemPeLimit(levelOrNex, rawSheet.origin, characterAbilities);
+        const peLimitInterlude = patentEvoActive
+          ? getPatentEvolutionTier(rawSheet.patent).recoveryBase
+          : getOrdemPeLimit(levelOrNex, rawSheet.origin, characterAbilities);
         const sleepBaseRec =
           effectiveSleepComfortModal <= 0
             ? 0
@@ -7686,8 +7733,9 @@ export function SheetContainer({
             {isComprehensionLimitsActive(campaignSeriesRules, Boolean(campaign)) &&
               getComprehensionLimitsMode(campaignSeriesRules) === 'field' &&
               rawSheet.characterClass === 'ocultista' && (() => {
-                const maxCircle =
-                  levelOrNex >= 85 ? 4 : levelOrNex >= 55 ? 3 : levelOrNex >= 25 ? 2 : 1;
+                const maxCircle = patentEvoActive
+                  ? getPatentMaxRitualCircle(rawSheet.patent)
+                  : levelOrNex >= 85 ? 4 : levelOrNex >= 55 ? 3 : levelOrNex >= 25 ? 2 : 1;
                 const knownSet = createKnownRitualsKeySet(characterAbilities);
                 const pool = (
                   compendiumEntries.filter((e) => e.category === 'spell').length > 0
@@ -9155,6 +9203,12 @@ export function SheetContainer({
                 recruitedFromSurvivorStage: baseRaw.recruitedFromSurvivorStage,
                 permanentPvSacrificed: baseRaw.permanentPvSacrificed,
                 permanentPeSacrificed: baseRaw.permanentPeSacrificed,
+                patentEvolution: isPatentEvolutionActive(
+                  baseRaw as Partial<OrdemSheetData>,
+                  campaignSeriesRules,
+                  Boolean(campaign)
+                ),
+                patent: baseRaw.patent,
               });
               const oldB = calculateActiveBonuses(
                 'ordem-paranormal',
@@ -9215,6 +9269,9 @@ export function SheetContainer({
           }}
           onFeedback={showHoverToast}
           onOpenNexEvolution={handleOpenNexEvolutionModal}
+          onOpenPatentPromotion={
+            canEditAttributes ? () => setIsPatentPromoOpen(true) : undefined
+          }
           onOpenSurvivorStage={() => setIsSurvivorStageOpen(true)}
           onOpenSurvivorRecruit={() => setIsSurvivorRecruitOpen(true)}
           onConvertMundanoToSurvivor={handleConvertMundanoToSurvivor}
@@ -9249,6 +9306,11 @@ export function SheetContainer({
                 campaignSeriesRules,
                 Boolean(campaign)
               );
+              const nextPatentEvoNow = isPatentEvolutionActive(
+                updatedData,
+                campaignSeriesRules,
+                Boolean(campaign)
+              );
 
               let nextVitals = prev.vitals;
               let pdMaxGrowthPatch: Record<string, any> = {};
@@ -9257,6 +9319,8 @@ export function SheetContainer({
                 nextActualNex !== prevActualNex ||
                 nextVig !== prevVig ||
                 nextPre !== prevPre ||
+                updatedData.patent !== prevRaw.patent ||
+                updatedData.usePatentEvolution !== prevRaw.usePatentEvolution ||
                 updatedData.nexProgChoices !== prevRaw.nexProgChoices
               ) {
                 const newBaseVitals = calculateOrdemBaseVitals({
@@ -9274,6 +9338,8 @@ export function SheetContainer({
                     updatedData.permanentPvSacrificed ?? prevRaw.permanentPvSacrificed,
                   permanentPeSacrificed:
                     updatedData.permanentPeSacrificed ?? prevRaw.permanentPeSacrificed,
+                  patentEvolution: nextPatentEvoNow,
+                  patent: updatedData.patent,
                 });
                 const prevAbilities: CharacterAbility[] = Array.isArray(prevRaw.abilities)
                   ? prevRaw.abilities
@@ -9388,6 +9454,12 @@ export function SheetContainer({
                   useSeparateNexAndLevel:
                     updatedData.useSeparateNexAndLevel ?? prevRaw.useSeparateNexAndLevel,
                   level: updatedData.level ?? prevRaw.level,
+                  usePatentEvolution:
+                    updatedData.usePatentEvolution ?? prevRaw.usePatentEvolution,
+                  eliteTrailPowerNex:
+                    updatedData.eliteTrailPowerNex ?? prevRaw.eliteTrailPowerNex,
+                  ocultistaInitialSkillChoice:
+                    updatedData.ocultistaInitialSkillChoice ?? prevRaw.ocultistaInitialSkillChoice,
                   nexProgElement: updatedData.nexProgElement ?? prevRaw.nexProgElement,
                   nexProgChoices: updatedData.nexProgChoices ?? prevRaw.nexProgChoices,
                   nexTranscendedMilestones:
@@ -9763,6 +9835,24 @@ export function SheetContainer({
         />
       )}
 
+      {character.system === 'ordem-paranormal' && isPatentPromoOpen && (
+        <SahPatentPromotionModal
+          open={isPatentPromoOpen}
+          onClose={() => setIsPatentPromoOpen(false)}
+          sheet={{ ...(rawSheet as OrdemSheetData), abilities: characterAbilities }}
+          inventory={character.inventory || []}
+          currentBasePvMax={character.vitals.find((v) => v.id === 'pv')?.max}
+          compendiumEntries={compendiumEntries}
+          seriesRules={campaignSeriesRules}
+          isInCampaign={Boolean(campaign)}
+          allowedSources={campaignAllowedSources}
+          canOverridePrestige={isFreeVault || isDM}
+          attrCap={(k) => ageAttrCap(k, 4)}
+          isAttrBlocked={isAttrBlockedByAge}
+          onConfirmPromotion={handleApplySurvivorTransition}
+        />
+      )}
+
       {character.system === 'ordem-paranormal' && complexCastModalState && (
         <SahComplexCastingModal
           mode={complexCastModalState.mode}
@@ -9774,7 +9864,15 @@ export function SheetContainer({
           bonuses={bonuses}
           levelOrNex={levelOrNex}
           maxCircleUnlocked={
-            levelOrNex >= 85 ? 4 : levelOrNex >= 55 ? 3 : levelOrNex >= 25 ? 2 : 1
+            patentEvoActive
+              ? getPatentMaxRitualCircle(rawSheet.patent)
+              : levelOrNex >= 85
+              ? 4
+              : levelOrNex >= 55
+              ? 3
+              : levelOrNex >= 25
+              ? 2
+              : 1
           }
           pdActive={pdActive}
           allowedSources={campaignAllowedSources}

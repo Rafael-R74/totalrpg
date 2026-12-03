@@ -26,6 +26,8 @@ interface InventoryItemActionBarProps {
   seriesRules?: Partial<OrdemSeriesRules> | null;
   ordemSheetData: OrdemSheetData;
   bonuses: ComputedBonuses;
+  /** NEX efetivo da progressão (nível ou patente). */
+  progNex?: number;
   abilities: CharacterAbility[];
   compendiumEntries: CompendiumEntryData[];
   onUpdateItem: (updated: RPGItem) => void;
@@ -88,6 +90,7 @@ function getSkillRollParams(
 }
 
 export function InventoryItemActionBar({
+  progNex,
   item,
   inventory = [],
   onUpdateInventory,
@@ -113,7 +116,7 @@ export function InventoryItemActionBar({
   onRoll,
 }: InventoryItemActionBarProps) {
   const ln = item.name.toLowerCase();
-  const peLimit = getOrdemPeLimit(ordemSheetData.nex, ordemSheetData.origin, abilities);
+  const peLimit = getOrdemPeLimit(progNex ?? ordemSheetData.nex, ordemSheetData.origin, abilities);
   const effAgi = (ordemSheetData.attributes.agi || 0) + (bonuses.attributes.agi || 0);
   const effInt = (ordemSheetData.attributes.int || 0) + (bonuses.attributes.int || 0);
   const effPre = (ordemSheetData.attributes.pre || 0) + (bonuses.attributes.pre || 0);
@@ -1229,6 +1232,7 @@ export function InventoryItemActionBar({
         item={item}
         inventory={inventory}
         ordemSheetData={ordemSheetData}
+        progNex={progNex}
         bonuses={bonuses}
         abilities={abilities}
         onUpdateItem={onUpdateItem}

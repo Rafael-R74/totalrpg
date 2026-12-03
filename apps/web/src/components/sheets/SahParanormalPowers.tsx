@@ -58,7 +58,7 @@ const hasAffinity = (ab: CharacterAbility) => Boolean(ab.hasAffinityUpgrade || /
 
 /** DT de habilidade de Ordem: 10 + limite de PE + atributo. */
 function powerDt(p: Props, attr: 'pre' | 'int' | 'vig' | 'agi' | 'for'): number {
-  return 10 + getOrdemPeLimit(p.sheet.nex, p.sheet.origin, p.abilities) + attrValue(p, attr);
+  return 10 + getOrdemPeLimit(p.progNex ?? p.sheet.nex, p.sheet.origin, p.abilities) + attrValue(p, attr);
 }
 
 // ---------------------------------------------------------------------------
