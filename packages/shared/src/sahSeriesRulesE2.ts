@@ -84,19 +84,6 @@ export function rollInjuryAttribute1d6(d6Roll: number): keyof OrdemAttributes | 
   }
 }
 
-export function hasCicatrizesPsicologicasPdBonus(
-  sheetData?: Partial<OrdemSheetData> | null
-): boolean {
-  const normOrigin = (sheetData?.origin || '').trim().toLowerCase();
-  const flashback = (sheetData?.originMeta?.flashbackOriginId || '').trim().toLowerCase();
-  return (
-    normOrigin === 'vitima' ||
-    normOrigin === 'vítima' ||
-    flashback === 'vitima' ||
-    flashback === 'vítima'
-  );
-}
-
 const PD_CLASS_CONFIG: Record<
   'combatente' | 'especialista' | 'ocultista',
   { initialBase: number; perStep: number; recruitBonus: number }
@@ -239,6 +226,14 @@ export function applyPdSpend(
     tempPdMax: nextTemp <= 0 ? 0 : prevTempMax,
     mentalState: state.mentalState,
   };
+}
+
+/** Troca "3 PE", "1d4 SAN" e "4 de Sanidade" por PD nos avisos da ficha. */
+export function toPdText(text: string): string {
+  return text
+    .replace(/(\d)\s+(?:PE|SAN)\b/g, '$1 PD')
+    .replace(/(\d)\s+(?:pontos? )?de Sanidade\b/g, '$1 PD')
+    .replace(/SAN (\d)/g, '$1 PD');
 }
 
 /** PD gravados na ficha, limitados ao máximo atual (que pode ter caído depois da gravação). */

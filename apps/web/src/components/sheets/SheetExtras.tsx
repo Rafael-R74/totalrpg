@@ -66,6 +66,7 @@ import {
   checkOrdemProtectionProficiency,
   SessionActivityCategory,
   SessionActivityLogEntry,
+  toPdText,
 } from '@totalrpg/shared';
 import { ImageUploadField } from '../ImageUploadField';
 import { ItemCustomizationModal } from './ItemCustomizationModal';
@@ -2347,7 +2348,7 @@ export function SheetExtras({
         <div className="flex flex-col gap-4">
           {combatTabFeedback && (
             <div className="bg-amber-950/70 border border-amber-500/70 text-amber-100 px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-between">
-              <span>{combatTabFeedback}</span>
+              <span>{vitalsNow?.pdActive ? toPdText(combatTabFeedback) : combatTabFeedback}</span>
               <button
                 type="button"
                 onClick={() => setCombatTabFeedback('')}
@@ -4383,7 +4384,7 @@ export function SheetExtras({
         <div className="flex flex-col gap-3">
           {abilityUseFeedback && (
             <div className="bg-emerald-950/80 border border-emerald-600 text-emerald-200 px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between">
-              <span>{abilityUseFeedback}</span>
+              <span>{vitalsNow?.pdActive ? toPdText(abilityUseFeedback) : abilityUseFeedback}</span>
               <button
                 type="button"
                 onClick={() => setAbilityUseFeedback('')}
@@ -6265,7 +6266,7 @@ export function SheetExtras({
         <div className="flex flex-col gap-4">
           {inventoryFeedback && (
             <div className="bg-emerald-950/80 border border-emerald-600 text-emerald-200 px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2">
-              <span>{inventoryFeedback}</span>
+              <span>{vitalsNow?.pdActive ? toPdText(inventoryFeedback) : inventoryFeedback}</span>
               <button
                 type="button"
                 onClick={() => setInventoryFeedback('')}

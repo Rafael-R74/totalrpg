@@ -99,6 +99,7 @@ import {
   applyPdRecovery,
   applyPdLoss,
   clampPdCurrent,
+  toPdText,
   calculateOrdemBasePdMax,
   INJURY_ATTRIBUTE_LABELS,
   OrdemDebilitatingInjury,
@@ -3941,7 +3942,7 @@ export function SheetContainer({
     logSheetActivity({
       category: 'vital',
       summary: reason,
-      costText: kind === 'pv' ? '-1 PV Máx' : '-1 PE Máx',
+      costText: kind === 'pv' ? '-1 PV Máx' : pdActive ? '-1 PD Máx' : '-1 PE Máx',
       tone: 'danger',
     });
   }
@@ -5684,7 +5685,17 @@ export function SheetContainer({
                     )}
                   </div>
                   <p className="text-xs font-bold">
-                    {ritualCastSummaryModal.isMedoRitual
+                    {pdActive
+                      ? ritualCastSummaryModal.passed
+                        ? 'Sucesso no Custo do Paranormal! Sua mente resistiu ao Outro Lado (0 PD perdidos).'
+                        : `${
+                            ritualCastSummaryModal.isMedoRitual
+                              ? 'Invocando o Medo'
+                              : 'Falha no Custo do Paranormal'
+                          }: você perdeu ${
+                            ritualCastSummaryModal.sanLost + ritualCastSummaryModal.permSanLost
+                          } PD.`
+                      : ritualCastSummaryModal.isMedoRitual
                       ? `Invocando o Medo: você perdeu ${ritualCastSummaryModal.sanLost} de Sanidade atual e -${ritualCastSummaryModal.permSanLost} de Sanidade Máxima Permanente!`
                       : ritualCastSummaryModal.passed
                       ? 'Sucesso no Custo do Paranormal! Sua mente resistiu ao Outro Lado (0 de Sanidade perdida).'
@@ -8315,7 +8326,11 @@ export function SheetContainer({
               }),
             };
           });
-          logSheetActivity({ category: 'ability', summary: reason, tone: 'purple' });
+          logSheetActivity({
+            category: 'ability',
+            summary: pdActive ? toPdText(reason) : reason,
+            tone: 'purple',
+          });
         }}
         pvDamageTaken={(() => {
           const pv = character.vitals.find((b) => b.id === 'pv');
