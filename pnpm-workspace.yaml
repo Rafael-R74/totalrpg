@@ -2,6 +2,10 @@ packages:
   - 'apps/*'
   - 'packages/*'
 
+# Seguranca (GHSA-37g9-w4hg-h9qr): o socket.io ainda pede um ws vulneravel
+overrides:
+  'ws@>=8.0.0 <8.23.0': '^8.23.0'
+
 allowBuilds:
   esbuild: true
 permissions:
