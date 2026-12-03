@@ -39,6 +39,10 @@ import { MonitorAtmosphereLayer } from './monitor/MonitorAtmosphereLayer';
 
 const monitorSocket: Socket<ServerToClientEvents, ClientToServerEvents> = io(BACKEND_ORIGIN, {
   autoConnect: false,
+  // Identifica a TV como sendo do mestre: o servidor só manda a cena completa para ele.
+  auth: (cb) => {
+    cb({ token: localStorage.getItem('totalrpg_token') || undefined });
+  },
 });
 
 /** Dados de demonstração só em desenvolvimento (?monitorCampaignId=demo). Arquivo fora do git. */

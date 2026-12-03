@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../prisma';
 import { authMiddleware, AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { createDefaultOrdemSheet, createDefaultT20Sheet, VitalBar } from '@totalrpg/shared';
+import { PLAYER_CAMPAIGN_SELECT, toPlayerCombatState } from '../campaignPrivacy';
 import { diffAndLogCharacterUpdate } from '../activityLogService';
 import {
   extractCleanIpFromRequest,
@@ -46,7 +47,7 @@ charactersRouter.get('/:id', async (req: AuthenticatedRequest, res) => {
     const character = await prisma.character.findUnique({
       where: { id },
       include: {
-        campaign: true,
+        campaign: { select: { ...PLAYER_CAMPAIGN_SELECT, combatState: true } },
       },
     });
 
@@ -77,7 +78,13 @@ charactersRouter.get('/:id', async (req: AuthenticatedRequest, res) => {
       return res.status(403).json({ error: 'Sem permissão para visualizar esta ficha.' });
     }
 
-    return res.json(character);
+    return res.json({
+      ...character,
+      campaign: character.campaign && {
+        ...character.campaign,
+        combatState: toPlayerCombatState(character.campaign.combatState),
+      },
+    });
   } catch (error) {
     console.error('Erro ao buscar personagem:', error);
     return res.status(500).json({ error: 'Erro ao carregar dados do personagem.' });

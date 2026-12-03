@@ -221,6 +221,7 @@ export default function App() {
   }, [currentUser?.id]);
 
   useEffect(() => {
+    if (!currentUser?.id) return;
     let active = true;
     fetchContentPack()
       .then((res) => {
@@ -236,7 +237,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [currentUser?.id]);
 
   const activeRoomId =
     currentCampaignSession?.campaignId ||

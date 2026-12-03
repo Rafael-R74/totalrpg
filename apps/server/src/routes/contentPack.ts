@@ -34,7 +34,8 @@ contentPackRouter.get('/sigil-font', authMiddleware as any, (_req, res) => {
   return res.sendFile(fontPath);
 });
 
-contentPackRouter.get('/', (_req, res) => {
+// Traz o texto do livro: só para quem está logado
+contentPackRouter.get('/', authMiddleware as any, (_req, res) => {
   return res.json(getLoadedContentPackState());
 });
 

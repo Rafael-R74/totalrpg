@@ -32,6 +32,7 @@ import {
   updateSocketPresence,
   verifyTokenIdentity,
 } from './adminTelemetryService';
+import { toPlayerCombatState } from './campaignPrivacy';
 import path from 'path';
 import fs from 'node:fs';
 import uploadsRouter from './routes/uploads';
@@ -214,13 +215,21 @@ io.on('connection', (socket) => {
   // Mestre atualiza a cena, turno de combate, mercador ativo ou pista projetada no 2º Monitor
   socket.on('monitor:sync', ({ campaignId, director, combatState, merchants, postIts }) => {
     if (!campaignId) return;
-    const emit = () =>
-      socket.to(campaignId).emit('monitor:updated', {
-        director,
-        combatState,
-        merchants,
-        postIts,
-      });
+    // A TV e o Escudo (logados como mestre) recebem tudo; os jogadores, só a ordem de turnos e a cena.
+    const emit = () => {
+      const dmId = campaignDmCache.get(campaignId);
+      const full = { director, combatState, merchants, postIts };
+      const safe = {
+        director: (director && { horrorScene: director.horrorScene }) as typeof director,
+        combatState: toPlayerCombatState(combatState) as typeof combatState,
+      };
+      for (const sid of io.sockets.adapter.rooms.get(campaignId) ?? []) {
+        const target = io.sockets.sockets.get(sid);
+        if (!target || sid === socket.id) continue;
+        const isDm = Boolean(dmId) && getSocketUserId(target) === dmId;
+        target.emit('monitor:updated', isDm ? full : safe);
+      }
+    };
     // Com o mestre já conhecido, repassa na hora (mantém a ordem ao arrastar controles da TV).
     const known = isKnownCampaignDm(socket, campaignId);
     if (known === true) return emit();

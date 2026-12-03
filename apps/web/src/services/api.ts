@@ -405,7 +405,7 @@ export async function fetchContentPack(): Promise<{
   stats: ContentPackApplyStats | null;
   pack: TotalRpgContentPack | null;
 }> {
-  const response = await fetch(`${API_URL}/content-pack`);
+  const response = await fetch(`${API_URL}/content-pack`, { headers: getAuthHeader() });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Erro ao buscar Content Pack.');
   return data;

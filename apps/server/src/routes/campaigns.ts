@@ -9,6 +9,7 @@ import {
   normalizeOrdemSeriesRules,
   validateCharacterSourcesForCampaign,
 } from '@totalrpg/shared';
+import { PLAYER_CAMPAIGN_SELECT } from '../campaignPrivacy';
 import {
   clearCampaignActivityLog,
   getCampaignActivityLog,
@@ -118,7 +119,8 @@ campaignsRouter.get('/player', async (req: AuthenticatedRequest, res) => {
           some: { ownerId: req.userId }
         }
       },
-      include: {
+      select: {
+        ...PLAYER_CAMPAIGN_SELECT,
         dm: { select: { username: true } },
         characters: {
           where: { ownerId: req.userId } 
@@ -143,7 +145,7 @@ campaignsRouter.get('/invites', async (req: AuthenticatedRequest, res) => {
       },
       include: {
         campaign: {
-          include: { dm: { select: { username: true } } }
+          select: { ...PLAYER_CAMPAIGN_SELECT, dm: { select: { username: true } } }
         }
       }
     });
