@@ -10,6 +10,7 @@ import {
   SceneEffect,
   CharacterLivePatch,
   calculateActiveBonuses,
+  getEffectiveClassProgressionNex,
   computeHorrorTensionVignetteIntensity,
   hasDyingCondition,
   getDyingTurnsToDie,
@@ -19,6 +20,8 @@ import {
   ServerToClientEvents,
   ClientToServerEvents,
   isOrdemPenaltyFormula,
+  OrdemSeriesRules,
+  resolveOrdemPdState,
 } from '@totalrpg/shared';
 import { DMScreenCampaignData, DMScreenCharacter, fetchDMScreenData } from '../services/api';
 import { CombatantEntry } from './DMScreen';
@@ -361,6 +364,18 @@ export function SecondMonitorScreen({ campaignId, preview = false }: SecondMonit
         if (patch.tempHpMax !== undefined) nextRaw.tempHpMax = patch.tempHpMax;
         if (patch.tempPe !== undefined) nextRaw.tempPe = patch.tempPe;
         if (patch.tempPeMax !== undefined) nextRaw.tempPeMax = patch.tempPeMax;
+        if (patch.pdCurrent !== undefined) nextRaw.pdCurrent = patch.pdCurrent;
+        if (patch.tempPd !== undefined) nextRaw.tempPd = patch.tempPd;
+        if (patch.tempPdMax !== undefined) nextRaw.tempPdMax = patch.tempPdMax;
+        if (patch.pdMentalState !== undefined) nextRaw.pdMentalState = patch.pdMentalState;
+        if (patch.debilitatingInjuries !== undefined)
+          nextRaw.debilitatingInjuries = patch.debilitatingInjuries;
+        if (patch.permanentLesoes !== undefined)
+          nextRaw.permanentLesoes = patch.permanentLesoes;
+        if (patch.lesaoCheckPending !== undefined)
+          nextRaw.lesaoCheckPending = patch.lesaoCheckPending;
+        if (patch.lesaoCheckedInScene !== undefined)
+          nextRaw.lesaoCheckedInScene = patch.lesaoCheckedInScene;
         if (patch.conditions !== undefined) nextRaw.conditions = patch.conditions;
         if (patch.sceneEffects !== undefined) nextRaw.sceneEffects = patch.sceneEffects;
         if (patch.pendingInterlude !== undefined) nextRaw.pendingInterlude = patch.pendingInterlude;
@@ -1129,6 +1144,7 @@ export function SecondMonitorScreen({ campaignId, preview = false }: SecondMonit
                   inCombat={showTurnRail && combatants.some((c) => c.characterId === char.id)}
                   isTurn={Boolean(activeTurnCombatant && activeTurnCombatant.characterId === char.id)}
                   compact={partyDensity >= 4}
+                  seriesRules={(campaign as any)?.seriesRules}
                 />
               ))}
             </div>
@@ -1269,16 +1285,21 @@ function PartyCard({
   isTurn,
   compact,
   inCombat,
+  seriesRules,
 }: {
   char: DMScreenCharacter;
   isTurn: boolean;
   compact: boolean;
   inCombat: boolean;
+  seriesRules?: Partial<OrdemSeriesRules> | null;
 }) {
   const raw = (char.sheetData || {}) as Record<string, any>;
   const abilities: CharacterAbility[] = Array.isArray(raw.abilities) ? raw.abilities : [];
   const conditions: ActiveCondition[] = Array.isArray(raw.conditions) ? raw.conditions : [];
-  const levelOrNex = char.system === 'ordem-paranormal' ? Number(raw.nex ?? 5) : Number(raw.level ?? 1);
+  const isOrdem = char.system === 'ordem-paranormal';
+  const levelOrNex = isOrdem
+    ? getEffectiveClassProgressionNex(raw as any, seriesRules, true)
+    : Number(raw.level ?? 1);
 
   const bonuses = calculateActiveBonuses(
     char.system,
@@ -1286,14 +1307,21 @@ function PartyCard({
     abilities,
     char.inventory || [],
     conditions,
-    Array.isArray(raw.sceneEffects) ? (raw.sceneEffects as SceneEffect[]) : []
+    Array.isArray(raw.sceneEffects) ? (raw.sceneEffects as SceneEffect[]) : [],
+    isOrdem ? (raw as any) : undefined,
+    isOrdem ? seriesRules : undefined,
+    true
   );
+
+  const pdActive = isOrdem && Boolean(seriesRules?.determinationPoints);
+  const pdState = pdActive
+    ? resolveOrdemPdState(raw as any, bonuses, seriesRules, true)
+    : null;
 
   const pvBar = char.vitals.find((b) => b.id === 'pv');
   const pvMax = pvBar ? Math.max(1, pvBar.max + (bonuses.vitalMax['pv'] || 0)) : 1;
   const pvCurrent = pvBar ? pvBar.current : 1;
   // Ordem: morrendo é a condição (p. 311), que o mestre pode retirar; outros sistemas: 0 PV.
-  const isOrdem = char.system === 'ordem-paranormal';
   const deathAt = isOrdem ? deathAtOf(raw) : null;
   const isDying = !deathAt && (isOrdem ? hasDyingCondition(conditions) : pvCurrent <= 0);
   const dyingTurns = dyingTurnsOf(raw);
@@ -1324,7 +1352,7 @@ function PartyCard({
       </div>
 
       <div className="mon-vitals">
-        {char.vitals.map((bar) => {
+        {(pdActive ? char.vitals.filter((b) => b.id === 'pv') : char.vitals).map((bar) => {
           const effectiveMax = Math.max(1, bar.max + (bonuses.vitalMax[bar.id] || 0));
           const pct = Math.max(0, Math.min(100, (bar.current / effectiveMax) * 100));
           const tempAmount = bar.id === 'pv' ? Number(raw.tempHp || 0) : bar.id === 'pe' ? Number(raw.tempPe || 0) : 0;
@@ -1356,17 +1384,62 @@ function PartyCard({
             </div>
           );
         })}
+
+        {pdActive && pdState && (
+          <div className="mon-vital">
+            <span className="mon-vital-label" title="Pontos de Determinação">
+              PD
+            </span>
+            <div
+              className="trpg-meter"
+              role="meter"
+              aria-label="Pontos de Determinação"
+              aria-valuemin={0}
+              aria-valuemax={pdState.effectivePdMax}
+              aria-valuenow={pdState.pdCurrent}
+            >
+              <div
+                className="trpg-meter-fill"
+                style={{
+                  width: `${Math.max(
+                    0,
+                    Math.min(100, (pdState.pdCurrent / Math.max(1, pdState.effectivePdMax)) * 100)
+                  )}%`,
+                  background: 'var(--trpg-pe)',
+                }}
+              />
+            </div>
+            <span className="mon-vital-value">
+              <strong>{pdState.pdCurrent}</strong>
+              <span> / {pdState.effectivePdMax}</span>
+            </span>
+            {pdState.tempPd > 0 && (
+              <div className="mon-vital-temp">
+                <TempVitalBar current={pdState.tempPd} max={pdState.tempPdMax} barId="pe" size="xs" />
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {showTracker && <DyingTracker max={getDyingTurnsToDie(raw?.abilities)} turns={dyingTurns} dead={Boolean(deathAt)} className="mon-dying" />}
 
-      {((isDying && !showTracker) || isBloodied || chipConditions.length > 0) && (
+      {((isDying && !showTracker) ||
+        isBloodied ||
+        pdState?.isEnlouquecendo ||
+        pdState?.isPerturbado ||
+        chipConditions.length > 0) && (
         <div className="mon-chips">
           {isDying && !showTracker && (
             <span className="mon-chip is-critical">
               <Icon name="skull" /> Morrendo
             </span>
           )}
+          {pdState?.isEnlouquecendo ? (
+            <span className="mon-chip is-critical">Enlouquecendo</span>
+          ) : pdState?.isPerturbado ? (
+            <span className="mon-chip is-danger">Perturbado</span>
+          ) : null}
           {isBloodied && <span className="mon-chip is-danger">Machucado</span>}
           {chipConditions.map((cond) => (
             <span key={cond.id} className="mon-chip" title={cond.name}>

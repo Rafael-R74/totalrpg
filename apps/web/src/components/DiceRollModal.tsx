@@ -893,9 +893,15 @@ export function DiceRollModal({
                   icon={passed ? 'check-circle' : failedBy5 ? 'skull' : 'warning'}
                   title={
                     passed
-                      ? `Passou no custo do paranormal (DT ${dt}). Nenhuma sanidade perdida.`
+                      ? rp.determinationPoints
+                        ? `Passou no custo do paranormal (DT ${dt}). Nenhum PD perdido.`
+                        : `Passou no custo do paranormal (DT ${dt}). Nenhuma sanidade perdida.`
                       : failedBy5
-                      ? `Falhou por 5 ou mais (DT ${dt}): perde ${rp.peSpent} SAN e 1 de SAN máxima.`
+                      ? rp.determinationPoints
+                        ? `Falhou por 5 ou mais (DT ${dt}): perde ${rp.peSpent + 1} PD (sem perda permanente no modo Sem Sanidade).`
+                        : `Falhou por 5 ou mais (DT ${dt}): perde ${rp.peSpent} SAN e 1 de SAN máxima.`
+                      : rp.determinationPoints
+                      ? `Falhou no custo do paranormal (DT ${dt}): perde ${rp.peSpent} PD.`
                       : `Falhou no custo do paranormal (DT ${dt}): perde ${rp.peSpent} SAN.`
                   }
                 >

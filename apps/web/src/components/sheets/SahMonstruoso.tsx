@@ -229,11 +229,12 @@ export function MonstruosoTransformationWarning({ p }: { p: Props }) {
     <div className="flex flex-col items-end gap-1.5 p-2 rounded-lg border border-red-800/70 bg-red-950/30 max-w-sm">
       <span className="text-[11px] text-red-200 text-right">
         Transformação Monstruosa: permanentemente perturbado; banido pela Ordem (sem suporte; equipamento de uma patente abaixo).
-        {nex >= 99 && ' Sanidade reduzida a 1; ao enlouquecer fica confuso em vez de sofrer insanidade — se enlouquecer, vira criatura do Outro Lado.'}
+        {nex >= 99 && p.vitalsNow?.pdActive && ' Fica enlouquecendo (e confuso) sempre que perde PD, exceto ao pagar custos de habilidades e itens — se enlouquecer, vira criatura do Outro Lado.'}
+        {nex >= 99 && !p.vitalsNow?.pdActive && ' Sanidade reduzida a 1; ao enlouquecer fica confuso em vez de sofrer insanidade — se enlouquecer, vira criatura do Outro Lado.'}
       </span>
       <div className="flex flex-wrap justify-end gap-1.5">
         <span className="trpg-badge">Perturbado (permanente)</span>
-        {nex >= 99 && san > 1 && (
+        {nex >= 99 && san > 1 && !p.vitalsNow?.pdActive && (
           <button type="button" className={SAH_BTN_AMBER} onClick={() => p.onAdjustVital?.('san', 1 - san, 'Transformação Monstruosa: Sanidade reduzida a 1')}>
             Reduzir SAN a 1
           </button>

@@ -472,7 +472,7 @@ function Multifacetado(p: Props) {
                       modifiers: tp.modifiers || [],
                     })),
                 ]);
-                p.onLoseSanity?.(5, `Multifacetado (${chosen.name})`);
+                p.onLoseSanity?.(5, `Multifacetado (${chosen.name})`, 'cost');
                 p.onAddSceneEffect?.({ id: sceneId, name: `Multifacetado: ${chosen.name}`, source: 'Até o fim da cena', description: `Habilidades até NEX 65%: ${powers}` });
                 if (p.isInCampaign) {
                   p.onAddSceneEffect?.({ id: usedSceneId, name: 'Multifacetado (usado na cena)', source: 'Cena', description: 'Uma vez por cena' });

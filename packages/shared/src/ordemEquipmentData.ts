@@ -4,9 +4,16 @@ import { getNexGeneralModifiers, getNexProgressionModifiers } from './nexProgres
 import type { OrdemSeriesRules } from './seriesRules';
 import {
   getEffectiveClassProgressionNex,
+  getEffectiveExperienceLevel,
   isOrdemWornBenefitItem,
   isSeparateNexAndLevelActive,
 } from './sahSeriesRulesMechanics';
+import {
+  isDebilitatingInjuriesActive,
+  isDeterminationPointsActive,
+  isPermanentLesoesActive,
+} from './sahSeriesRulesE2';
+import { ORDEM_SKILLS_METADATA } from './wizardData';
 import {
   CharacterAbility,
   CompendiumEntryData,
@@ -2369,24 +2376,118 @@ export function computeOrdemInventoryDerivedEffects(
   if (hasGeneral('sah-pwr-gen-racionalidade-inflexivel', 'racionalidade inflexível')) {
     peKeyAttrCandidates.push('int');
   }
+  const rawPre = Number(sheetData?.attributes?.pre ?? 0);
+  const pdActiveForSteps = isDeterminationPointsActive(seriesRules, isInCampaign);
+  const isSurvivor = sheetData?.characterClass === 'sobrevivente';
+  const effectiveExpLevel = getEffectiveExperienceLevel(sheetData, seriesRules, isInCampaign);
+
+  // Lesões Permanentes (OPRPG p. 174): -1 no atributo e reflexo nos PV/PE(PD)
+  if (
+    isPermanentLesoesActive(seriesRules, isInCampaign) &&
+    Array.isArray(sheetData?.permanentLesoes) &&
+    sheetData.permanentLesoes.length > 0
+  ) {
+    for (let idx = 0; idx < sheetData.permanentLesoes.length; idx++) {
+      const lesao = sheetData.permanentLesoes[idx];
+      if (!lesao?.attribute) continue;
+      dynamicModifiers.push({
+        id: `dyn-lesao-attr-${lesao.id || idx}`,
+        targetType: 'attribute',
+        targetKey: lesao.attribute,
+        value: -1,
+      });
+      if (lesao.attribute === 'vig') {
+        const pvSteps = isSurvivor ? 1 : effectiveExpLevel;
+        dynamicModifiers.push({
+          id: `dyn-lesao-pv-${lesao.id || idx}`,
+          targetType: 'vital_max',
+          targetKey: 'pv',
+          value: -pvSteps,
+        });
+      }
+      if (lesao.attribute === 'pre') {
+        const peSteps = isSurvivor ? 1 : effectiveExpLevel;
+        dynamicModifiers.push({
+          id: `dyn-lesao-pe-${lesao.id || idx}`,
+          targetType: 'vital_max',
+          targetKey: 'pe',
+          value: -peSteps,
+        });
+      }
+    }
+  }
+
+  // Ferimentos Debilitantes (SaH p. 105): -1d20 em testes do atributo (e perícias dele); Vigor reduz -1 PV/grau (ou nível)
+  if (
+    isDebilitatingInjuriesActive(seriesRules, isInCampaign) &&
+    Array.isArray(sheetData?.debilitatingInjuries) &&
+    sheetData.debilitatingInjuries.length > 0
+  ) {
+    const skillsSource =
+      Array.isArray(sheetData?.skills) && sheetData.skills.length > 0
+        ? sheetData.skills
+        : ORDEM_SKILLS_METADATA;
+    const pvSteps = isSurvivor ? 1 : effectiveExpLevel;
+    for (let idx = 0; idx < sheetData.debilitatingInjuries.length; idx++) {
+      const inj = sheetData.debilitatingInjuries[idx];
+      if (!inj?.attribute) continue;
+      dynamicModifiers.push({
+        id: `dyn-debinj-attr-${inj.id || idx}`,
+        targetType: 'skill_dice',
+        targetKey: inj.attribute,
+        value: -1,
+      });
+      for (const sk of skillsSource) {
+        if (sk.attribute === inj.attribute) {
+          dynamicModifiers.push({
+            id: `dyn-debinj-sk-${sk.id}-${inj.id || idx}`,
+            targetType: 'skill_dice',
+            targetKey: sk.id.toLowerCase().trim(),
+            value: -1,
+          });
+        }
+      }
+      if (inj.attribute === 'vig') {
+        dynamicModifiers.push({
+          id: `dyn-debinj-vig-pv-${inj.id || idx}`,
+          targetType: 'vital_max',
+          targetKey: 'pv',
+          value: -pvSteps,
+        });
+      }
+    }
+  }
+
   // Atributo-chave dos PE trocado (Monstruoso 40% / Racionalidade Inflexível): vale só o maior,
-  // num único modificador (diferença para a Presença por grau de NEX/Nível) — os efeitos não se acumulam.
+  // num único modificador (diferença para a Presença efetiva por grau de NEX/Nível) — os efeitos não se acumulam.
   if (peKeyAttrCandidates.length > 0) {
     const effectiveAttr = (k: string) =>
       Number((sheetData?.attributes as Record<string, number> | undefined)?.[k] ?? 0) +
       dynamicModifiers
         .filter((m) => m.targetType === 'attribute' && m.targetKey === k)
         .reduce((s, m) => s + m.value, 0);
+    const effectivePre = Math.max(0, effectiveAttr('pre'));
     const bestPeAttr = Math.max(...peKeyAttrCandidates.map(effectiveAttr));
-    if (bestPeAttr > attrPre) {
+    if (bestPeAttr > effectivePre || effectivePre < rawPre) {
       const effectiveProgNex = getEffectiveClassProgressionNex(sheetData, seriesRules, isInCampaign);
       const steps =
-        effectiveProgNex <= 5
+        isSurvivor && pdActiveForSteps
+          ? 1
+          : isSurvivor
+          ? 1
+          : effectiveProgNex <= 5
           ? 1
           : effectiveProgNex === 99
           ? 20
           : Math.max(1, Math.floor(effectiveProgNex / 5));
-      dynamicModifiers.push({ id: 'dyn-pe-key-attr', targetType: 'vital_max', targetKey: 'pe', value: (bestPeAttr - attrPre) * steps });
+      if (bestPeAttr > effectivePre) {
+        dynamicModifiers.push({
+          id: 'dyn-pe-key-attr',
+          targetType: 'vital_max',
+          targetKey: 'pe',
+          value: (bestPeAttr - effectivePre) * steps,
+        });
+      }
     }
   }
   for (const ab of abilities) {

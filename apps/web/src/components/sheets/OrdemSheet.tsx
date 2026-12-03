@@ -37,12 +37,16 @@ import {
   getEffectiveExperienceLevel,
   isSeparateNexAndLevelActive,
   nexToExperienceLevel,
+  isDeterminationPointsActive,
+  isDebilitatingInjuriesActive,
+  isPermanentLesoesActive,
 } from '@totalrpg/shared';
 
 import { Icon } from '../ui/Icon';
 import { ElementBadge, elementChoiceClasses } from '../ui/ElementBadge';
 import { SourceTagBadge } from '../ui/ContentSourceFilterBar';
 import { SahNexExperiencePanel } from './SahNexExperiencePanel';
+import { SahSheetInjuriesBanner } from './SahInjuriesAndPdControls';
 interface OrdemSheetProps {
   data: OrdemSheetData;
   bonuses: ComputedBonuses;
@@ -59,8 +63,15 @@ interface OrdemSheetProps {
   currentRoundNumber?: number;
   peSpentThisTurn?: number;
   isEditMode: boolean;
+  canEditVitals?: boolean;
   canEditAttributes: boolean;
   canEditAbilities: boolean;
+  onLogActivity?: (entry: {
+    category: 'condition' | 'vital' | 'system';
+    summary: string;
+    details?: string;
+    tone?: 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'purple';
+  }) => void;
   onChange: (updated: OrdemSheetData) => void;
   onSyncTrailAbilities?: (trailId: string, nex: number) => void;
   onUpdateAbilities?: (nextAbilities: CharacterAbility[]) => void;
@@ -77,7 +88,7 @@ interface OrdemSheetProps {
   onConvertMundanoToSurvivor?: () => void;
   onCheckResource?: (amount: number, powerLabel?: string) => boolean;
   onSpendResource?: (amount: number, extraSceneEffect?: SceneEffect) => boolean;
-  onLoseSanity?: (amount: number, reason: string) => void;
+  onLoseSanity?: (amount: number, reason: string, kind?: 'loss' | 'damage' | 'cost') => void;
   onHealPv?: (amount: number, label?: string) => void;
   onRoll: (
     label: string,
@@ -88,6 +99,7 @@ interface OrdemSheetProps {
     extraOpts?: {
       extraDice?: Array<{ count: number; sides: number; label: string }>;
       mapaCelestePayload?: DiceRollResult['mapaCelestePayload'];
+      fixedRolls?: number[];
     }
   ) => void;
   onTriggerOriginSpecial?: (originId: string) => void;
@@ -117,8 +129,10 @@ export function OrdemSheet({
   currentRoundNumber = 1,
   peSpentThisTurn = 0,
   isEditMode,
+  canEditVitals = false,
   canEditAttributes,
   canEditAbilities,
+  onLogActivity,
   onChange,
   onSyncTrailAbilities,
   onUpdateAbilities,
@@ -172,6 +186,9 @@ export function OrdemSheet({
   const separateNexActive = isSeparateNexAndLevelActive(safeData, seriesRules, isInCampaign);
   const effectiveLevel = getEffectiveExperienceLevel(safeData, seriesRules, isInCampaign);
   const classProgNex = getEffectiveClassProgressionNex(safeData, seriesRules, isInCampaign);
+  const pdActive = isDeterminationPointsActive(seriesRules, Boolean(isInCampaign));
+  const debInjuriesActive = isDebilitatingInjuriesActive(seriesRules, Boolean(isInCampaign));
+  const permLesoesActive = isPermanentLesoesActive(seriesRules, Boolean(isInCampaign));
 
   const effectiveFor = safeData.attributes.for + (bonuses.attributes['for'] || 0);
   const effectiveAgi = safeData.attributes.agi + (bonuses.attributes['agi'] || 0);
@@ -538,6 +555,7 @@ export function OrdemSheet({
           'psicologo',
           'jovem_mistico',
           'cosplayer',
+          ...(pdActive ? ['vitima'] : []),
         ].includes(originId) && (
           <div className="mb-3 p-3 rounded-xl bg-amber-950/20 border border-amber-700/40 flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-amber-200 min-w-0 flex-1 basis-64">
@@ -623,6 +641,32 @@ export function OrdemSheet({
                   Terapia: Resistência Mental (-2 PE)
                 </button>
               </div>
+            ) : originId === 'vitima' && pdActive ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const vonSk = safeData.skills.find((s) => s.id === 'vontade');
+                  const vonDice =
+                    effectivePre +
+                    bonuses.skillDiceAll +
+                    (bonuses.skillDice['vontade'] || 0) +
+                    1;
+                  const vonMod =
+                    (vonSk?.trainingDegree || 0) +
+                    (vonSk?.otherModifier || 0) +
+                    bonuses.skillBonusAll +
+                    (bonuses.skillBonus['vontade'] || 0);
+                  onRoll(
+                    'Vontade vs Medo (Cicatrizes Psicológicas • +1d20)',
+                    vonDice,
+                    20,
+                    vonMod
+                  );
+                }}
+                className="px-3 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-600 text-white text-xs font-bold cursor-pointer shrink-0 shadow"
+              >
+                Rolar Vontade vs Medo (+1d20)
+              </button>
             ) : originId === 'cosplayer' ? (
               <button
                 type="button"
@@ -771,6 +815,21 @@ export function OrdemSheet({
 
   return (
     <div className="flex flex-col gap-6">
+      <SahSheetInjuriesBanner
+        sheetData={safeData}
+        injuriesActive={permLesoesActive}
+        debilitatingInjuriesActive={debInjuriesActive}
+        allowEdit={allowAttrEdit}
+        canEditVitals={canEditVitals}
+        effectiveVig={effectiveVig}
+        vigExtraDice={bonuses.skillDiceAll + (bonuses.skillDice['vig'] || 0)}
+        effectiveExpLevel={effectiveLevel}
+        onUpdateSheet={(patch) => onChange({ ...safeData, ...patch })}
+        onRoll={(label, count, sides, mod, cursePrompt, extraOpts) =>
+          onRoll(label, count, sides, mod, cursePrompt, extraOpts)
+        }
+        onLogActivity={onLogActivity}
+      />
       {/* Cabeçalho Biográfico & Progressão de Ordem Paranormal v1.3 */}
       <div className="bg-zinc-900 p-4 rounded-xl border border-zinc-800 space-y-4">
         <div className="grid grid-cols-2 md:grid-cols-6 gap-3 [&>*]:min-w-0">
@@ -1090,21 +1149,21 @@ export function OrdemSheet({
           >
             <div>
               <span className="block text-[10px] uppercase font-bold text-amber-400">
-                <Icon name="zap" /> Limite de PE / Turno
+                <Icon name="zap" /> {pdActive ? 'Limite de PD / Turno' : 'Limite de PE / Turno'}
                 {hasActiveInitiativeOrder && isMyTurnInCombat ? ` • SEU TURNO (Rod. ${currentRoundNumber})` : ''}
               </span>
               <span className="text-[10px] text-zinc-500">
                 {hasActiveInitiativeOrder
-                  ? `Gasto neste turno: ${peSpentThisTurn} / ${peLimitPerTurn} PE`
+                  ? `Gasto neste turno: ${peSpentThisTurn} / ${peLimitPerTurn} ${pdActive ? 'PD' : 'PE'}`
                   : ritualPeLimit > peLimitPerTurn
-                  ? `Rituais: ${ritualPeLimit} PE (Presença Poderosa)`
-                  : 'Máx. de PE gasto por rodada'}
+                  ? `Rituais: ${ritualPeLimit} ${pdActive ? 'PD' : 'PE'} (Presença Poderosa)`
+                  : `Máx. de ${pdActive ? 'PD' : 'PE'} gasto por rodada`}
               </span>
             </div>
             <span className="text-xl font-black font-mono text-amber-300">
               {ritualPeLimit > peLimitPerTurn
-                ? `${peLimitPerTurn}/${ritualPeLimit} PE`
-                : `${peLimitPerTurn} PE`}
+                ? `${peLimitPerTurn}/${ritualPeLimit} ${pdActive ? 'PD' : 'PE'}`
+                : `${peLimitPerTurn} ${pdActive ? 'PD' : 'PE'}`}
             </span>
           </div>
 

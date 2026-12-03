@@ -13,6 +13,7 @@ import {
   OrdemCursePriceByAttr,
 } from './ordemEquipmentData';
 import type { OrdemSeriesRules } from './seriesRules';
+import { isDeterminationPointsActive } from './sahSeriesRulesE2';
 
 export interface ComputedBonuses {
   attributes: Record<string, number>;
@@ -167,8 +168,13 @@ export function calculateActiveBonuses(
         : Math.max(1, Math.floor(levelOrNex / 5))
       : Math.max(1, levelOrNex);
 
+  const pdActive =
+    system === 'ordem-paranormal' && isDeterminationPointsActive(seriesRules, isInCampaign);
+
   // 3. Processa cada modificador somando no alvo correspondente
   for (const mod of activeModifiers) {
+    // Cicatrizes Psicológicas (Vítima) sob PD: troca +1 SAN/NEX por +1d20 em Vontade contra medo
+    if (pdActive && mod.id === 'orig-vit') continue;
     const finalValue = mod.scaleWithLevel
       ? mod.value * (mod.scaleEvery ? Math.floor(multiplier / mod.scaleEvery) : multiplier)
       : mod.value;

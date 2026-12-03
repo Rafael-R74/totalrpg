@@ -39,7 +39,7 @@ interface InventoryItemActionBarProps {
   onAddSceneEffect?: (effect: SceneEffect) => void;
   onUpdateSceneEffects?: (effects: SceneEffect[]) => void;
   onRemoveCondition?: (condId: string) => void;
-  onLoseSanity?: (amount: number, reason: string) => void;
+  onLoseSanity?: (amount: number, reason: string, kind?: 'loss' | 'damage' | 'cost') => void;
   onAdjustVital?: (barId: 'pv' | 'pe' | 'san', delta: number, reason: string) => void;
   onFeedback: (msg: string) => void;
   onRoll: (

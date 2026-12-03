@@ -88,6 +88,20 @@ import {
   isSeparateNexAndLevelActive,
   nexToExperienceLevel,
   rechargeBatteryItem,
+  isDeterminationPointsActive,
+  isDebilitatingInjuriesActive,
+  isPermanentLesoesActive,
+  resolveOrdemPdState,
+  isPdBelowHalf,
+  getPdGrowthPatch,
+  applyPdSpend,
+  applyPdMentalDamage,
+  applyPdRecovery,
+  applyPdLoss,
+  clampPdCurrent,
+  calculateOrdemBasePdMax,
+  INJURY_ATTRIBUTE_LABELS,
+  OrdemDebilitatingInjury,
 } from '@totalrpg/shared';
 import {
   FullCharacterResponse,
@@ -104,6 +118,7 @@ import { TormentaSheet } from './TormentaSheet';
 import { SheetExtras } from './SheetExtras';
 import { SahSurvivorRecruitModal, SahSurvivorStageModal } from './SahSurvivorModals';
 import { SahFieldCraftingPanel } from './SahFieldCraftingPanel';
+import { SahPdVitalPanel } from './SahInjuriesAndPdControls';
 import { SeriesRulesDialog } from '../dm/SeriesRulesDialog';
 import { FLASHBACK_GRANT, type FlashbackChoice } from './SahEspecialistaPowers';
 import { PossessionControl, NexGeneralChoicePicker, type NexProgChoices } from './SahTrilhasPowers';
@@ -269,6 +284,12 @@ export function SheetContainer({
   const latestBroadcastPatchRef = useRef(onBroadcastCharacterPatch);
   latestBroadcastPatchRef.current = onBroadcastCharacterPatch;
   const recentRemotePatchAtRef = useRef<number>(0);
+  const latestPdContextRef = useRef<{
+    pdActive: boolean;
+    effectivePdMax: number;
+    isMonstruoso75Plus: boolean;
+    isMonstruoso99: boolean;
+  }>({ pdActive: false, effectivePdMax: 1, isMonstruoso75Plus: false, isMonstruoso99: false });
 
   function withNormalizedTempMaxes(
     prevChar: FullCharacterResponse,
@@ -280,12 +301,16 @@ export function SheetContainer({
     const nextTempHp = Number(nextRaw.tempHp || 0);
     const prevTempPe = Number(prevRaw.tempPe || 0);
     const nextTempPe = Number(nextRaw.tempPe || 0);
+    const prevTempPd = Number(prevRaw.tempPd || 0);
+    const nextTempPd = Number(nextRaw.tempPd || 0);
     const nextTempHpMax = resolveTempVitalMax(prevTempHp, prevRaw.tempHpMax, nextTempHp);
     const nextTempPeMax = resolveTempVitalMax(prevTempPe, prevRaw.tempPeMax, nextTempPe);
+    const nextTempPdMax = resolveTempVitalMax(prevTempPd, prevRaw.tempPdMax, nextTempPd);
 
     if (
       nextRaw.tempHpMax === nextTempHpMax &&
-      nextRaw.tempPeMax === nextTempPeMax
+      nextRaw.tempPeMax === nextTempPeMax &&
+      nextRaw.tempPdMax === nextTempPdMax
     ) {
       return nextChar;
     }
@@ -295,6 +320,7 @@ export function SheetContainer({
         ...nextRaw,
         tempHpMax: nextTempHpMax,
         tempPeMax: nextTempPeMax,
+        tempPdMax: nextTempPdMax,
       },
     };
   }
@@ -310,6 +336,16 @@ export function SheetContainer({
       tempHpMax: Number(raw.tempHpMax || 0),
       tempPe: Number(raw.tempPe || 0),
       tempPeMax: Number(raw.tempPeMax || 0),
+      pdCurrent: typeof raw.pdCurrent === 'number' ? raw.pdCurrent : undefined,
+      tempPd: Number(raw.tempPd || 0),
+      tempPdMax: Number(raw.tempPdMax || 0),
+      pdMentalState: raw.pdMentalState,
+      debilitatingInjuries: Array.isArray(raw.debilitatingInjuries)
+        ? raw.debilitatingInjuries
+        : undefined,
+      permanentLesoes: Array.isArray(raw.permanentLesoes) ? raw.permanentLesoes : undefined,
+      lesaoCheckPending: raw.lesaoCheckPending,
+      lesaoCheckedInScene: raw.lesaoCheckedInScene,
       conditions: Array.isArray(raw.conditions) ? raw.conditions : [],
       sceneEffects: Array.isArray(raw.sceneEffects) ? raw.sceneEffects : [],
       pendingInterlude: raw.pendingInterlude ?? null,
@@ -813,6 +849,18 @@ export function SheetContainer({
         if (patch.tempHpMax !== undefined) nextRaw.tempHpMax = patch.tempHpMax;
         if (patch.tempPe !== undefined) nextRaw.tempPe = patch.tempPe;
         if (patch.tempPeMax !== undefined) nextRaw.tempPeMax = patch.tempPeMax;
+        if (patch.pdCurrent !== undefined) nextRaw.pdCurrent = patch.pdCurrent;
+        if (patch.tempPd !== undefined) nextRaw.tempPd = patch.tempPd;
+        if (patch.tempPdMax !== undefined) nextRaw.tempPdMax = patch.tempPdMax;
+        if (patch.pdMentalState !== undefined) nextRaw.pdMentalState = patch.pdMentalState;
+        if (patch.debilitatingInjuries !== undefined)
+          nextRaw.debilitatingInjuries = patch.debilitatingInjuries;
+        if (patch.permanentLesoes !== undefined)
+          nextRaw.permanentLesoes = patch.permanentLesoes;
+        if (patch.lesaoCheckPending !== undefined)
+          nextRaw.lesaoCheckPending = patch.lesaoCheckPending;
+        if (patch.lesaoCheckedInScene !== undefined)
+          nextRaw.lesaoCheckedInScene = patch.lesaoCheckedInScene;
         if (patch.conditions !== undefined) nextRaw.conditions = patch.conditions;
         if (patch.sceneEffects !== undefined) nextRaw.sceneEffects = patch.sceneEffects;
         if (patch.pendingInterlude !== undefined) nextRaw.pendingInterlude = patch.pendingInterlude;
@@ -992,6 +1040,51 @@ export function SheetContainer({
       const base = latestCharacterRef.current;
       if (!base || !detail || detail.amount <= 0) return;
       if (detail.characterId && detail.characterId !== base.id) return;
+      const pdCtx = latestPdContextRef.current;
+      if (pdCtx.pdActive && base.system === 'ordem-paranormal') {
+        let dmgRes: ReturnType<typeof applyPdMentalDamage> | null = null;
+        applyLocalCharacterUpdate((cur) => {
+          const curRaw = (cur.sheetData || {}) as Record<string, any>;
+          const curPd =
+            clampPdCurrent(curRaw.pdCurrent, pdCtx.effectivePdMax);
+          dmgRes = applyPdLoss(
+            {
+              pdCurrent: curPd,
+              tempPd: Number(curRaw.tempPd || 0),
+              tempPdMax: Number(curRaw.tempPdMax || 0),
+              mentalState: curRaw.pdMentalState || 'sao',
+            },
+            detail.amount,
+            { isMonstruoso99: pdCtx.isMonstruoso99 }
+          );
+          return {
+            ...cur,
+            sheetData: {
+              ...curRaw,
+              pdCurrent: dmgRes.pdCurrent,
+              tempPd: dmgRes.tempPd,
+              tempPdMax: dmgRes.tempPdMax,
+              pdMentalState: dmgRes.mentalState,
+            },
+          };
+        }, true);
+        showHoverToast(
+          `O Preço da Maldição (${detail.element}): -${detail.amount} PD descontados.`
+        );
+        logSheetActivity({
+          category: 'vital',
+          summary: `O Preço da Maldição (${detail.element}): perdeu ${detail.amount} PD${
+            (dmgRes as any)?.triggeredEnlouquecendo
+              ? ' • Entrou em ENLOUQUECENDO!'
+              : (dmgRes as any)?.triggeredPerturbado
+              ? ' • Ficou PERTURBADO!'
+              : ''
+          }`,
+          costText: `-${detail.amount} PD`,
+          tone: 'purple',
+        });
+        return;
+      }
       applyLocalCharacterUpdate(
         (cur) => ({
           ...cur,
@@ -1148,6 +1241,27 @@ export function SheetContainer({
     character.system === 'ordem-paranormal' && campaign ? campaignSeriesRules : undefined,
     Boolean(campaign)
   );
+  const pdActive =
+    character.system === 'ordem-paranormal' &&
+    isDeterminationPointsActive(campaignSeriesRules, Boolean(campaign));
+  const debInjuriesActive =
+    character.system === 'ordem-paranormal' &&
+    isDebilitatingInjuriesActive(campaignSeriesRules, Boolean(campaign));
+  const permLesoesActive =
+    character.system === 'ordem-paranormal' &&
+    isPermanentLesoesActive(campaignSeriesRules, Boolean(campaign));
+  const pdState = resolveOrdemPdState(
+    character.system === 'ordem-paranormal' ? (rawSheet as Partial<OrdemSheetData>) : undefined,
+    bonuses,
+    campaign ? campaignSeriesRules : undefined,
+    Boolean(campaign)
+  );
+  latestPdContextRef.current = {
+    pdActive,
+    effectivePdMax: pdState.effectivePdMax,
+    isMonstruoso75Plus: pdState.isMonstruoso75Plus,
+    isMonstruoso99: pdState.isMonstruoso99,
+  };
   // Possuído (SaH): Pontos de Possessão
   const possessionInfo = getPossessionInfo(
     character.system === 'ordem-paranormal' ? (rawSheet as any) : null,
@@ -1258,8 +1372,56 @@ export function SheetContainer({
     );
   }
 
-  function handleLoseSanity(amount: number, reason: string) {
+  // kind: 'damage' = dano mental; 'loss' = outra perda; 'cost' = custo de habilidade/item
+  function handleLoseSanity(
+    amount: number,
+    reason: string,
+    kind: 'loss' | 'damage' | 'cost' = 'loss'
+  ) {
     if (!latestCharacterRef.current || amount <= 0) return;
+    if (pdActive) {
+      let dmgRes: ReturnType<typeof applyPdMentalDamage> | null = null;
+      applyLocalCharacterUpdate((base) => {
+        const baseRaw = (base.sheetData || {}) as Record<string, any>;
+        const curPd =
+          clampPdCurrent(baseRaw.pdCurrent, pdState.effectivePdMax);
+        const pdNow = {
+          pdCurrent: curPd,
+          tempPd: Number(baseRaw.tempPd || 0),
+          tempPdMax: Number(baseRaw.tempPdMax || 0),
+          mentalState: baseRaw.pdMentalState || pdState.mentalState,
+        };
+        dmgRes =
+          kind === 'damage'
+            ? applyPdMentalDamage(pdNow, amount, pdState.effectivePdMax, {
+                isMonstruoso75Plus: pdState.isMonstruoso75Plus,
+                isMonstruoso99: pdState.isMonstruoso99,
+              })
+            : applyPdLoss(pdNow, amount, {
+                isMonstruoso99: kind === 'loss' && pdState.isMonstruoso99,
+              });
+        return {
+          ...base,
+          sheetData: {
+            ...baseRaw,
+            pdCurrent: dmgRes.pdCurrent,
+            tempPd: dmgRes.tempPd,
+            tempPdMax: dmgRes.tempPdMax,
+            pdMentalState: dmgRes.mentalState,
+          },
+        };
+      });
+      showHoverToast(
+        `${reason}: -${amount} PD descontados${
+          (dmgRes as any)?.triggeredEnlouquecendo
+            ? ' • ENLOUQUECENDO!'
+            : (dmgRes as any)?.triggeredPerturbado
+            ? ' • PERTURBADO!'
+            : '.'
+        }`
+      );
+      return;
+    }
     applyLocalCharacterUpdate((base) => ({
       ...base,
       vitals: base.vitals.map((v) =>
@@ -1271,6 +1433,16 @@ export function SheetContainer({
 
   function handleLosePermanentSanity(amount: number, reason: string) {
     if (!latestCharacterRef.current || amount <= 0) return;
+    if (pdActive) {
+      handleLoseSanity(amount, reason);
+      logSheetActivity({
+        category: 'vital',
+        summary: `${reason}: -${amount} PD (substitui perda permanente de SAN)`,
+        costText: `-${amount} PD`,
+        tone: 'danger',
+      });
+      return;
+    }
     applyLocalCharacterUpdate((base) => ({
       ...base,
       vitals: base.vitals.map((v) => {
@@ -1389,7 +1561,7 @@ export function SheetContainer({
     }
   }
 
-  /** Possuído (SaH): gasta PP — cada um recupera 10 PV ou 2 PE. */
+  /** Possuído (SaH): gasta PP — cada um recupera 10 PV ou 2 PE (ou 2 PD sob Sem Sanidade). */
   function handleSpendPossession(ppToPv: number, ppToPe: number) {
     const total = ppToPv + ppToPe;
     if (total <= 0) return;
@@ -1398,19 +1570,31 @@ export function SheetContainer({
       const nextVitals = base.vitals.map((bar) => {
         const effMax = bar.max + (bonuses.vitalMax[bar.id] || 0);
         if (bar.id === 'pv' && ppToPv > 0) return { ...bar, current: Math.min(effMax, bar.current + ppToPv * 10) };
-        if (bar.id === 'pe' && ppToPe > 0) return { ...bar, current: Math.min(effMax, bar.current + ppToPe * 2) };
+        if (bar.id === 'pe' && ppToPe > 0 && !pdActive) return { ...bar, current: Math.min(effMax, bar.current + ppToPe * 2) };
         return bar;
       });
+      let pdUpdate: Record<string, any> = {};
+      if (pdActive && ppToPe > 0) {
+        const curPd =
+          clampPdCurrent(baseRaw.pdCurrent, pdState.effectivePdMax);
+        const rec = applyPdRecovery(
+          { pdCurrent: curPd, mentalState: baseRaw.pdMentalState || pdState.mentalState },
+          ppToPe * 2,
+          pdState.effectivePdMax,
+          { isMonstruoso75Plus: pdState.isMonstruoso75Plus }
+        );
+        pdUpdate = { pdCurrent: rec.pdCurrent, pdMentalState: rec.mentalState };
+      }
       return {
         ...base,
         vitals: nextVitals,
-        sheetData: { ...baseRaw, possessionPoints: Math.max(0, possessionInfo.current - total) },
+        sheetData: { ...baseRaw, ...pdUpdate, possessionPoints: Math.max(0, possessionInfo.current - total) },
       };
     });
     logSheetActivity({
       category: 'ability',
       summary: `Gastou ${total} Ponto${total > 1 ? 's' : ''} de Possessão`,
-      details: [ppToPv ? `+${ppToPv * 10} PV` : '', ppToPe ? `+${ppToPe * 2} PE` : ''].filter(Boolean).join(' • '),
+      details: [ppToPv ? `+${ppToPv * 10} PV` : '', ppToPe ? `+${ppToPe * 2} ${pdActive ? 'PD' : 'PE'}` : ''].filter(Boolean).join(' • '),
       tone: 'purple',
     });
   }
@@ -1497,29 +1681,31 @@ export function SheetContainer({
 
     applyLocalCharacterUpdate((base) => {
       const prevRaw = (base.sheetData || {}) as Record<string, any>;
-      const currTempPe = Number(prevRaw.tempPe || 0);
-      const nextTempPe = hasSceneCap
-        ? Math.min(peLimit, currTempPe + amount)
-        : currTempPe + amount;
-      gained = Math.max(0, nextTempPe - currTempPe);
-      resultingTempPe = nextTempPe;
+      const tempField = pdActive ? 'tempPd' : 'tempPe';
+      const currTemp = Number(prevRaw[tempField] || 0);
+      const nextTemp = hasSceneCap
+        ? Math.min(peLimit, currTemp + amount)
+        : currTemp + amount;
+      gained = Math.max(0, nextTemp - currTemp);
+      resultingTempPe = nextTemp;
       if (hasSceneCap && gained === 0) {
         cappedOut = true;
         return base;
       }
       return {
         ...base,
-        sheetData: { ...prevRaw, tempPe: nextTempPe },
+        sheetData: { ...prevRaw, [tempField]: nextTemp },
       };
     });
 
+    const unitLabel = pdActive ? 'PD' : 'PE';
     if (cappedOut) {
       showHoverToast(
-        `${label}: teto de ${peLimit} PE temporários por cena já atingido!`
+        `${label}: teto de ${peLimit} ${unitLabel} temporários por cena já atingido!`
       );
     } else if (gained > 0) {
       showHoverToast(
-        `${label || 'PE Temporário'}: +${gained} PE Temp (Total Temp: ${resultingTempPe} PE)!`
+        `${label || `${unitLabel} Temporário`}: +${gained} ${unitLabel} Temp (Total Temp: ${resultingTempPe} ${unitLabel})!`
       );
     }
   }
@@ -1729,6 +1915,10 @@ export function SheetContainer({
           ...baseRaw,
           tempHp: 0,
           tempPe: 0,
+          tempPd: 0,
+          tempPdMax: 0,
+          lesaoCheckPending: false,
+          lesaoCheckedInScene: false,
           sceneEffects: [],
           // Rituais sustentados terminam junto com a cena
           ...(Array.isArray(baseRaw.abilities)
@@ -1883,6 +2073,13 @@ export function SheetContainer({
       if (pvBar && pvBar.current < pvCostFlagelo) {
         showHoverToast(
           `PV básicos insuficientes para Poder do Flagelo (${ritual.name})! Necessário: ${pvCostFlagelo} PV (Atual: ${pvBar.current} PV).`
+        );
+        return;
+      }
+    } else if (pdActive) {
+      if (pdState.pdCurrent + pdState.tempPd < form.totalCost) {
+        showHoverToast(
+          `PD insuficientes para conjurar ${ritual.name} (${form.label})! Necessário: ${form.totalCost} PD (Atual: ${pdState.pdCurrent + pdState.tempPd} PD).`
         );
         return;
       }
@@ -2209,6 +2406,7 @@ export function SheetContainer({
       maximizeEffect:
         effectType === 'damage' && isCinerariaVerdadeiroActive ? true : undefined,
       appliedSceneSummary: effectNotes.length > 0 ? effectNotes.join(' • ') : undefined,
+      determinationPoints: pdActive || undefined,
     };
 
     // 4. Invocando o Medo (p. 121) vs O Custo do Paranormal (DT 20 + PE gasto)
@@ -2277,20 +2475,52 @@ export function SheetContainer({
       bTempHp = Math.max(0, bTempHp + deltaTempHp);
 
       let remPe = 0;
-      if (!usePoderDoFlagelo) {
+      if (!usePoderDoFlagelo && !pdActive) {
         const absorbedPe = Math.min(bTempPe, form.totalCost);
         bTempPe = Math.max(0, bTempPe - absorbedPe);
         remPe = form.totalCost - absorbedPe;
+      }
+
+      let pdFieldsAfterCast: Record<string, any> = {};
+      if (pdActive) {
+        let workPd = {
+          pdCurrent:
+            clampPdCurrent(baseRaw.pdCurrent, pdState.effectivePdMax),
+          tempPd: Number(baseRaw.tempPd || 0),
+          tempPdMax: Number(baseRaw.tempPdMax || 0),
+          mentalState: baseRaw.pdMentalState || pdState.mentalState,
+        };
+        if (!usePoderDoFlagelo && form.totalCost > 0) {
+          workPd = applyPdSpend(workPd, form.totalCost);
+        }
+        const totalPdLoss = sanLost + permSanLost;
+        if (totalPdLoss > 0) {
+          const dmgRes = applyPdLoss(workPd, totalPdLoss, {
+            isMonstruoso99: pdState.isMonstruoso99,
+          });
+          workPd = {
+            pdCurrent: dmgRes.pdCurrent,
+            tempPd: dmgRes.tempPd,
+            tempPdMax: dmgRes.tempPdMax,
+            mentalState: dmgRes.mentalState,
+          };
+        }
+        pdFieldsAfterCast = {
+          pdCurrent: workPd.pdCurrent,
+          tempPd: workPd.tempPd,
+          tempPdMax: workPd.tempPdMax,
+          pdMentalState: workPd.mentalState,
+        };
       }
 
       const vitalsAfterCast = base.vitals.map((bar) => {
         if (bar.id === 'pv' && (usePoderDoFlagelo || adagaPvLoss > 0)) {
           return { ...bar, current: Math.max(0, bar.current - pvCostFlagelo - adagaPvLoss) };
         }
-        if (bar.id === 'pe' && remPe > 0) {
+        if (bar.id === 'pe' && !pdActive && remPe > 0) {
           return { ...bar, current: Math.max(0, bar.current - remPe) };
         }
-        if (bar.id === 'san' && (sanLost > 0 || permSanLost > 0)) {
+        if (bar.id === 'san' && !pdActive && (sanLost > 0 || permSanLost > 0)) {
           const nextMax = Math.max(1, bar.max - permSanLost);
           const nextCurr = Math.max(0, Math.min(nextMax, bar.current - sanLost));
           return { ...bar, max: nextMax, current: nextCurr };
@@ -2325,6 +2555,7 @@ export function SheetContainer({
         inventory: inventoryAfterCast as any,
         sheetData: {
           ...baseRaw,
+          ...pdFieldsAfterCast,
           abilities: updatedBaseAbilities,
           tempHp: bTempHp,
           tempPe: bTempPe,
@@ -2360,8 +2591,18 @@ export function SheetContainer({
           ? ` com ${consumedCatalystIds.length} catalisador${consumedCatalystIds.length > 1 ? 'es' : ''}`
           : ''
       }`,
-      costText: usePoderDoFlagelo ? `-${pvCostFlagelo} PV` : `-${form.totalCost} PE`,
-      details: isMedoRitual
+      costText: usePoderDoFlagelo
+        ? `-${pvCostFlagelo} PV`
+        : `-${form.totalCost} ${pdActive ? 'PD' : 'PE'}`,
+      details: pdActive
+        ? isMedoRitual
+          ? `Invocando o Medo: -${sanLost + permSanLost} PD`
+          : passed
+          ? `O Custo do Paranormal: Sucesso (${ocultismoTotal} vs DT ${dt})`
+          : `O Custo do Paranormal: Falha (${ocultismoTotal} vs DT ${dt}) → -${
+              sanLost + permSanLost
+            } PD`
+        : isMedoRitual
         ? `Invocando o Medo: -${sanLost} SAN e -${permSanLost} SAN Máx Permanente`
         : passed
         ? `O Custo do Paranormal: Sucesso (${ocultismoTotal} vs DT ${dt})`
@@ -2393,6 +2634,21 @@ export function SheetContainer({
 
   function handleCheckResource(amount: number, powerLabel?: string): boolean {
     if (!character) return false;
+    if (pdActive) {
+      const availablePd = pdState.pdCurrent + pdState.tempPd;
+      if (availablePd < amount) {
+        showHoverToast(
+          `PD insuficiente${
+            powerLabel ? ` para usar ${powerLabel}` : ''
+          }! Necessário: ${amount} (Atual: ${availablePd}).`
+        );
+        return false;
+      }
+      if (!checkTurnPeLimitAllowed(amount, powerLabel)) {
+        return false;
+      }
+      return true;
+    }
     const targetBarId = character.system === 'ordem-paranormal' ? 'pe' : 'pm';
     const resourceBar = character.vitals.find((b) => b.id === targetBarId);
     if (!resourceBar) return true;
@@ -2414,6 +2670,60 @@ export function SheetContainer({
   function handleSpendResource(amount: number, extraSceneEffect?: SceneEffect): boolean {
     const base = latestCharacterRef.current;
     if (!base) return false;
+    if (pdActive && base.system === 'ordem-paranormal') {
+      const baseRaw = (base.sheetData || {}) as Record<string, any>;
+      const livePd = resolveOrdemPdState(
+        baseRaw as Partial<OrdemSheetData>,
+        bonuses,
+        campaign ? campaignSeriesRules : undefined,
+        Boolean(campaign)
+      );
+      if (livePd.pdCurrent + livePd.tempPd < amount) {
+        showHoverToast(
+          `PD insuficiente! Necessário: ${amount} (Atual: ${livePd.pdCurrent + livePd.tempPd}).`
+        );
+        return false;
+      }
+      if (!checkTurnPeLimitAllowed(amount)) {
+        return false;
+      }
+      if (hasActiveInitiativeOrder && amount > 0) {
+        setPeSpentThisTurn((prev) => prev + amount);
+      }
+      applyLocalCharacterUpdate((cur) => {
+        const curRaw = (cur.sheetData || {}) as Record<string, any>;
+        const spendRes = applyPdSpend(
+          {
+            pdCurrent:
+              clampPdCurrent(curRaw.pdCurrent, livePd.effectivePdMax),
+            tempPd: Number(curRaw.tempPd || 0),
+            tempPdMax: Number(curRaw.tempPdMax || 0),
+            mentalState: curRaw.pdMentalState || livePd.mentalState,
+          },
+          amount
+        );
+        const curEffects: SceneEffect[] = Array.isArray(curRaw.sceneEffects)
+          ? curRaw.sceneEffects
+          : [];
+        const nextSceneEffects = extraSceneEffect
+          ? [
+              ...curEffects.filter((e) => e.id !== extraSceneEffect.id),
+              extraSceneEffect,
+            ]
+          : curEffects;
+        return {
+          ...cur,
+          sheetData: {
+            ...curRaw,
+            pdCurrent: spendRes.pdCurrent,
+            tempPd: spendRes.tempPd,
+            tempPdMax: spendRes.tempPdMax,
+            sceneEffects: nextSceneEffects,
+          },
+        };
+      }, true);
+      return true;
+    }
     const targetBarId = base.system === 'ordem-paranormal' ? 'pe' : 'pm';
     const resourceBar = base.vitals.find((b) => b.id === targetBarId);
 
@@ -2486,7 +2796,8 @@ export function SheetContainer({
     const peRoll = Math.floor(Math.random() * 4) + 1;
     applyLocalCharacterUpdate((cur) => {
       const curRaw = (cur.sheetData || {}) as Record<string, any>;
-      const nextTempPe = Number(curRaw.tempPe || 0) + peRoll;
+      const tempField = pdActive ? 'tempPd' : 'tempPe';
+      const nextTemp = Number(curRaw[tempField] || 0) + peRoll;
       const curEffects: SceneEffect[] = Array.isArray(curRaw.sceneEffects)
         ? curRaw.sceneEffects
         : [];
@@ -2496,14 +2807,14 @@ export function SheetContainer({
           id: 'orig-vislumbres',
           name: 'Vislumbres do Passado (Poder de Amnésico)',
           source: 'Cena',
-          description: `+${peRoll} PE Temporários concedidos (Total: +${nextTempPe} PE Temp)`,
+          description: `+${peRoll} ${pdActive ? 'PD' : 'PE'} Temporários concedidos (Total: +${nextTemp} ${pdActive ? 'PD' : 'PE'} Temp)`,
         },
       ];
       return {
         ...cur,
         sheetData: {
           ...curRaw,
-          tempPe: nextTempPe,
+          [tempField]: nextTemp,
           sceneEffects: nextEffects,
         },
       };
@@ -2511,7 +2822,7 @@ export function SheetContainer({
     setVislumbresResult((prev) => (prev ? { ...prev, peGranted: peRoll } : null));
 
     triggerCharacterRoll(
-      'Vislumbres do Passado (+1d4 PE Temporários)',
+      `Vislumbres do Passado (+1d4 ${pdActive ? 'PD' : 'PE'} Temporários)`,
       1,
       4,
       0,
@@ -3001,28 +3312,40 @@ export function SheetContainer({
     const dishes = [interludeDish, interludeSecondDish].filter(Boolean);
     const extraPv =
       dishes.filter((d) => d === 'nutritivo').length * (interludeSleep ? peLimit : 0);
-    const extraPe =
-      dishes.filter((d) => d === 'energetico').length * (interludeSleep ? peLimit : 0);
+    // Jogando sem Sanidade: dormir recupera apenas PV, então o prato energético não rende PD
+    const extraPe = pdActive
+      ? 0
+      : dishes.filter((d) => d === 'energetico').length * (interludeSleep ? peLimit : 0);
     const hasNotebookInInv = (character.inventory || []).some((it) =>
       /notebook|tablet/i.test(it.name)
     );
     const notebookSan = interludeRelax && hasNotebookInInv ? 1 : 0;
+    const favoritoCount = dishes.filter((d) => d === 'favorito').length;
     const extraSan =
-      dishes.filter((d) => d === 'favorito').length * (interludeRelax ? 2 : 0) +
-      notebookSan;
+      (pdActive ? 0 : favoritoCount * (interludeRelax ? 2 : 0)) + notebookSan;
+    const tempPdFromFavorito = pdActive ? favoritoCount * 2 : 0;
 
     // Antecipar Vitalidade: com cargas, o sono não recupera PV (pratos continuam valendo)
     const anteciparSleep = interludeSleep ? getAnteciparVitalidadeSleep(characterAbilities) : null;
     const pvGain = (interludeSleep && !anteciparSleep ? sleepBaseRecovery : 0) + extraPv;
-    const peGain = (interludeSleep ? sleepBaseRecovery : 0) + extraPe;
+    const peGain = pdActive ? extraPe : (interludeSleep ? sleepBaseRecovery : 0) + extraPe;
     const sanGain = (interludeRelax ? relaxBaseRecovery : 0) + extraSan;
+    const pdGain = pdActive ? peGain + sanGain : 0;
 
     const summaryParts: string[] = [];
-    if (pvGain > 0 || peGain > 0 || sanGain > 0) {
+    if (pdActive) {
+      if (pvGain > 0 || pdGain > 0 || tempPdFromFavorito > 0) {
+        summaryParts.push(
+          `+${pvGain} PV / +${pdGain} PD${
+            tempPdFromFavorito > 0 ? ` (+${tempPdFromFavorito} PD Temp Favorito)` : ''
+          }`
+        );
+      }
+    } else if (pvGain > 0 || peGain > 0 || sanGain > 0) {
       summaryParts.push(`+${pvGain} PV / +${peGain} PE / +${sanGain} SAN`);
     }
     if (notebookSan > 0) {
-      summaryParts.push('Notebook (+1 SAN ao Relaxar)');
+      summaryParts.push(`Notebook (+1 ${pdActive ? 'PD' : 'SAN'} ao Relaxar)`);
     }
     if (anteciparSleep) {
       summaryParts.push(
@@ -3054,15 +3377,24 @@ export function SheetContainer({
         (sealRitual.cost >= 10 ? 4 : sealRitual.cost >= 6 ? 3 : sealRitual.cost >= 3 ? 2 : 1);
       sealPeCost = getOrdemCircleBaseCost(sealCircle);
 
-      const peBar = character.vitals.find((b) => b.id === 'pe');
-      const peBonusMax = bonuses.vitalMax['pe'] || 0;
-      const effPeMax = Math.max(1, (peBar?.max || 1) + peBonusMax);
-      const peAfterSleep = Math.min(effPeMax, (peBar?.current || 0) + peGain);
-      if (peAfterSleep < sealPeCost) {
-        showHoverToast(
-          `PE insuficiente para fabricar Selo de ${sealRitual.name} (custa ${sealPeCost} PE).`
-        );
-        return;
+      if (pdActive) {
+        if (pdState.pdCurrent + pdState.tempPd + pdGain < sealPeCost) {
+          showHoverToast(
+            `PD insuficiente para fabricar Selo de ${sealRitual.name} (custa ${sealPeCost} PD).`
+          );
+          return;
+        }
+      } else {
+        const peBar = character.vitals.find((b) => b.id === 'pe');
+        const peBonusMax = bonuses.vitalMax['pe'] || 0;
+        const effPeMax = Math.max(1, (peBar?.max || 1) + peBonusMax);
+        const peAfterSleep = Math.min(effPeMax, (peBar?.current || 0) + peGain);
+        if (peAfterSleep < sealPeCost) {
+          showHoverToast(
+            `PE insuficiente para fabricar Selo de ${sealRitual.name} (custa ${sealPeCost} PE).`
+          );
+          return;
+        }
       }
     }
 
@@ -3181,7 +3513,7 @@ export function SheetContainer({
             storedRitualElement: sealRitual.element,
             description: `Selo Paranormal fabricado em Interlúdio contendo ${sealRitual.name} (${sealCircle}º Círculo, ${sealPeCost} PE). Ativar consome 1 unidade.`,
           });
-          summaryParts.push(`Selo (${sealRitual.name}) fabricado (-${sealPeCost} PE)`);
+          summaryParts.push(`Selo (${sealRitual.name}) fabricado (-${sealPeCost} ${pdActive ? 'PD' : 'PE'})`);
         }
       }
 
@@ -3277,11 +3609,11 @@ export function SheetContainer({
         if (bar.id === 'pv') {
           return { ...bar, current: Math.min(effectiveMax, bar.current + pvGain) };
         }
-        if (bar.id === 'pe') {
+        if (bar.id === 'pe' && !pdActive) {
           const afterGain = Math.min(effectiveMax, bar.current + peGain);
           return { ...bar, current: Math.max(0, afterGain - sealPeCost) };
         }
-        if (bar.id === 'san') {
+        if (bar.id === 'san' && !pdActive) {
           const newBaseMax = Math.max(1, bar.max - permSanPenalty);
           const newEffMax = Math.max(1, newBaseMax + bonusMax);
           return {
@@ -3293,6 +3625,83 @@ export function SheetContainer({
         return bar;
       });
 
+      let pdInterludeFields: Record<string, any> = {};
+      if (pdActive) {
+        const curPd =
+          clampPdCurrent(baseRaw.pdCurrent, pdState.effectivePdMax);
+        let workPdState = baseRaw.pdMentalState || pdState.mentalState;
+        let workPd = curPd;
+        let workTempPd = Number(baseRaw.tempPd || 0) + tempPdFromFavorito;
+        let workTempPdMax = Math.max(Number(baseRaw.tempPdMax || 0), workTempPd);
+        if (pdGain > 0) {
+          const rec = applyPdRecovery(
+            { pdCurrent: workPd, mentalState: workPdState },
+            pdGain,
+            pdState.effectivePdMax,
+            { isMonstruoso75Plus: pdState.isMonstruoso75Plus }
+          );
+          workPd = rec.pdCurrent;
+          workPdState = rec.mentalState;
+        }
+        if (sealPeCost > 0) {
+          const sp = applyPdSpend(
+            {
+              pdCurrent: workPd,
+              tempPd: workTempPd,
+              tempPdMax: workTempPdMax,
+              mentalState: workPdState,
+            },
+            sealPeCost
+          );
+          workPd = sp.pdCurrent;
+          workTempPd = sp.tempPd;
+          workTempPdMax = sp.tempPdMax;
+        }
+        if (permSanPenalty > 0) {
+          const dmg = applyPdLoss(
+            {
+              pdCurrent: workPd,
+              tempPd: workTempPd,
+              tempPdMax: workTempPdMax,
+              mentalState: workPdState,
+            },
+            permSanPenalty,
+            { isMonstruoso99: pdState.isMonstruoso99 }
+          );
+          workPd = dmg.pdCurrent;
+          workTempPd = dmg.tempPd;
+          workTempPdMax = dmg.tempPdMax;
+          workPdState = dmg.mentalState;
+        }
+        pdInterludeFields = {
+          pdCurrent: workPd,
+          tempPd: workTempPd,
+          tempPdMax: workTempPdMax,
+          pdMentalState: workPdState,
+        };
+      }
+
+      const prevDebInjuries: OrdemDebilitatingInjury[] = Array.isArray(baseRaw.debilitatingInjuries)
+        ? baseRaw.debilitatingInjuries
+        : [];
+      let nextDebInjuries = prevDebInjuries;
+      if (debInjuriesActive && interludeSleep && prevDebInjuries.length > 0) {
+        const curedCount = prevDebInjuries.filter((i) => i.treatedInInterlude).length;
+        if (curedCount > 0) {
+          nextDebInjuries = nextDebInjuries.filter((i) => !i.treatedInInterlude);
+          summaryParts.push(
+            `${curedCount} Ferimento${curedCount > 1 ? 's' : ''} Debilitante${
+              curedCount > 1 ? 's' : ''
+            } curado${curedCount > 1 ? 's' : ''} ao Dormir`
+          );
+        }
+      }
+
+      // O tratamento só vale no interlúdio em que foi feito
+      nextDebInjuries = nextDebInjuries.map((i) =>
+        i.treatedInInterlude ? { ...i, treatedInInterlude: false } : i
+      );
+
       const craftAttack = craftStep?.attack;
       return {
         ...base,
@@ -3301,6 +3710,8 @@ export function SheetContainer({
         attacks: craftAttack ? [...(base.attacks || []), craftAttack] : base.attacks,
         sheetData: {
           ...baseRaw,
+          ...pdInterludeFields,
+          ...(debInjuriesActive ? { debilitatingInjuries: nextDebInjuries } : {}),
           nex: nextNexAfterDish,
           ...(craftStep && craftStep.nextPending !== undefined
             ? { pendingCraftProject: craftStep.nextPending }
@@ -3308,6 +3719,7 @@ export function SheetContainer({
           sceneEffects: nextSceneEffectsList,
           interludeBonusDice: nextBonusDice,
           pendingInterlude: null,
+          interludeMedicineUsedKey: null,
           ...(anteciparSleep && Array.isArray(baseRaw.abilities)
             ? {
                 abilities: (baseRaw.abilities as CharacterAbility[]).map((a) =>
@@ -3383,21 +3795,33 @@ export function SheetContainer({
       const effects: SceneEffect[] = Array.isArray(prevRaw.sceneEffects) ? prevRaw.sceneEffects : [];
       const oldBonuses = calculateActiveBonuses(
         'ordem-paranormal',
-        Number(prevRaw.nex ?? 0),
+        getEffectiveClassProgressionNex(
+          prevRaw as Partial<OrdemSheetData>,
+          campaignSeriesRules,
+          Boolean(campaign)
+        ),
         prevAbilities,
         prev.inventory || [],
         conds,
         effects,
-        prevRaw as OrdemSheetData
+        prevRaw as OrdemSheetData,
+        campaign ? campaignSeriesRules : undefined,
+        Boolean(campaign)
       );
       const newBonuses = calculateActiveBonuses(
         'ordem-paranormal',
-        Number(nextSheet.nex ?? 0),
+        getEffectiveClassProgressionNex(
+          nextSheet,
+          campaignSeriesRules,
+          Boolean(campaign)
+        ),
         nextAbilities,
         prev.inventory || [],
         conds,
         effects,
-        nextSheet
+        nextSheet,
+        campaign ? campaignSeriesRules : undefined,
+        Boolean(campaign)
       );
       const newBaseVitals = calculateOrdemBaseVitals({
         characterClass: nextSheet.characterClass,
@@ -3448,6 +3872,14 @@ export function SheetContainer({
           ...prevRaw,
           ...nextSheet,
           abilities: nextAbilities,
+          ...getPdGrowthPatch(
+            prevRaw as Partial<OrdemSheetData>,
+            oldBonuses,
+            nextSheet,
+            newBonuses,
+            campaign ? campaignSeriesRules : undefined,
+            Boolean(campaign)
+          ),
         } as any,
       };
     }, false);
@@ -4235,6 +4667,21 @@ export function SheetContainer({
           attributes: nextAttributes,
           skills: nextSkills,
           abilities: nextAbilities,
+          ...getPdGrowthPatch(
+            (base.sheetData || {}) as Partial<OrdemSheetData>,
+            bonuses,
+            {
+              ...(base.sheetData as Partial<OrdemSheetData>),
+              nex: nextActualNex,
+              ...(separateNexActive ? { level: nextLevel } : {}),
+              trail: chosenTrailId,
+              attributes: nextAttributes,
+              abilities: nextAbilities,
+            },
+            newBonuses,
+            campaign ? campaignSeriesRules : undefined,
+            Boolean(campaign)
+          ),
         },
       }),
       false
@@ -4804,7 +5251,10 @@ export function SheetContainer({
 
           {/* Vitais: medidor com marca a cada 5 pontos, números grandes, ajustes rápidos */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {character.vitals.map((bar) => {
+            {(pdActive
+              ? character.vitals.filter((bar) => bar.id === 'pv')
+              : character.vitals
+            ).map((bar) => {
               const bonusMax = bonuses.vitalMax[bar.id] || 0;
               const effectiveMax = Math.max(1, bar.max + bonusMax);
               const percent = Math.max(0, Math.min(100, (bar.current / effectiveMax) * 100));
@@ -4923,6 +5373,120 @@ export function SheetContainer({
                 </div>
               );
             })}
+
+            {pdActive && (
+              <SahPdVitalPanel
+                pdState={pdState}
+                pdMaxOverride={rawSheet.pdMaxOverride ?? null}
+                bonusFromPowers={(bonuses.vitalMax['pe'] || 0) + (bonuses.vitalMax['pd'] || 0)}
+                isEditMode={isEditMode}
+                canEditVitals={canEditVitals}
+                onAdjustSpendOrRecover={(delta) => {
+                  if (!canEditVitals) return;
+                  applyLocalCharacterUpdate((base) => {
+                    const baseRaw = (base.sheetData || {}) as Record<string, any>;
+                    const curPd =
+                      clampPdCurrent(baseRaw.pdCurrent, pdState.effectivePdMax);
+                    const curState = baseRaw.pdMentalState || pdState.mentalState;
+                    if (delta < 0) {
+                      const res = applyPdSpend(
+                        {
+                          pdCurrent: curPd,
+                          tempPd: Number(baseRaw.tempPd || 0),
+                          tempPdMax: Number(baseRaw.tempPdMax || 0),
+                          mentalState: curState,
+                        },
+                        Math.abs(delta)
+                      );
+                      return {
+                        ...base,
+                        sheetData: {
+                          ...baseRaw,
+                          pdCurrent: res.pdCurrent,
+                          tempPd: res.tempPd,
+                          tempPdMax: res.tempPdMax,
+                        },
+                      };
+                    }
+                    const rec = applyPdRecovery(
+                      { pdCurrent: curPd, mentalState: curState },
+                      delta,
+                      pdState.effectivePdMax,
+                      { isMonstruoso75Plus: pdState.isMonstruoso75Plus }
+                    );
+                    return {
+                      ...base,
+                      sheetData: {
+                        ...baseRaw,
+                        pdCurrent: rec.pdCurrent,
+                        pdMentalState: rec.mentalState,
+                      },
+                    };
+                  });
+                }}
+                onSetPdValues={(nextCurr, nextOverride) => {
+                  if (!canEditVitals) return;
+                  applyLocalCharacterUpdate((base) => {
+                    const baseRaw = (base.sheetData || {}) as Record<string, any>;
+                    const maxBase =
+                      typeof nextOverride === 'number' && nextOverride >= 1
+                        ? nextOverride
+                        : calculateOrdemBasePdMax(
+                            baseRaw as Partial<OrdemSheetData>,
+                            campaignSeriesRules,
+                            Boolean(campaign)
+                          );
+                    const effMax = Math.max(
+                      1,
+                      maxBase +
+                        (bonuses.vitalMax['pe'] || 0) +
+                        (bonuses.vitalMax['pd'] || 0)
+                    );
+                    return {
+                      ...base,
+                      sheetData: {
+                        ...baseRaw,
+                        pdCurrent: Math.max(0, Math.min(effMax, Math.trunc(nextCurr || 0))),
+                        pdMaxOverride: nextOverride,
+                      },
+                    };
+                  });
+                }}
+                onSufferMentalDamage={(amount) => {
+                  if (!canEditVitals || amount <= 0) return;
+                  handleLoseSanity(amount, 'Dano Mental', 'damage');
+                  logSheetActivity({
+                    category: 'vital',
+                    summary: `Sofreu ${amount} de dano mental em PD`,
+                    costText: `-${amount} PD`,
+                    tone: 'purple',
+                  });
+                }}
+                onStabilizeMentalState={() => {
+                  if (!canEditVitals) return;
+                  applyLocalCharacterUpdate((base) => {
+                    const baseRaw = (base.sheetData || {}) as Record<string, any>;
+                    const curPd =
+                      clampPdCurrent(baseRaw.pdCurrent, pdState.effectivePdMax);
+                    return {
+                      ...base,
+                      sheetData: {
+                        ...baseRaw,
+                        pdMentalState:
+                          pdState.isMonstruoso75Plus || isPdBelowHalf(curPd, pdState.effectivePdMax)
+                            ? 'perturbado'
+                            : 'sao',
+                      },
+                    };
+                  });
+                  logSheetActivity({
+                    category: 'condition',
+                    summary: 'Foi acalmado e saiu de Enlouquecendo (PD)',
+                    tone: 'success',
+                  });
+                }}
+              />
+            )}
           </div>
 
           {/* PLACAR INDIVIDUAL DE CENA DE HORROR (PERSEGUIÇÃO / FURTIVIDADE — SOMENTE LEITURA) */}
@@ -5068,8 +5632,8 @@ export function SheetContainer({
                 <p className="font-semibold">
                   {vislumbresResult.passed
                     ? vislumbresResult.peGranted
-                      ? `Você recebeu +${vislumbresResult.peGranted} PE Temporários na sua barra de PE!`
-                      : 'Sucesso no teste de Intelecto! Clique no botão ao lado para girar o seu 1d4 de PE Temporário.'
+                      ? `Você recebeu +${vislumbresResult.peGranted} ${pdActive ? 'PD' : 'PE'} Temporários na sua barra de ${pdActive ? 'PD' : 'PE'}!`
+                      : `Sucesso no teste de Intelecto! Clique no botão ao lado para girar o seu 1d4 de ${pdActive ? 'PD' : 'PE'} Temporário.`
                     : 'Falha no teste de Intelecto (DT 10).'}
                 </p>
               </div>
@@ -5080,7 +5644,7 @@ export function SheetContainer({
                     onClick={handleRollVislumbresPe}
                     className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-extrabold shadow-lg cursor-pointer animate-pulse"
                   >
-                    <Icon name="d20" /> Girar 1d4 PE Temporários
+                    <Icon name="d20" /> Girar 1d4 {pdActive ? 'PD' : 'PE'} Temporários
                   </button>
                 )}
                 <button
@@ -5261,15 +5825,21 @@ export function SheetContainer({
           (interludeSleep && !anteciparPreview ? sleepBaseRec : 0) +
           selectedDishes.filter((d) => d === 'nutritivo').length * (interludeSleep ? peLimitInterlude : 0);
         const previewPe =
-          (interludeSleep ? sleepBaseRec : 0) +
-          selectedDishes.filter((d) => d === 'energetico').length * (interludeSleep ? peLimitInterlude : 0);
+          pdActive
+            ? 0
+            : (interludeSleep ? sleepBaseRec : 0) +
+              selectedDishes.filter((d) => d === 'energetico').length * (interludeSleep ? peLimitInterlude : 0);
         const hasNotebookModal = (character.inventory || []).some((it) =>
           /notebook|tablet/i.test(it.name)
         );
+        const previewFavoritoTempPd = pdActive
+          ? selectedDishes.filter((d) => d === 'favorito').length * 2
+          : 0;
         const previewSan =
           (interludeRelax ? relaxBaseRec : 0) +
-          selectedDishes.filter((d) => d === 'favorito').length * (interludeRelax ? 2 : 0) +
+          (pdActive ? 0 : selectedDishes.filter((d) => d === 'favorito').length * (interludeRelax ? 2 : 0)) +
           (interludeRelax && hasNotebookModal ? 1 : 0);
+        const previewPdTotal = pdActive ? previewPe + previewSan : 0;
         const previewRapido = selectedDishes.filter((d) => d === 'rapido').length * 5;
 
         const hasChefOrigin =
@@ -5305,6 +5875,9 @@ export function SheetContainer({
             previewRapido
           : previewRapido;
 
+        const interludeMedicineKey: string = rawSheet.pendingInterlude?.id || 'manual';
+        const interludeTreatSelfInjuryUsed =
+          debInjuriesActive && rawSheet.interludeMedicineUsedKey === interludeMedicineKey;
         const totalActionsCount =
           (interludeSleep ? 1 : 0) +
           (interludeRelax ? 1 : 0) +
@@ -5316,7 +5889,8 @@ export function SheetContainer({
               ? Math.max(1, craftSel.actionsToSpend)
               : 1
             : 0) +
-          (interludeReviewCase ? 1 : 0);
+          (interludeReviewCase ? 1 : 0) +
+          (interludeTreatSelfInjuryUsed ? 1 : 0);
         const sahAllowedInInterlude = matchesContentSourceFilter(
           'sobrevivendo-ao-horror',
           [],
@@ -5415,8 +5989,25 @@ export function SheetContainer({
                   <div>
                     <span className="block text-xs font-bold text-white">Ação: Dormir</span>
                     <span className="text-[11px] text-zinc-400">
-                      Recupera <strong className="text-emerald-300">+{previewPv} PV</strong> e{' '}
-                      <strong className="text-amber-300">+{previewPe} PE</strong> (Limite {peLimitInterlude} PE).
+                      {pdActive ? (
+                        <>
+                          Recupera <strong className="text-emerald-300">+{previewPv} PV</strong>
+                          {previewPe > 0 ? (
+                            <>
+                              {' '}
+                              e <strong className="text-amber-300">+{previewPe} PD</strong> (Energético)
+                            </>
+                          ) : (
+                            ' (sem PD base no sono)'
+                          )}
+                          .
+                        </>
+                      ) : (
+                        <>
+                          Recupera <strong className="text-emerald-300">+{previewPv} PV</strong> e{' '}
+                          <strong className="text-amber-300">+{previewPe} PE</strong> (Limite {peLimitInterlude} PE).
+                        </>
+                      )}
                     </span>
                     {anteciparPreview && (
                       <span className="block text-[10px] font-bold text-amber-400 mt-0.5">
@@ -5441,11 +6032,23 @@ export function SheetContainer({
                   <div>
                     <span className="block text-xs font-bold text-white">Ação: Relaxar</span>
                     <span className="text-[11px] text-zinc-400">
-                      Recupera <strong className="text-cyan-300">+{previewSan} SAN</strong>.
+                      {pdActive ? (
+                        <>
+                          Recupera <strong className="text-amber-300">+{previewPdTotal} PD</strong>
+                          {previewFavoritoTempPd > 0
+                            ? ` (+${previewFavoritoTempPd} PD Temp pelo Prato Favorito)`
+                            : ''}
+                          .
+                        </>
+                      ) : (
+                        <>
+                          Recupera <strong className="text-cyan-300">+{previewSan} SAN</strong>.
+                        </>
+                      )}
                     </span>
                     {hasNotebookModal && (
                       <span className="block text-[10px] font-bold text-cyan-400 mt-0.5">
-                        ✓ Notebook/Tablet na mochila: +1 SAN ao Relaxar!
+                        ✓ Notebook/Tablet na mochila: +1 {pdActive ? 'PD' : 'SAN'} ao Relaxar!
                       </span>
                     )}
                   </div>
@@ -5806,6 +6409,178 @@ export function SheetContainer({
                   </div>
                 )}
               </div>
+
+              {debInjuriesActive &&
+                ((Array.isArray(rawSheet.debilitatingInjuries) &&
+                  rawSheet.debilitatingInjuries.length > 0) ||
+                  Number(skillsList.find((s) => s.id === 'medicina')?.trainingDegree || 0) >= 5) && (
+                  <div className="p-3 rounded-xl bg-red-950/20 border border-red-800/60 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="block text-xs font-bold text-red-200">
+                          <Icon name="heart-pulse" /> Ferimentos Debilitantes — Cura (SaH p. 105)
+                        </span>
+                        <span className="text-[11px] text-zinc-400">
+                          Exige 1 ação de interlúdio de Medicina (DT 20) + <strong>Dormir</strong> neste interlúdio.
+                        </span>
+                      </div>
+                      {(() => {
+                        const medSk = skillsList.find((s) => s.id === 'medicina');
+                        const medTrained = Number(medSk?.trainingDegree || 0) >= 5;
+                        const ownInjuries: OrdemDebilitatingInjury[] = Array.isArray(
+                          rawSheet.debilitatingInjuries
+                        )
+                          ? rawSheet.debilitatingInjuries
+                          : [];
+                        const firstUntreated = ownInjuries.find((i) => !i.treatedInInterlude);
+                        const rollTreatment = (target: OrdemDebilitatingInjury | null) => {
+                          if (!medTrained || interludeTreatSelfInjuryUsed) return;
+                          const medAttrKey = medSk?.attribute || 'int';
+                          const medDice =
+                            Number(rawSheet.attributes?.[medAttrKey] || 0) +
+                            (bonuses.attributes[medAttrKey] || 0) +
+                            bonuses.skillDiceAll +
+                            (bonuses.skillDice['medicina'] || 0);
+                          const medMod =
+                            Number(medSk?.trainingDegree || 0) +
+                            Number(medSk?.otherModifier || 0) +
+                            bonuses.skillBonusAll +
+                            (bonuses.skillBonus['medicina'] || 0) +
+                            previewRapido;
+                          const rolls = Array.from(
+                            { length: getOrdemDiceRollCount(medDice) },
+                            () => Math.floor(Math.random() * 20) + 1
+                          );
+                          const total =
+                            (medDice <= 0 ? Math.min(...rolls) : Math.max(...rolls)) + medMod;
+                          const passed = total >= 20;
+                          triggerCharacterRoll(
+                            `Interlúdio — Medicina (Ferimento ${target ? 'próprio' : 'de aliado'}, DT 20)`,
+                            medDice,
+                            20,
+                            medMod,
+                            false,
+                            false,
+                            rolls
+                          );
+                          // Grava já: fechar e reabrir o interlúdio não devolve a ação
+                          const treatedChar = applyLocalCharacterUpdate((base) => {
+                            const bRaw = (base.sheetData || {}) as Record<string, any>;
+                            const list: OrdemDebilitatingInjury[] = Array.isArray(
+                              bRaw.debilitatingInjuries
+                            )
+                              ? bRaw.debilitatingInjuries
+                              : [];
+                            return {
+                              ...base,
+                              sheetData: {
+                                ...bRaw,
+                                interludeMedicineUsedKey: interludeMedicineKey,
+                                ...(passed && target
+                                  ? {
+                                      debilitatingInjuries: list.map((x) =>
+                                        x.id === target.id ? { ...x, treatedInInterlude: true } : x
+                                      ),
+                                    }
+                                  : {}),
+                              },
+                            };
+                          }, false);
+                          if (treatedChar) handleSaveSheet(treatedChar);
+                          showHoverToast(
+                            passed
+                              ? target
+                                ? `Sucesso em Medicina (${total} vs DT 20)! Ferimento em ${
+                                    INJURY_ATTRIBUTE_LABELS[target.attribute]
+                                  } será curado ao Dormir.`
+                                : `Sucesso em Medicina (${total} vs DT 20)! O aliado marca o ferimento como tratado na ficha dele.`
+                              : `Falhou em Medicina (${total} vs DT 20): o ferimento não foi tratado.`
+                          );
+                        };
+                        const btn =
+                          'px-2.5 py-1.5 rounded-lg bg-red-700 hover:bg-red-600 disabled:bg-zinc-800 disabled:text-zinc-500 text-white text-[11px] font-bold cursor-pointer';
+                        if (interludeTreatSelfInjuryUsed)
+                          return (
+                            <span className="text-[11px] font-bold text-zinc-400">
+                              Ação de Medicina usada neste interlúdio
+                            </span>
+                          );
+                        if (!medTrained)
+                          return (
+                            <span className="text-[11px] text-zinc-400">
+                              Sem treino em Medicina: um aliado treinado pode tratar
+                            </span>
+                          );
+                        return (
+                          <span className="flex flex-wrap gap-1.5">
+                            {firstUntreated && (
+                              <button
+                                type="button"
+                                className={btn}
+                                onClick={() => rollTreatment(firstUntreated)}
+                              >
+                                Tratar meu ferimento (Medicina DT 20)
+                              </button>
+                            )}
+                            <button type="button" className={btn} onClick={() => rollTreatment(null)}>
+                              Tratar aliado (Medicina DT 20)
+                            </button>
+                          </span>
+                        );
+                      })()}
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      {(Array.isArray(rawSheet.debilitatingInjuries)
+                        ? (rawSheet.debilitatingInjuries as OrdemDebilitatingInjury[])
+                        : []
+                      ).map((inj) => (
+                        <label
+                          key={inj.id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs cursor-pointer"
+                        >
+                          <span className="font-semibold text-red-200">
+                            {INJURY_ATTRIBUTE_LABELS[inj.attribute]} (-1d20
+                            {inj.attribute === 'vig' ? `, -${effectiveExpLevel} PV` : ''})
+                          </span>
+                          <span className="flex items-center gap-2 text-[11px] text-emerald-300 font-semibold">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(inj.treatedInInterlude)}
+                              onChange={(e) => {
+                                const nextChecked = e.target.checked;
+                                applyLocalCharacterUpdate((base) => {
+                                  const bRaw = (base.sheetData || {}) as Record<string, any>;
+                                  const list: OrdemDebilitatingInjury[] = Array.isArray(
+                                    bRaw.debilitatingInjuries
+                                  )
+                                    ? bRaw.debilitatingInjuries
+                                    : [];
+                                  return {
+                                    ...base,
+                                    sheetData: {
+                                      ...bRaw,
+                                      debilitatingInjuries: list.map((x) =>
+                                        x.id === inj.id
+                                          ? { ...x, treatedInInterlude: nextChecked }
+                                          : x
+                                      ),
+                                    },
+                                  };
+                                }, false);
+                              }}
+                            />
+                            {inj.treatedInInterlude
+                              ? interludeSleep
+                                ? '✓ Tratado (será curado ao Dormir)'
+                                : '✓ Tratado (marque Dormir para curar)'
+                              : 'Tratado c/ Medicina DT 20 (aliado)'}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2 border-t border-zinc-800">
@@ -7087,8 +7862,10 @@ export function SheetContainer({
           isOverloaded={isCharacterOverloaded}
           isMachucado={isCharacterMachucado}
           isEditMode={isEditMode}
+          canEditVitals={canEditVitals}
           canEditAttributes={canEditAttributes}
           canEditAbilities={canEditAbilities}
+          onLogActivity={logSheetActivity}
           onSyncTrailAbilities={handleSyncOrdemTrailAbilities}
           onUpdateAbilities={(newAbilities) =>
             applyLocalCharacterUpdate((base) => {
@@ -7189,7 +7966,21 @@ export function SheetContainer({
                   current: Math.max(0, Math.min(newEff, bar.current + delta)),
                 };
               });
-              return { ...base, vitals: nextVitals, sheetData: nextSheet };
+              return {
+                ...base,
+                vitals: nextVitals,
+                sheetData: {
+                  ...nextSheet,
+                  ...getPdGrowthPatch(
+                    baseRaw as Partial<OrdemSheetData>,
+                    oldB,
+                    nextSheet as Partial<OrdemSheetData>,
+                    newB,
+                    campaign ? campaignSeriesRules : undefined,
+                    Boolean(campaign)
+                  ),
+                },
+              };
             });
             showHoverToast(`Ritual de Conexão (NEX ${milestone}%): ${power.name} adicionado!`);
             logSheetActivity({
@@ -7236,6 +8027,7 @@ export function SheetContainer({
               );
 
               let nextVitals = prev.vitals;
+              let pdMaxGrowthPatch: Record<string, any> = {};
               if (
                 nextProgNex !== prevProgNex ||
                 nextActualNex !== prevActualNex ||
@@ -7291,6 +8083,15 @@ export function SheetContainer({
                   Boolean(campaign)
                 );
 
+                pdMaxGrowthPatch = getPdGrowthPatch(
+                  prevRaw as Partial<OrdemSheetData>,
+                  oldBonuses,
+                  { ...updatedData, pdMaxOverride: updatedData.pdMaxOverride ?? prevRaw.pdMaxOverride },
+                  newBonuses,
+                  campaign ? campaignSeriesRules : undefined,
+                  Boolean(campaign)
+                );
+
                 nextVitals = prev.vitals.map((bar) => {
                   const oldEffMax = bar.max + (oldBonuses.vitalMax[bar.id] || 0);
                   if (bar.id === 'pv') {
@@ -7335,6 +8136,27 @@ export function SheetContainer({
                   tempHpMax: updatedData.tempHpMax ?? prevRaw.tempHpMax ?? 0,
                   tempPe: updatedData.tempPe ?? prevRaw.tempPe ?? 0,
                   tempPeMax: updatedData.tempPeMax ?? prevRaw.tempPeMax ?? 0,
+                  pdCurrent:
+                    pdMaxGrowthPatch.pdCurrent ?? updatedData.pdCurrent ?? prevRaw.pdCurrent,
+                  pdMaxOverride:
+                    updatedData.pdMaxOverride !== undefined
+                      ? updatedData.pdMaxOverride
+                      : prevRaw.pdMaxOverride,
+                  tempPd: updatedData.tempPd ?? prevRaw.tempPd ?? 0,
+                  tempPdMax: updatedData.tempPdMax ?? prevRaw.tempPdMax ?? 0,
+                  pdMentalState:
+                    pdMaxGrowthPatch.pdMentalState ?? updatedData.pdMentalState ?? prevRaw.pdMentalState,
+                  debilitatingInjuries:
+                    updatedData.debilitatingInjuries ?? prevRaw.debilitatingInjuries,
+                  permanentLesoes: updatedData.permanentLesoes ?? prevRaw.permanentLesoes,
+                  lesaoCheckPending:
+                    updatedData.lesaoCheckPending !== undefined
+                      ? updatedData.lesaoCheckPending
+                      : prevRaw.lesaoCheckPending,
+                  lesaoCheckedInScene:
+                    updatedData.lesaoCheckedInScene !== undefined
+                      ? updatedData.lesaoCheckedInScene
+                      : prevRaw.lesaoCheckedInScene,
                   sceneEffects: updatedData.sceneEffects ?? prevRaw.sceneEffects ?? [],
                   proficiencies: updatedData.proficiencies ?? prevRaw.proficiencies,
                   personalProfile: updatedData.personalProfile ?? prevRaw.personalProfile,
@@ -7370,7 +8192,7 @@ export function SheetContainer({
               mod,
               false,
               false,
-              undefined,
+              extraOpts?.fixedRolls,
               undefined,
               undefined,
               cursePricePrompt || extraOpts
@@ -7455,21 +8277,44 @@ export function SheetContainer({
           return {
             pv: get('pv')?.current || 0,
             pvMax: max('pv'),
-            san: get('san')?.current || 0,
-            sanMax: max('san'),
-            pe: (get('pe')?.current || 0) + Number(rawSheet.tempPe || 0),
+            san: pdActive ? pdState.pdCurrent : get('san')?.current || 0,
+            sanMax: pdActive ? pdState.effectivePdMax : max('san'),
+            pe: pdActive
+              ? pdState.pdCurrent + pdState.tempPd
+              : (get('pe')?.current || 0) + Number(rawSheet.tempPe || 0),
             peLimit: getOrdemPeLimit(levelOrNex, rawSheet.origin, characterAbilities),
+            pdActive,
           };
         })()}
         onAdjustVital={(barId, delta, reason) => {
-          applyLocalCharacterUpdate((base) => ({
-            ...base,
-            vitals: base.vitals.map((bar) => {
-              if (bar.id !== barId) return bar;
-              const effMax = bar.max + (bonuses.vitalMax[bar.id] || 0);
-              return { ...bar, current: Math.max(0, Math.min(effMax, bar.current + delta)) };
-            }),
-          }));
+          applyLocalCharacterUpdate((base) => {
+            // Jogando sem Sanidade: ganhos de PE/SAN vão para os PD
+            if (pdActive && barId !== 'pv') {
+              const baseRaw = (base.sheetData || {}) as Record<string, any>;
+              const rec = applyPdRecovery(
+                {
+                  pdCurrent:
+                    clampPdCurrent(baseRaw.pdCurrent, pdState.effectivePdMax),
+                  mentalState: baseRaw.pdMentalState || pdState.mentalState,
+                },
+                Math.max(0, delta),
+                pdState.effectivePdMax,
+                { isMonstruoso75Plus: pdState.isMonstruoso75Plus }
+              );
+              return {
+                ...base,
+                sheetData: { ...baseRaw, pdCurrent: rec.pdCurrent, pdMentalState: rec.mentalState },
+              };
+            }
+            return {
+              ...base,
+              vitals: base.vitals.map((bar) => {
+                if (bar.id !== barId) return bar;
+                const effMax = bar.max + (bonuses.vitalMax[bar.id] || 0);
+                return { ...bar, current: Math.max(0, Math.min(effMax, bar.current + delta)) };
+              }),
+            };
+          });
           logSheetActivity({ category: 'ability', summary: reason, tone: 'purple' });
         }}
         pvDamageTaken={(() => {

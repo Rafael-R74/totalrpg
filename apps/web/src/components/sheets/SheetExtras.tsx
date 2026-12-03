@@ -126,13 +126,13 @@ interface SheetExtrasProps {
   onTakePvDamage?: (amount: number, reason?: string) => void;
   onGrantTempHp?: (amount: number, reason?: string) => void;
   onGrantTempPe?: (amount: number, reason?: string) => void;
-  onLoseSanity?: (amount: number, reason: string) => void;
+  onLoseSanity?: (amount: number, reason: string, kind?: 'loss' | 'damage' | 'cost') => void;
   /** Dano sofrido nos PV (máximo - atual) */
   pvDamageTaken?: number;
   ordemConditions?: Array<{ id: string; name: string }>;
   onRemoveCondition?: (condId: string) => void;
   onTranscend?: (power: CharacterAbility) => void;
-  vitalsNow?: { pv: number; pvMax: number; san: number; sanMax: number; pe: number; peLimit: number };
+  vitalsNow?: { pv: number; pvMax: number; san: number; sanMax: number; pe: number; peLimit: number; pdActive?: boolean };
   onAdjustVital?: (barId: 'pv' | 'pe' | 'san', delta: number, reason: string) => void;
   onAddSceneEffect?: (effect: SceneEffect) => void;
   onRoll: (

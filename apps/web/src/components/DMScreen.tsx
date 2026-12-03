@@ -40,6 +40,19 @@ import {
   getDyingTurnsToDie,
   OrdemSeriesRules,
   countActiveSeriesRules,
+  resolveOrdemPdState,
+  isPdBelowHalf,
+  applyPdLoss,
+  clampPdCurrent,
+  getEffectiveClassProgressionNex,
+  getOrdemDiceRollCount,
+  applyPdSpend,
+  applyPdMentalDamage,
+  applyPdRecovery,
+  rollInjuryAttribute1d6,
+  INJURY_ATTRIBUTE_LABELS,
+  OrdemDebilitatingInjury,
+  OrdemPermanentLesao,
 } from '@totalrpg/shared';
 import {
   DMScreenCampaignData,
@@ -444,6 +457,18 @@ export function DMScreen({
           if (patch.tempHpMax !== undefined) nextRaw.tempHpMax = patch.tempHpMax;
           if (patch.tempPe !== undefined) nextRaw.tempPe = patch.tempPe;
           if (patch.tempPeMax !== undefined) nextRaw.tempPeMax = patch.tempPeMax;
+          if (patch.pdCurrent !== undefined) nextRaw.pdCurrent = patch.pdCurrent;
+          if (patch.tempPd !== undefined) nextRaw.tempPd = patch.tempPd;
+          if (patch.tempPdMax !== undefined) nextRaw.tempPdMax = patch.tempPdMax;
+          if (patch.pdMentalState !== undefined) nextRaw.pdMentalState = patch.pdMentalState;
+          if (patch.debilitatingInjuries !== undefined)
+            nextRaw.debilitatingInjuries = patch.debilitatingInjuries;
+          if (patch.permanentLesoes !== undefined)
+            nextRaw.permanentLesoes = patch.permanentLesoes;
+          if (patch.lesaoCheckPending !== undefined)
+            nextRaw.lesaoCheckPending = patch.lesaoCheckPending;
+          if (patch.lesaoCheckedInScene !== undefined)
+            nextRaw.lesaoCheckedInScene = patch.lesaoCheckedInScene;
           if (patch.conditions !== undefined) nextRaw.conditions = patch.conditions;
           if (patch.sceneEffects !== undefined) nextRaw.sceneEffects = patch.sceneEffects;
           if (patch.pendingInterlude !== undefined) nextRaw.pendingInterlude = patch.pendingInterlude;
@@ -954,6 +979,12 @@ async function handleDeliverItemToCharacter(
       deathAt?: number | null;
       conditions?: ActiveCondition[];
       vitals?: VitalBar[];
+      lesaoCheckPending?: boolean;
+      lesaoCheckedInScene?: boolean;
+      pdCurrent?: number;
+      tempPd?: number;
+      tempPdMax?: number;
+      pdMentalState?: 'sao' | 'perturbado' | 'enlouquecendo';
     }
   ) {
     const current = latestCampaignRef.current?.characters.find((c) => c.id === charId);
@@ -963,6 +994,14 @@ async function handleDeliverItemToCharacter(
     if (next.dyingTurns !== undefined) nextSheetData.dyingTurns = next.dyingTurns;
     if (next.deathAt !== undefined) nextSheetData.deathAt = next.deathAt;
     if (next.conditions !== undefined) nextSheetData.conditions = next.conditions;
+    if (next.lesaoCheckPending !== undefined)
+      nextSheetData.lesaoCheckPending = next.lesaoCheckPending;
+    if (next.lesaoCheckedInScene !== undefined)
+      nextSheetData.lesaoCheckedInScene = next.lesaoCheckedInScene;
+    if (next.pdCurrent !== undefined) nextSheetData.pdCurrent = next.pdCurrent;
+    if (next.tempPd !== undefined) nextSheetData.tempPd = next.tempPd;
+    if (next.tempPdMax !== undefined) nextSheetData.tempPdMax = next.tempPdMax;
+    if (next.pdMentalState !== undefined) nextSheetData.pdMentalState = next.pdMentalState;
 
     const prevCampaign = latestCampaignRef.current;
     if (prevCampaign) {
@@ -987,6 +1026,14 @@ async function handleDeliverItemToCharacter(
       ...(next.deathAt !== undefined ? { deathAt: next.deathAt } : {}),
       ...(next.conditions !== undefined ? { conditions: next.conditions } : {}),
       ...(next.vitals ? { vitals: next.vitals } : {}),
+      ...(next.lesaoCheckPending !== undefined ? { lesaoCheckPending: next.lesaoCheckPending } : {}),
+      ...(next.lesaoCheckedInScene !== undefined
+        ? { lesaoCheckedInScene: next.lesaoCheckedInScene }
+        : {}),
+      ...(next.pdCurrent !== undefined ? { pdCurrent: next.pdCurrent } : {}),
+      ...(next.tempPd !== undefined ? { tempPd: next.tempPd } : {}),
+      ...(next.tempPdMax !== undefined ? { tempPdMax: next.tempPdMax } : {}),
+      ...(next.pdMentalState !== undefined ? { pdMentalState: next.pdMentalState } : {}),
     });
     try {
       await updateCharacter(charId, {
@@ -1012,17 +1059,60 @@ async function handleDeliverItemToCharacter(
     const isConsciousApego =
       hasApegoAngustiado(raw.abilities) &&
       !(Array.isArray(raw.conditions) && raw.conditions.some(isUnconsciousCondition));
-    const nextVitals = isConsciousApego
-      ? char.vitals.map((v) =>
+    const seriesRules = latestCampaignRef.current?.seriesRules;
+    const pdActive = Boolean(seriesRules?.determinationPoints);
+    const injuriesActive = Boolean(seriesRules?.injuries);
+
+    let apegoPdPatch: Record<string, any> = {};
+    let nextVitals: VitalBar[] | undefined;
+    if (isConsciousApego) {
+      if (pdActive) {
+        const bonusesForPd = calculateActiveBonuses(
+          char.system,
+          getEffectiveClassProgressionNex(raw as any, seriesRules, true),
+          Array.isArray(raw.abilities) ? raw.abilities : [],
+          char.inventory || [],
+          Array.isArray(raw.conditions) ? raw.conditions : [],
+          Array.isArray(raw.sceneEffects) ? raw.sceneEffects : [],
+          raw as any,
+          seriesRules,
+          true
+        );
+        const pdState = resolveOrdemPdState(raw as any, bonusesForPd, seriesRules, true);
+        const dmg = applyPdLoss(
+          {
+            pdCurrent: pdState.pdCurrent,
+            tempPd: pdState.tempPd,
+            tempPdMax: pdState.tempPdMax,
+            mentalState: pdState.mentalState,
+          },
+          2,
+          { isMonstruoso99: pdState.isMonstruoso99 }
+        );
+        apegoPdPatch = {
+          pdCurrent: dmg.pdCurrent,
+          tempPd: dmg.tempPd,
+          tempPdMax: dmg.tempPdMax,
+          pdMentalState: dmg.mentalState,
+        };
+      } else {
+        nextVitals = char.vitals.map((v) =>
           v.id === 'san' ? { ...v, current: Math.max(0, v.current - 2) } : v
-        )
-      : undefined;
+        );
+      }
+    }
+
+    const triggersLesaoPrompt =
+      injuriesActive && turns === 2 && !dies && !raw.lesaoCheckedInScene;
 
     updateDyingState(char.id, {
       dyingTurns: turns,
       ...(dies ? { deathAt: Date.now() } : {}),
       ...(nextVitals ? { vitals: nextVitals } : {}),
+      ...apegoPdPatch,
+      ...(triggersLesaoPrompt ? { lesaoCheckPending: true } : {}),
     });
+    const apegoTag = isConsciousApego ? (pdActive ? '-2 PD' : '-2 SAN') : '';
     onLogActivity?.({
       characterId: char.id,
       characterName: char.name,
@@ -1030,12 +1120,12 @@ async function handleDeliverItemToCharacter(
       category: 'condition',
       summary: dies
         ? `Morreu: iniciou o terceiro turno morrendo nesta cena${
-            isConsciousApego ? ' (-2 SAN por Apego Angustiado)' : ''
+            isConsciousApego ? ` (${apegoTag} por Apego Angustiado)` : ''
           }`
         : `Iniciou o turno morrendo (${turns} de ${turnsToDie})${
-            isConsciousApego ? ' • Apego Angustiado (-2 SAN)' : ''
-          }`,
-      costText: isConsciousApego ? '-2 SAN' : undefined,
+            isConsciousApego ? ` • Apego Angustiado (${apegoTag})` : ''
+          }${triggersLesaoPrompt ? ' • Teste de Lesão (Vigor DT 10) liberado' : ''}`,
+      costText: isConsciousApego ? apegoTag : undefined,
       tone: 'danger',
     });
   }
@@ -1141,7 +1231,9 @@ async function handleDeliverItemToCharacter(
     const conditions: ActiveCondition[] = Array.isArray(rawSheet.conditions) ? rawSheet.conditions : [];
     const sceneEffects = Array.isArray(rawSheet.sceneEffects) ? rawSheet.sceneEffects : [];
     const levelOrNex =
-      targetChar.system === 'ordem-paranormal' ? Number(rawSheet.nex ?? 5) : Number(rawSheet.level ?? 1);
+      targetChar.system === 'ordem-paranormal'
+        ? getEffectiveClassProgressionNex(rawSheet as any, activeCampaign?.seriesRules, true)
+        : Number(rawSheet.level ?? 1);
 
     const bonuses = calculateActiveBonuses(
       targetChar.system,
@@ -1149,7 +1241,10 @@ async function handleDeliverItemToCharacter(
       abilities,
       targetChar.inventory || [],
       conditions,
-      sceneEffects
+      sceneEffects,
+      targetChar.system === 'ordem-paranormal' ? (rawSheet as any) : undefined,
+      targetChar.system === 'ordem-paranormal' ? activeCampaign?.seriesRules : undefined,
+      true
     );
 
     const prevTempHp = Number(rawSheet.tempHp || 0);
@@ -1281,6 +1376,183 @@ async function handleDeliverItemToCharacter(
     }, 200);
   }
 
+  async function mutateDMSheetWithSync(
+    char: DMScreenCharacter,
+    buildNext: (
+      rawSheet: Record<string, any>
+    ) => {
+      nextSheet: Record<string, any>;
+      patch: Partial<CharacterLivePatch>;
+      log?: { category: SessionActivityCategory; summary: string; costText?: string; tone?: SessionActivityLogEntry['tone'] };
+    }
+  ) {
+    const activeCampaign = latestCampaignRef.current;
+    const targetChar = activeCampaign?.characters.find((c) => c.id === char.id) || char;
+    const rawSheet = (targetChar.sheetData || {}) as Record<string, any>;
+    const { nextSheet, patch, log } = buildNext(rawSheet);
+
+    if (activeCampaign) {
+      const nextCampaign: DMScreenCampaignData = {
+        ...activeCampaign,
+        characters: activeCampaign.characters.map((c) =>
+          c.id === targetChar.id ? { ...c, sheetData: nextSheet as any } : c
+        ),
+      };
+      latestCampaignRef.current = nextCampaign;
+      setCampaign(nextCampaign);
+    }
+
+    onBroadcastCharacterPatch?.({
+      characterId: targetChar.id,
+      ...patch,
+    });
+    if (log) {
+      onLogActivity?.({
+        characterId: targetChar.id,
+        characterName: targetChar.name,
+        actorLabel: 'Mestre',
+        ...log,
+      });
+    }
+    try {
+      await updateCharacter(targetChar.id, { sheetData: nextSheet as any });
+      onBroadcastCharacterSync(targetChar.id);
+    } catch (err: any) {
+      alert(err.message);
+    }
+  }
+
+  function handleDMPdAdjust(char: DMScreenCharacter, effectivePdMax: number, isMonstruoso75Plus: boolean, delta: number) {
+    mutateDMSheetWithSync(char, (raw) => {
+      const curPd = clampPdCurrent(raw.pdCurrent, effectivePdMax);
+      const curState = raw.pdMentalState || 'sao';
+      if (delta < 0) {
+        const res = applyPdSpend(
+          { pdCurrent: curPd, tempPd: Number(raw.tempPd || 0), tempPdMax: Number(raw.tempPdMax || 0), mentalState: curState },
+          Math.abs(delta)
+        );
+        return {
+          nextSheet: { ...raw, pdCurrent: res.pdCurrent, tempPd: res.tempPd, tempPdMax: res.tempPdMax },
+          patch: { pdCurrent: res.pdCurrent, tempPd: res.tempPd, tempPdMax: res.tempPdMax },
+        };
+      }
+      const rec = applyPdRecovery({ pdCurrent: curPd, mentalState: curState }, delta, effectivePdMax, { isMonstruoso75Plus });
+      return {
+        nextSheet: { ...raw, pdCurrent: rec.pdCurrent, pdMentalState: rec.mentalState },
+        patch: { pdCurrent: rec.pdCurrent, pdMentalState: rec.mentalState },
+      };
+    });
+  }
+
+  function handleDMPdMentalDamage(
+    char: DMScreenCharacter,
+    effectivePdMax: number,
+    opts: { isMonstruoso75Plus: boolean; isMonstruoso99: boolean },
+    damage: number
+  ) {
+    mutateDMSheetWithSync(char, (raw) => {
+      const curPd = clampPdCurrent(raw.pdCurrent, effectivePdMax);
+      const res = applyPdMentalDamage(
+        { pdCurrent: curPd, tempPd: Number(raw.tempPd || 0), tempPdMax: Number(raw.tempPdMax || 0), mentalState: raw.pdMentalState || 'sao' },
+        damage,
+        effectivePdMax,
+        opts
+      );
+      return {
+        nextSheet: { ...raw, pdCurrent: res.pdCurrent, tempPd: res.tempPd, tempPdMax: res.tempPdMax, pdMentalState: res.mentalState },
+        patch: { pdCurrent: res.pdCurrent, tempPd: res.tempPd, tempPdMax: res.tempPdMax, pdMentalState: res.mentalState },
+        log: {
+          category: 'vital',
+          summary: `Aplicou ${damage} de dano mental em PD${res.triggeredEnlouquecendo ? ' → ENLOUQUECENDO!' : res.triggeredPerturbado ? ' → PERTURBADO!' : ''}`,
+          costText: `-${damage} PD`,
+          tone: 'purple',
+        },
+      };
+    });
+  }
+
+  function handleDMAddDebInjury(char: DMScreenCharacter, forcedAttr?: keyof OrdemAttributes) {
+    const d6 = Math.floor(Math.random() * 6) + 1;
+    const attr = forcedAttr ?? rollInjuryAttribute1d6(d6);
+    if (!attr) {
+      onLogActivity?.({
+        characterId: char.id,
+        characterName: char.name,
+        actorLabel: 'Mestre',
+        category: 'condition',
+        summary: 'Dano Massivo (1d6 = 6): Ferimento superficial (sem efeito mecânico)',
+        tone: 'success',
+      });
+      return;
+    }
+    const newItem: OrdemDebilitatingInjury = {
+      id: `debinj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      attribute: attr,
+      treatedInInterlude: false,
+      createdAt: Date.now(),
+      ...(forcedAttr ? {} : { note: `1d6=${d6}` }),
+    };
+    mutateDMSheetWithSync(char, (raw) => {
+      const list: OrdemDebilitatingInjury[] = Array.isArray(raw.debilitatingInjuries) ? raw.debilitatingInjuries : [];
+      const nextList = [...list, newItem];
+      return {
+        nextSheet: { ...raw, debilitatingInjuries: nextList },
+        patch: { debilitatingInjuries: nextList },
+        log: {
+          category: 'condition',
+          summary: `Ferimento Debilitante em ${INJURY_ATTRIBUTE_LABELS[attr]} (-1d20${attr === 'vig' ? ' e -PV máx' : ''})${forcedAttr ? '' : ` [1d6=${d6}]`}`,
+          tone: 'danger',
+        },
+      };
+    });
+  }
+
+  function handleDMRollLesao(char: DMScreenCharacter, vigDice: number) {
+    const rolls = Array.from(
+      { length: getOrdemDiceRollCount(vigDice) },
+      () => Math.floor(Math.random() * 20) + 1
+    );
+    const kept = vigDice <= 0 ? Math.min(...rolls) : Math.max(...rolls);
+    if (kept < 10) {
+      setSceneEndToast(`${char.name}: falhou no teste de Lesão (Vigor ${kept} vs DT 10).`);
+      setTimeout(() => setSceneEndToast(''), 3500);
+      handleDMAddLesao(char, kept);
+      return;
+    }
+    setSceneEndToast(`${char.name}: passou no teste de Lesão (Vigor ${kept} vs DT 10).`);
+    setTimeout(() => setSceneEndToast(''), 3500);
+    mutateDMSheetWithSync(char, (raw) => ({
+      nextSheet: { ...raw, lesaoCheckPending: false, lesaoCheckedInScene: true },
+      patch: { lesaoCheckPending: false, lesaoCheckedInScene: true },
+      log: {
+        category: 'condition',
+        summary: `Passou no teste de Lesão (Vigor ${kept} vs DT 10)`,
+        tone: 'success',
+      },
+    }));
+  }
+
+  function handleDMAddLesao(char: DMScreenCharacter, vigRoll: number) {
+    const d6 = Math.floor(Math.random() * 6) + 1;
+    const attr = rollInjuryAttribute1d6(d6);
+    mutateDMSheetWithSync(char, (raw) => {
+      const list: OrdemPermanentLesao[] = Array.isArray(raw.permanentLesoes) ? raw.permanentLesoes : [];
+      if (!attr) {
+        return {
+          nextSheet: { ...raw, lesaoCheckPending: false, lesaoCheckedInScene: true },
+          patch: { lesaoCheckPending: false, lesaoCheckedInScene: true },
+          log: { category: 'condition', summary: `Falhou no teste de Lesão (Vigor ${vigRoll} vs DT 10), 1d6 = 6: escapou sem perda de atributo`, tone: 'success' },
+        };
+      }
+      const nextList = [...list, { id: `lesao-${Date.now().toString(36)}`, attribute: attr, createdAt: Date.now() }];
+      return {
+        nextSheet: { ...raw, permanentLesoes: nextList, lesaoCheckPending: false, lesaoCheckedInScene: true },
+        patch: { permanentLesoes: nextList, lesaoCheckPending: false, lesaoCheckedInScene: true },
+        log: { category: 'condition', summary: `Sofreu Lesão permanente: -1 ${INJURY_ATTRIBUTE_LABELS[attr]} (Vigor ${vigRoll} vs DT 10, 1d6=${d6})`, tone: 'danger' },
+      };
+    });
+  }
+
   async function handleEndSceneForAll() {
     if (!campaign) return;
     const updatedChars = campaign.characters.map((char) => {
@@ -1295,6 +1567,10 @@ async function handleDeliverItemToCharacter(
           tempHpMax: 0,
           tempPe: 0,
           tempPeMax: 0,
+          tempPd: 0,
+          tempPdMax: 0,
+          lesaoCheckPending: false,
+          lesaoCheckedInScene: false,
           sceneEffects: [],
           // Rituais sustentados terminam junto com a cena
           ...(Array.isArray(rawSheet.abilities)
@@ -1318,6 +1594,10 @@ async function handleDeliverItemToCharacter(
         tempHpMax: 0,
         tempPe: 0,
         tempPeMax: 0,
+        tempPd: 0,
+        tempPdMax: 0,
+        lesaoCheckPending: false,
+        lesaoCheckedInScene: false,
         sceneEffects: [],
         conditions: (c.sheetData as Record<string, any>).conditions,
         dyingTurns: 0,
@@ -1361,6 +1641,17 @@ async function handleDeliverItemToCharacter(
     setIsDMInterludeModalOpen(true);
   }
 
+  // Ferimentos tratados só valem no interlúdio em que foram tratados
+  function clearInterludeTreatment(rawSheet: Record<string, any>): Record<string, any> {
+    return Array.isArray(rawSheet.debilitatingInjuries)
+      ? {
+          debilitatingInjuries: (rawSheet.debilitatingInjuries as OrdemDebilitatingInjury[]).map((i) =>
+            i.treatedInInterlude ? { ...i, treatedInInterlude: false } : i
+          ),
+        }
+      : {};
+  }
+
   async function handleReleaseInterludeForPlayers() {
     if (!campaign) return;
     const interludeId = `interlude-${Date.now()}`;
@@ -1375,6 +1666,7 @@ async function handleDeliverItemToCharacter(
         ...char,
         sheetData: {
           ...rawSheet,
+          ...clearInterludeTreatment(rawSheet),
           pendingInterlude:
             targetComfort === 0
               ? null
@@ -1388,6 +1680,9 @@ async function handleDeliverItemToCharacter(
       updatedChars.map((c) => ({
         characterId: c.id,
         pendingInterlude: (c.sheetData as any)?.pendingInterlude ?? null,
+        ...((c.sheetData as any)?.debilitatingInjuries
+          ? { debilitatingInjuries: (c.sheetData as any).debilitatingInjuries }
+          : {}),
       }))
     );
     setIsDMInterludeModalOpen(false);
@@ -1421,6 +1716,7 @@ async function handleDeliverItemToCharacter(
         ...char,
         sheetData: {
           ...rawSheet,
+          ...clearInterludeTreatment(rawSheet),
           pendingInterlude: null,
         },
       };
@@ -1431,6 +1727,9 @@ async function handleDeliverItemToCharacter(
       updatedChars.map((c) => ({
         characterId: c.id,
         pendingInterlude: null,
+        ...((c.sheetData as any)?.debilitatingInjuries
+          ? { debilitatingInjuries: (c.sheetData as any).debilitatingInjuries }
+          : {}),
       }))
     );
     setIsDMInterludeModalOpen(false);
@@ -1616,8 +1915,34 @@ async function handleDeliverItemToCharacter(
         if (preset.recoversSanPer5Nex) {
           const amount = Math.max(0, Math.floor(Number(raw.nex ?? 0) / 5));
           if (amount > 0) {
-            handleQuickVitalChange(latest, 'san', amount);
-            notes.push(`${latest.name}: recuperou ${amount} SAN`);
+            if (latestCampaignRef.current?.seriesRules?.determinationPoints) {
+              const bonusesForPd = calculateActiveBonuses(
+                latest.system,
+                getEffectiveClassProgressionNex(
+                  raw as any,
+                  latestCampaignRef.current?.seriesRules,
+                  true
+                ),
+                Array.isArray(raw.abilities) ? raw.abilities : [],
+                latest.inventory || [],
+                Array.isArray(raw.conditions) ? raw.conditions : [],
+                Array.isArray(raw.sceneEffects) ? raw.sceneEffects : [],
+                raw as any,
+                latestCampaignRef.current?.seriesRules,
+                true
+              );
+              const pdSt = resolveOrdemPdState(
+                raw as any,
+                bonusesForPd,
+                latestCampaignRef.current?.seriesRules,
+                true
+              );
+              handleDMPdAdjust(latest, pdSt.effectivePdMax, pdSt.isMonstruoso75Plus, amount);
+              notes.push(`${latest.name}: recuperou ${amount} PD`);
+            } else {
+              handleQuickVitalChange(latest, 'san', amount);
+              notes.push(`${latest.name}: recuperou ${amount} SAN`);
+            }
           }
         }
       }
@@ -2382,7 +2707,7 @@ async function handleDeliverItemToCharacter(
                     : [];
                   const levelOrNex =
                     char.system === 'ordem-paranormal'
-                      ? Number(raw.nex ?? 5)
+                      ? getEffectiveClassProgressionNex(raw as any, campaign.seriesRules, true)
                       : Number(raw.level ?? 1);
 
                   const bonuses = calculateActiveBonuses(
@@ -2391,8 +2716,33 @@ async function handleDeliverItemToCharacter(
                     abilities,
                     char.inventory || [],
                     conditions,
-                    Array.isArray(raw.sceneEffects) ? raw.sceneEffects : []
+                    Array.isArray(raw.sceneEffects) ? raw.sceneEffects : [],
+                    char.system === 'ordem-paranormal' ? (raw as any) : undefined,
+                    char.system === 'ordem-paranormal' ? campaign.seriesRules : undefined,
+                    true
                   );
+                  const pdActiveCard =
+                    char.system === 'ordem-paranormal' &&
+                    Boolean(campaign.seriesRules?.determinationPoints);
+                  const pdCardState = pdActiveCard
+                    ? resolveOrdemPdState(raw as any, bonuses, campaign.seriesRules, true)
+                    : null;
+                  const debInjActiveCard =
+                    char.system === 'ordem-paranormal' &&
+                    Boolean(campaign.seriesRules?.debilitatingInjuries);
+                  const injuriesActiveCard =
+                    char.system === 'ordem-paranormal' &&
+                    Boolean(campaign.seriesRules?.injuries);
+                  const debInjuriesCard: OrdemDebilitatingInjury[] = Array.isArray(
+                    raw.debilitatingInjuries
+                  )
+                    ? raw.debilitatingInjuries
+                    : [];
+                  const permLesoesCard: OrdemPermanentLesao[] = Array.isArray(
+                    raw.permanentLesoes
+                  )
+                    ? raw.permanentLesoes
+                    : [];
 
                   const agiOrDes =
                     char.system === 'ordem-paranormal'
@@ -2506,6 +2856,9 @@ async function handleDeliverItemToCharacter(
                                   updateDyingState(char.id, {
                                     dyingTurns: n,
                                     ...(n >= getDyingTurnsToDie(raw.abilities) ? { deathAt: Date.now() } : {}),
+                                    ...(n === 2 && injuriesActiveCard && !raw.lesaoCheckedInScene
+                                      ? { lesaoCheckPending: true }
+                                      : {}),
                                   });
                                 }}
                               />
@@ -2547,7 +2900,10 @@ async function handleDeliverItemToCharacter(
                       </div>
 
                       <div className="flex flex-col gap-2.5 bg-zinc-950 p-3.5 rounded-xl border border-zinc-800/80">
-                        {char.vitals.map((bar) => {
+                        {(pdActiveCard
+                          ? char.vitals.filter((bar) => bar.id === 'pv')
+                          : char.vitals
+                        ).map((bar) => {
                           const effectiveMax = Math.max(1, bar.max + (bonuses.vitalMax[bar.id] || 0));
                           const pct = Math.max(0, Math.min(100, (bar.current / effectiveMax) * 100));
 
@@ -2623,7 +2979,308 @@ async function handleDeliverItemToCharacter(
                             </div>
                           );
                         })}
+
+                        {pdActiveCard && pdCardState && (
+                          <div className="flex flex-col gap-1.5 pt-1 border-t border-zinc-800/70">
+                            <div className="flex justify-between items-center text-xs gap-1 flex-wrap">
+                              <span className="font-bold text-zinc-200 flex items-center gap-1.5">
+                                <span>PD (Determinação)</span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase ${
+                                    pdCardState.isEnlouquecendo
+                                      ? 'bg-red-950 text-red-200 border border-red-700'
+                                      : pdCardState.isPerturbado
+                                      ? 'bg-amber-950 text-amber-200 border border-amber-700'
+                                      : 'bg-emerald-950/70 text-emerald-300 border border-emerald-800'
+                                  }`}
+                                >
+                                  {pdCardState.isEnlouquecendo
+                                    ? 'Enlouquecendo'
+                                    : pdCardState.isPerturbado
+                                    ? 'Perturbado'
+                                    : 'Determinado'}
+                                </span>
+                              </span>
+                              <div className="flex items-center gap-1">
+                                {[-5, -1].map((d) => (
+                                  <button
+                                    key={d}
+                                    type="button"
+                                    onClick={() =>
+                                      handleDMPdAdjust(
+                                        char,
+                                        pdCardState.effectivePdMax,
+                                        pdCardState.isMonstruoso75Plus,
+                                        d
+                                      )
+                                    }
+                                    title="Gastar PD"
+                                    className="px-1.5 py-0.5 bg-amber-950/70 hover:bg-amber-800 text-amber-200 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                  >
+                                    {d}
+                                  </button>
+                                ))}
+                                <span className="font-mono font-extrabold text-white min-w-[54px] text-center">
+                                  {pdCardState.pdCurrent}/{pdCardState.effectivePdMax}
+                                </span>
+                                {[1, 5].map((d) => (
+                                  <button
+                                    key={d}
+                                    type="button"
+                                    onClick={() =>
+                                      handleDMPdAdjust(
+                                        char,
+                                        pdCardState.effectivePdMax,
+                                        pdCardState.isMonstruoso75Plus,
+                                        d
+                                      )
+                                    }
+                                    title="Recuperar PD"
+                                    className="px-1.5 py-0.5 bg-emerald-950 hover:bg-emerald-800 text-emerald-300 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                  >
+                                    +{d}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="w-full h-2.5 bg-zinc-900 rounded-full overflow-hidden border border-zinc-800">
+                              <div
+                                className="h-full transition-all duration-200 ease-out"
+                                style={{
+                                  width: `${Math.max(
+                                    0,
+                                    Math.min(
+                                      100,
+                                      (pdCardState.pdCurrent / Math.max(1, pdCardState.effectivePdMax)) *
+                                        100
+                                    )
+                                  )}%`,
+                                  backgroundColor: 'var(--trpg-pe)',
+                                }}
+                              />
+                            </div>
+
+                            <TempVitalBar
+                              current={pdCardState.tempPd}
+                              max={pdCardState.tempPdMax}
+                              barId="pe"
+                              size="sm"
+                            />
+
+                            <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5">
+                              <span className="text-[10px] font-bold text-purple-300">
+                                Dano Mental:
+                              </span>
+                              <div className="flex items-center gap-1">
+                                {[1, 2, 5].map((dmg) => (
+                                  <button
+                                    key={dmg}
+                                    type="button"
+                                    onClick={() =>
+                                      handleDMPdMentalDamage(
+                                        char,
+                                        pdCardState.effectivePdMax,
+                                        {
+                                          isMonstruoso75Plus: pdCardState.isMonstruoso75Plus,
+                                          isMonstruoso99: pdCardState.isMonstruoso99,
+                                        },
+                                        dmg
+                                      )
+                                    }
+                                    className="px-1.5 py-0.5 bg-purple-950/80 hover:bg-purple-800 text-purple-200 border border-purple-800/70 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                  >
+                                    -{dmg}
+                                  </button>
+                                ))}
+                                {pdCardState.isEnlouquecendo && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      mutateDMSheetWithSync(char, (r) => ({
+                                        nextSheet: {
+                                          ...r,
+                                          pdMentalState:
+                                            pdCardState.isMonstruoso75Plus ||
+                                            isPdBelowHalf(pdCardState.pdCurrent, pdCardState.effectivePdMax)
+                                              ? 'perturbado'
+                                              : 'sao',
+                                        },
+                                        patch: {
+                                          pdMentalState:
+                                            pdCardState.isMonstruoso75Plus ||
+                                            isPdBelowHalf(pdCardState.pdCurrent, pdCardState.effectivePdMax)
+                                              ? 'perturbado'
+                                              : 'sao',
+                                        },
+                                        log: {
+                                          category: 'condition',
+                                          summary: 'Acalmado pelo Mestre (saiu de Enlouquecendo)',
+                                          tone: 'success',
+                                        },
+                                      }))
+                                    }
+                                    className="px-1.5 py-0.5 bg-emerald-950 hover:bg-emerald-800 text-emerald-200 border border-emerald-700 rounded text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Acalmar
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )}
                       </div>
+
+                      {(debInjActiveCard || injuriesActiveCard) && (
+                        <div className="flex flex-col gap-1.5 bg-zinc-950/70 p-2.5 rounded-xl border border-zinc-800/80 text-[11px]">
+                          {debInjActiveCard && (
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <span className="font-bold text-red-300">
+                                Ferim. Debilitantes ({debInjuriesCard.length}):
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleDMAddDebInjury(char)}
+                                title="Aplicar Dano Massivo manualmente (sorteia 1d6 na tabela)"
+                                className="px-2 py-0.5 rounded bg-red-950/70 hover:bg-red-800 text-red-200 border border-red-800/70 text-[10px] font-bold cursor-pointer"
+                              >
+                                + Dano Massivo (1d6)
+                              </button>
+                              {debInjuriesCard.length > 0 && (
+                                <div className="w-full flex flex-wrap gap-1 mt-0.5">
+                                  {debInjuriesCard.map((inj) => (
+                                    <span
+                                      key={inj.id}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-950/60 border border-red-800/70 text-[10px] text-red-200 font-semibold"
+                                    >
+                                      {INJURY_ATTRIBUTE_LABELS[inj.attribute]} (-1d20)
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          mutateDMSheetWithSync(char, (r) => {
+                                            const nextList = debInjuriesCard.map((x) =>
+                                              x.id === inj.id
+                                                ? { ...x, treatedInInterlude: !x.treatedInInterlude }
+                                                : x
+                                            );
+                                            return {
+                                              nextSheet: { ...r, debilitatingInjuries: nextList },
+                                              patch: { debilitatingInjuries: nextList },
+                                            };
+                                          })
+                                        }
+                                        className={`cursor-pointer ${
+                                          inj.treatedInInterlude
+                                            ? 'text-emerald-300 font-bold'
+                                            : 'text-zinc-400 hover:text-emerald-300'
+                                        }`}
+                                        title="Marcar/desmarcar tratado com Medicina DT 20"
+                                      >
+                                        ✓
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          mutateDMSheetWithSync(char, (r) => {
+                                            const nextList = debInjuriesCard.filter(
+                                              (x) => x.id !== inj.id
+                                            );
+                                            return {
+                                              nextSheet: { ...r, debilitatingInjuries: nextList },
+                                              patch: { debilitatingInjuries: nextList },
+                                            };
+                                          })
+                                        }
+                                        className="text-red-300 hover:text-white cursor-pointer"
+                                        title="Remover ferimento"
+                                      >
+                                        ×
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {injuriesActiveCard && (
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-zinc-800/70 first:border-t-0 first:pt-0">
+                              <span className="font-bold text-amber-300">
+                                Lesões ({permLesoesCard.length})
+                                {raw.lesaoCheckPending ? ' • Teste Vigor DT 10 pendente!' : ':'}
+                              </span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleDMRollLesao(
+                                      char,
+                                      Number(raw.attributes?.vig ?? 1) +
+                                        (bonuses.attributes['vig'] || 0) +
+                                        bonuses.skillDiceAll +
+                                        (bonuses.skillDice['vig'] || 0)
+                                    )
+                                  }
+                                  className="px-2 py-0.5 rounded bg-amber-950/70 hover:bg-amber-800 text-amber-200 border border-amber-700/70 text-[10px] font-bold cursor-pointer"
+                                >
+                                  Teste de Lesão (Vigor DT 10)
+                                </button>
+                                {raw.lesaoCheckPending && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      mutateDMSheetWithSync(char, (r) => ({
+                                        nextSheet: {
+                                          ...r,
+                                          lesaoCheckPending: false,
+                                          lesaoCheckedInScene: true,
+                                        },
+                                        patch: {
+                                          lesaoCheckPending: false,
+                                          lesaoCheckedInScene: true,
+                                        },
+                                      }))
+                                    }
+                                    className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px] cursor-pointer"
+                                  >
+                                    Dispensar
+                                  </button>
+                                )}
+                              </div>
+                              {permLesoesCard.length > 0 && (
+                                <div className="w-full flex flex-wrap gap-1 mt-0.5">
+                                  {permLesoesCard.map((l) => (
+                                    <span
+                                      key={l.id}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-950/60 border border-amber-700/70 text-[10px] text-amber-200 font-semibold"
+                                    >
+                                      -1 {INJURY_ATTRIBUTE_LABELS[l.attribute]}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          mutateDMSheetWithSync(char, (r) => {
+                                            const nextList = permLesoesCard.filter(
+                                              (x) => x.id !== l.id
+                                            );
+                                            return {
+                                              nextSheet: { ...r, permanentLesoes: nextList },
+                                              patch: { permanentLesoes: nextList },
+                                            };
+                                          })
+                                        }
+                                        className="text-amber-300 hover:text-white cursor-pointer"
+                                        title="Remover lesão"
+                                      >
+                                        ×
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       <div className="flex gap-2">
                         <button
@@ -2676,6 +3333,7 @@ async function handleDeliverItemToCharacter(
               isSecretRoll={isSecretRoll}
               partyTotalNex={partyTotalNex}
               activeProjectionId={monitorDirector.activeProjection?.id}
+              determinationPoints={Boolean(campaign.seriesRules?.determinationPoints)}
               onUpdateThreats={setThreats}
               onRefreshCompendium={async () => {
                 const comp = await fetchCompendium(campaign.system);
@@ -2701,6 +3359,7 @@ async function handleDeliverItemToCharacter(
               onApplyPresetToCharacters={handleApplyHorrorPresetToChars}
               onNextRound={handleHorrorNextRound}
               timedEffectsCount={horrorTimedEffectsCount}
+              determinationPoints={Boolean(campaign.seriesRules?.determinationPoints)}
             />
           )}
 

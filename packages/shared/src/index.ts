@@ -20,6 +20,7 @@ export * from './sahSceneTables';
 export * from './sahFieldCrafting';
 export * from './seriesRules';
 export * from './sahSeriesRulesMechanics';
+export * from './sahSeriesRulesE2';
 // Sistemas de RPG suportados
 export type SystemId = 'tormenta20' | 'ordem-paranormal' | 'duna';
 
@@ -183,6 +184,7 @@ export interface RitualEffectRollPayload {
   effectLabel?: string;
   maximizeEffect?: boolean;
   appliedSceneSummary?: string;
+  determinationPoints?: boolean;
 }
 
 // Payload de dano vinculado a uma rolagem de acerto de arma (para botão direto de Dano / Dano Crítico no modal)
@@ -307,6 +309,16 @@ export interface CharacterLivePatch {
   dyingTurns?: number;
   /** Momento da morte (timestamp) ou null se vivo */
   deathAt?: number | null;
+  /** Pontos de Determinação (SaH p. 104) */
+  pdCurrent?: number;
+  tempPd?: number;
+  tempPdMax?: number;
+  pdMentalState?: import('./sahSeriesRulesE2').OrdemPdMentalState;
+  /** Ferimentos Debilitantes (SaH p. 105) e Lesões Permanentes (OPRPG p. 174) */
+  debilitatingInjuries?: import('./sahSeriesRulesE2').OrdemDebilitatingInjury[];
+  permanentLesoes?: import('./sahSeriesRulesE2').OrdemPermanentLesao[];
+  lesaoCheckPending?: boolean;
+  lesaoCheckedInScene?: boolean;
   patchTimestamp: number;
 }
 
@@ -608,6 +620,17 @@ export interface OrdemSheetData {
   tempHpMax?: number;
   tempPe?: number;
   tempPeMax?: number;
+  pdCurrent?: number;
+  pdMaxOverride?: number | null;
+  tempPd?: number;
+  tempPdMax?: number;
+  pdMentalState?: import('./sahSeriesRulesE2').OrdemPdMentalState;
+  debilitatingInjuries?: import('./sahSeriesRulesE2').OrdemDebilitatingInjury[];
+  permanentLesoes?: import('./sahSeriesRulesE2').OrdemPermanentLesao[];
+  lesaoCheckPending?: boolean;
+  lesaoCheckedInScene?: boolean;
+  /** Interlúdio (id ou 'manual') em que a ação de Medicina contra ferimentos já foi usada */
+  interludeMedicineUsedKey?: string | null;
   sceneEffects?: SceneEffect[];
   displacement: number;
   attributes: OrdemAttributes;

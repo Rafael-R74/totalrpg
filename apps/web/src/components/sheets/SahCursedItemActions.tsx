@@ -25,7 +25,7 @@ export interface SahCursedItemActionsProps {
   onTakePvDamage?: (amount: number, reason?: string) => void;
   onAddSceneEffect?: (effect: SceneEffect) => void;
   onUpdateSceneEffects?: (effects: SceneEffect[]) => void;
-  onLoseSanity?: (amount: number, reason: string) => void;
+  onLoseSanity?: (amount: number, reason: string, kind?: 'loss' | 'damage' | 'cost') => void;
   onAdjustVital?: (barId: 'pv' | 'pe' | 'san', delta: number, reason: string) => void;
   onFeedback: (msg: string) => void;
   onRoll: (label: string, count: number, sides: number, modifier: number) => void;
@@ -394,7 +394,7 @@ export function SahCursedItemActions(p: SahCursedItemActionsProps) {
             className={PURPLE}
             title="No início de cada turno vestindo o manto (ignora resistências)"
             onClick={() => {
-              p.onLoseSanity?.(1, 'Enxame Fantasmagórico');
+              p.onLoseSanity?.(1, 'Enxame Fantasmagórico', 'damage');
               p.onFeedback('Enxame Fantasmagórico: as traças se alimentam (-1 SAN).');
             }}
           >
@@ -475,7 +475,7 @@ export function SahCursedItemActions(p: SahCursedItemActionsProps) {
               const name = ORDEM_SKILLS_METADATA.find((m) => m.id === skill)?.name || skill;
               rollSkill(skill, `Tábula do Saber Custoso: ${name} como treinado`, 0, s.trained ? 0 : 5);
               const loss = Math.max(0, s.attrVal);
-              if (loss > 0) p.onLoseSanity?.(loss, 'Tábula do Saber Custoso');
+              if (loss > 0) p.onLoseSanity?.(loss, 'Tábula do Saber Custoso', 'cost');
               p.onFeedback(`Tábula do Saber Custoso: ${name} como treinado neste teste. -${loss} SAN.`);
             }}
           >

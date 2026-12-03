@@ -12,6 +12,7 @@ import {
   SAH_STEALTH_EVENTS_TABLE,
   SahSceneTableEntry,
   SceneTableApplyPreset,
+  adjustFearTextMentalDamageForPd,
 } from '@totalrpg/shared';
 import { Dialog } from '../ui/Dialog';
 import { Icon } from '../ui/Icon';
@@ -35,6 +36,8 @@ interface HorrorSceneDirectorProps {
   onNextRound?: () => Promise<string[]>;
   /** Quantos personagens têm efeitos contando rodadas agora */
   timedEffectsCount?: number;
+  /** Regra opcional Sem Sanidade (PD) ativa na mesa */
+  determinationPoints?: boolean;
 }
 
 const MODE_TABS: Array<{
@@ -119,6 +122,7 @@ export function HorrorSceneDirector({
   onApplyPresetToCharacters,
   onNextRound,
   timedEffectsCount = 0,
+  determinationPoints = false,
 }: HorrorSceneDirectorProps) {
   const [roundBusy, setRoundBusy] = useState(false);
   const current = ensureScene(rawScene);
@@ -293,7 +297,9 @@ export function HorrorSceneDirector({
                     {row.checkLabel}
                   </span>
                 )}
-                {row.description}
+                {determinationPoints
+                  ? adjustFearTextMentalDamageForPd(row.description).replace(/\bSAN\b/g, 'PD')
+                  : row.description}
               </div>
 
               <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -1315,6 +1321,11 @@ export function HorrorSceneDirector({
       {/* ==================== 4. MEDO EM JOGO ==================== */}
       {viewingTab === 'fear' && (
         <div className="flex flex-col gap-2.5">
+          {determinationPoints && (
+            <div className="px-3.5 py-2 rounded-xl bg-purple-950/40 border border-purple-700/60 text-xs text-purple-200">
+              <strong>Modo Sem Sanidade (PD) ativo:</strong> danos mentais por medo descem 1 passo no dado (sem dividir a quantidade) e <em>Encorajamento</em> recupera PD em vez de SAN.
+            </div>
+          )}
           <div className="flex items-center justify-between gap-2">
             <h4 className="text-xs font-extrabold uppercase tracking-wider text-zinc-300">
               Tabela 2.2: Efeitos de Medo (2d10 — SaH, p. 88–89)

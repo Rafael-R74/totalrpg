@@ -17,6 +17,7 @@ import {
   matchesContentSourceFilter,
   SAH_SOURCE_ID,
   applyCampaignBestiaryImages,
+  adjustCreatureMentalDamageForPd,
   type CampaignBestiaryImages,
 } from '@totalrpg/shared';
 
@@ -45,6 +46,7 @@ interface BestiaryManagerProps {
   isSecretRoll: boolean;
   partyTotalNex?: number;
   activeProjectionId?: string | null;
+  determinationPoints?: boolean;
   onUpdateThreats: (next: CampaignThreat[]) => void;
   onRefreshCompendium?: () => Promise<void> | void;
   onToggleProjection: (projection: MonitorProjection) => void;
@@ -71,6 +73,7 @@ interface BestiaryManagerProps {
 
 function parseFormula(formula: string): { count: number; sides: number; modifier: number } {
   const clean = formula.toLowerCase().replace(/\s+/g, '');
+  if (/^\d+$/.test(clean)) return { count: Math.max(1, parseInt(clean, 10)), sides: 1, modifier: 0 };
   const match = clean.match(/^(\d+)d(\d+)([+-]\d+)?$/);
   if (!match) return { count: 1, sides: 6, modifier: 0 };
   return {
@@ -137,6 +140,7 @@ export function BestiaryManager({
   isSecretRoll,
   partyTotalNex = 0,
   activeProjectionId,
+  determinationPoints = false,
   onUpdateThreats,
   onRefreshCompendium,
   onToggleProjection,
@@ -555,8 +559,16 @@ export function BestiaryManager({
     ]);
   }
 
+  function getEffectiveAtkFormula(atk: PreparedAttack): string {
+    const dt = (atk.damageType || '').toLowerCase();
+    const isMental = dt.includes('mental') || dt.includes('sanidade') || dt.includes('medo');
+    return determinationPoints && isMental
+      ? adjustCreatureMentalDamageForPd(atk.damageFormula)
+      : atk.damageFormula;
+  }
+
   function handleRollAttackDamage(actorName: string, atk: PreparedAttack) {
-    const dmg = parseFormula(atk.damageFormula);
+    const dmg = parseFormula(getEffectiveAtkFormula(atk));
     const extraDice = atk.extraDamage?.map((ed) => ({
       count: ed.count,
       sides: ed.sides,
@@ -631,7 +643,7 @@ export function BestiaryManager({
             onClick={() => handleRollAttackDamage(actorName, atk)}
             className="px-2.5 py-1 bg-zinc-950 hover:bg-red-700 text-red-400 hover:text-white border border-zinc-700 rounded-lg text-[11px] font-mono font-bold transition cursor-pointer"
           >
-            <Icon name="sangue" /> {atk.damageFormula}
+            <Icon name="sangue" /> {getEffectiveAtkFormula(atk)}
             {atk.damageType ? ` ${atk.damageType}` : ''}
             {extraLabel}
           </button>
@@ -641,7 +653,14 @@ export function BestiaryManager({
   }
 
   function renderSpecialAbilityCard(actorName: string, ab: ThreatSpecialAbility) {
-    const parsedDmg = ab.damageFormula ? parseFormula(ab.damageFormula) : null;
+    const abText = `${ab.name} ${ab.description}`.toLowerCase();
+    const isMentalAbility =
+      abText.includes('mental') || abText.includes('sanidade') || abText.includes('dano em san');
+    const effFormula =
+      ab.damageFormula && determinationPoints && isMentalAbility
+        ? adjustCreatureMentalDamageForPd(ab.damageFormula)
+        : ab.damageFormula;
+    const parsedDmg = effFormula ? parseFormula(effFormula) : null;
     return (
       <div
         key={ab.id}
@@ -659,14 +678,14 @@ export function BestiaryManager({
             <strong className="text-xs font-bold text-white">{ab.name}</strong>
           </div>
 
-          {ab.damageFormula && parsedDmg && (
+          {effFormula && parsedDmg && (
             <button
               type="button"
               onClick={() =>
                 onRollDice(
                   actorName,
                   system,
-                  `${ab.name} (${actorName})`,
+                  `${ab.name} (${actorName})${effFormula !== ab.damageFormula ? ' [PD]' : ''}`,
                   parsedDmg.count,
                   parsedDmg.sides,
                   parsedDmg.modifier,
@@ -675,7 +694,8 @@ export function BestiaryManager({
               }
               className="px-2 py-0.5 bg-zinc-950 hover:bg-red-700 text-red-300 hover:text-white border border-red-800/70 rounded text-[11px] font-mono font-bold transition cursor-pointer"
             >
-              <Icon name="d20" /> Rolar {ab.damageFormula}
+              <Icon name="d20" /> Rolar {effFormula}
+              {effFormula !== ab.damageFormula ? ` (orig. ${ab.damageFormula})` : ''}
             </button>
           )}
         </div>
@@ -1461,8 +1481,13 @@ export function BestiaryManager({
                 const qty = catalogQtyById[tpl.id] || 1;
                 const diffBadge = getEncounterDifficultyBadge(tpl.vd, partyTotalNex);
                 const isProjected = activeProjectionId === tpl.id;
-                const parsedPresenceDmg = tpl.disturbingPresence
-                  ? parseFormula(tpl.disturbingPresence.mentalDamage)
+                const effectivePresenceFormula = tpl.disturbingPresence
+                  ? determinationPoints
+                    ? adjustCreatureMentalDamageForPd(tpl.disturbingPresence.mentalDamage)
+                    : tpl.disturbingPresence.mentalDamage
+                  : null;
+                const parsedPresenceDmg = effectivePresenceFormula
+                  ? parseFormula(effectivePresenceFormula)
                   : null;
 
                 return (
@@ -1627,7 +1652,12 @@ export function BestiaryManager({
                         <div className="flex flex-wrap items-center justify-between gap-2 bg-purple-950/25 border border-purple-800/50 rounded-xl px-2.5 py-1.5 text-[11px]">
                           <span className="text-purple-200">
                             <strong>Presença Perturbadora:</strong> DT {tpl.disturbingPresence.dt} •{' '}
-                            {tpl.disturbingPresence.mentalDamage} mental
+                            {effectivePresenceFormula || tpl.disturbingPresence.mentalDamage}{' '}
+                            {determinationPoints ? 'PD (mental)' : 'mental'}
+                            {determinationPoints &&
+                            effectivePresenceFormula !== tpl.disturbingPresence.mentalDamage
+                              ? ` [base ${tpl.disturbingPresence.mentalDamage}]`
+                              : ''}
                             {tpl.disturbingPresence.immuneNex
                               ? ` • NEX ${tpl.disturbingPresence.immuneNex}%+ imune`
                               : ''}
@@ -1648,7 +1678,7 @@ export function BestiaryManager({
                               }
                               className="px-2 py-0.5 rounded bg-zinc-950 hover:bg-purple-700 text-purple-300 hover:text-white border border-purple-700/70 font-mono font-bold cursor-pointer"
                             >
-                              Rolar {tpl.disturbingPresence.mentalDamage}
+                              Rolar {effectivePresenceFormula || tpl.disturbingPresence.mentalDamage}
                             </button>
                           )}
                         </div>
