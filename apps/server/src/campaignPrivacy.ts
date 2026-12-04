@@ -20,6 +20,7 @@ export const PLAYER_CAMPAIGN_SELECT = {
   allowedSources: true,
   seriesRules: true,
   progressionGrants: true,
+  freeEditCharacterIds: true,
 } as const;
 
 /** Ordem de turnos, sem PV, defesa e ataques das ameaças. */

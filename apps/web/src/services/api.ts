@@ -653,6 +653,44 @@ export async function undoLastProgression(
   return data;
 }
 
+export interface FreeEditState {
+  freeEditCharacterIds: string[];
+  takenAt?: Record<string, string | null>;
+}
+
+export async function fetchFreeEdit(campaignId: string): Promise<FreeEditState> {
+  const response = await fetch(`${API_URL}/campaigns/${campaignId}/free-edit`, { headers: getAuthHeader() });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao ler o modo de edição livre.');
+  return data;
+}
+
+/** Inicia o modo ou inclui mais personagens (quem já está mantém a cópia original). */
+export async function startFreeEdit(campaignId: string, characterIds: string[]): Promise<FreeEditState> {
+  const response = await fetch(`${API_URL}/campaigns/${campaignId}/free-edit`, {
+    method: 'POST',
+    headers: getAuthHeader(),
+    body: JSON.stringify({ characterIds }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao iniciar o modo de edição livre.');
+  return data;
+}
+
+export async function endFreeEdit(
+  campaignId: string,
+  characters: Record<string, 'restore' | 'keep'>
+): Promise<FreeEditState & { restored: string[]; kept: string[] }> {
+  const response = await fetch(`${API_URL}/campaigns/${campaignId}/free-edit/end`, {
+    method: 'POST',
+    headers: getAuthHeader(),
+    body: JSON.stringify({ characters }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao encerrar o modo de edição livre.');
+  return data;
+}
+
 export async function updateCampaignDMData(
   campaignId: string,
   payload: {

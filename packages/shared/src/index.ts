@@ -24,6 +24,7 @@ export * from './sahSeriesRulesE2';
 export * from './sahSeriesRulesE3';
 export * from './sahPatentEvolution';
 export * from './progressionGrants';
+export * from './freeEdit';
 // Sistemas de RPG suportados
 export type SystemId = 'tormenta20' | 'ordem-paranormal' | 'duna';
 
@@ -384,6 +385,7 @@ export interface ServerToClientEvents {
     campaignId: string;
     progressionGrants: import('./progressionGrants').ProgressionGrantsMap;
   }) => void;
+  'campaign:freeEditUpdated': (payload: { campaignId: string; freeEditCharacterIds: string[] }) => void;
   'combat:initiativeRequested': (payload: { campaignId: string; characterIds?: string[] }) => void;
   'combat:initiativeSubmitted': (payload: {
     characterId: string;
@@ -529,6 +531,8 @@ export interface SheetPermissions {
   seriesRules?: import('./seriesRules').OrdemSeriesRules | null;
   /** Liberação de evolução pelo mestre, por personagem */
   progressionGrants?: import('./progressionGrants').ProgressionGrantsMap | null;
+  /** Personagens no modo de edição livre */
+  freeEditCharacterIds?: string[] | null;
 }
 
 // Estrutura específica de ficha: Ordem Paranormal

@@ -1005,6 +1005,7 @@ export function SheetContainer({
     }
   }, [externalHorrorScene]);
 
+  const wasInFreeEditRef = useRef(false);
   useEffect(() => {
     if (!externalPermissions) return;
     setCharacter((prev) => {
@@ -1017,7 +1018,21 @@ export function SheetContainer({
         },
       };
     });
-    if (externalPermissions.lockAllSheets) {
+    const hasFreeEditList = Array.isArray(externalPermissions.freeEditCharacterIds);
+    const inFreeEdit = hasFreeEditList ? externalPermissions.freeEditCharacterIds!.includes(characterId) : false;
+    // Saiu do modo de edição livre: busca a ficha restaurada (não espera o character:updated, que um save em
+    // andamento pode ter adiado)
+    if (hasFreeEditList && wasInFreeEditRef.current && !inFreeEdit) {
+      setIsEditMode(false);
+      fetchCharacterById(characterId)
+        .then((freshData) => {
+          latestCharacterRef.current = freshData;
+          setCharacter(freshData);
+        })
+        .catch((e) => console.error(e));
+    }
+    if (hasFreeEditList) wasInFreeEditRef.current = inFreeEdit;
+    if (externalPermissions.lockAllSheets && !inFreeEdit) {
       setIsEditMode(false);
     }
   }, [externalPermissions]);
@@ -1373,12 +1388,22 @@ export function SheetContainer({
   const isFreeVault = !campaign;
   const canMasterControl = isDM || viewerIsAdmin;
 
-  const isLockedByMaster = !isFreeVault && !isDM && Boolean(campaign?.lockAllSheets);
-  const canEditVitals = isFreeVault || isDM || (!isLockedByMaster && Boolean(campaign?.allowEditVitals));
-  const canEditAttributes = isFreeVault || isDM || (!isLockedByMaster && Boolean(campaign?.allowEditAttributes));
-  const canEditAbilities = isFreeVault || isDM || (!isLockedByMaster && Boolean(campaign?.allowEditAbilities));
-  const canEditInventory = isFreeVault || isDM || (!isLockedByMaster && Boolean(campaign?.allowEditInventory));
-  const canTrade = Boolean(campaign) && (isDM || (!isLockedByMaster && Boolean(campaign?.allowTrade)));
+  // Modo de edição livre: tudo liberado; a ficha volta à cópia quando o mestre encerrar
+  const isInFreeEdit =
+    !isFreeVault && Array.isArray((campaign as any)?.freeEditCharacterIds)
+      ? ((campaign as any).freeEditCharacterIds as string[]).includes(character.id)
+      : false;
+  wasInFreeEditRef.current = wasInFreeEditRef.current || isInFreeEdit;
+  const isLockedByMaster = !isFreeVault && !isDM && !isInFreeEdit && Boolean(campaign?.lockAllSheets);
+  const canEditVitals = isFreeVault || isDM || isInFreeEdit || (!isLockedByMaster && Boolean(campaign?.allowEditVitals));
+  const canEditAttributes =
+    isFreeVault || isDM || isInFreeEdit || (!isLockedByMaster && Boolean(campaign?.allowEditAttributes));
+  const canEditAbilities =
+    isFreeVault || isDM || isInFreeEdit || (!isLockedByMaster && Boolean(campaign?.allowEditAbilities));
+  const canEditInventory =
+    isFreeVault || isDM || isInFreeEdit || (!isLockedByMaster && Boolean(campaign?.allowEditInventory));
+  const canTrade =
+    Boolean(campaign) && (isDM || isInFreeEdit || (!isLockedByMaster && Boolean(campaign?.allowTrade)));
 
   const rawSheet = (character.sheetData || {}) as Record<string, any>;
   const characterAbilities: CharacterAbility[] = Array.isArray(rawSheet.abilities)
@@ -6109,6 +6134,16 @@ export function SheetContainer({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {isInFreeEdit && (
+        <div
+          role="status"
+          title="Tudo o que mudar agora volta ao normal quando o Mestre encerrar o modo."
+          className="flex items-center justify-center gap-2 rounded-xl border border-sky-500/50 bg-sky-950/40 px-4 py-2 text-sm font-extrabold uppercase tracking-wider text-sky-200"
+        >
+          <Icon name="wrench" size={15} /> Modo de edição livre
         </div>
       )}
 

@@ -6,6 +6,7 @@ import { createDefaultOrdemSheet, createDefaultT20Sheet, VitalBar } from '@total
 import { PLAYER_CAMPAIGN_SELECT, toPlayerCombatState } from '../campaignPrivacy';
 import { diffAndLogCharacterUpdate } from '../activityLogService';
 import { asJson, planProgressionSave } from '../progressionService';
+import { endFreeEdit, readFreeEditIds } from '../freeEditService';
 import {
   extractCleanIpFromRequest,
   recordAdminEvent,
@@ -192,8 +193,23 @@ charactersRouter.put('/:id', async (req: AuthenticatedRequest, res) => {
       return res.status(403).json({ error: 'Sem permissão para editar esta ficha.' });
     }
 
+    // Ficha aberta antes de o Mestre desfazer uma subida ou encerrar o modo de edição livre: recusa antes
+    // da trava, para o jogador recarregar a ficha certa em vez de ficar com o estado antigo na tela
+    if (
+      sheetData !== undefined &&
+      Number(sheetData?.progressionRev ?? 0) < Number((existingChar.sheetData as any)?.progressionRev ?? 0)
+    ) {
+      return res.status(409).json({
+        error: 'O Mestre alterou esta ficha (evolução desfeita ou fim do modo de edição livre). Ela foi recarregada; refaça a última ação.',
+        code: 'STALE_SHEET',
+      });
+    }
+
+    // Modo de edição livre: o jogador edita tudo; a ficha volta à cópia quando o mestre encerrar
+    const inFreeEdit = readFreeEditIds(existingChar.campaign?.freeEditCharacterIds).includes(id);
+
     // Se for o jogador editando, verifica se a Trava Mestra está ativa
-    if (!isDM && existingChar.campaign?.lockAllSheets) {
+    if (!isDM && !inFreeEdit && existingChar.campaign?.lockAllSheets) {
       return res
         .status(403)
         .json({ error: 'O Mestre bloqueou temporariamente a edição das fichas.', code: 'SHEETS_LOCKED' });
@@ -209,7 +225,7 @@ charactersRouter.put('/:id', async (req: AuthenticatedRequest, res) => {
       if (sheetData !== undefined && Number(sheetData?.progressionRev ?? 0) < storedRev) {
         return {
           ok: false as const,
-          error: 'O Mestre alterou a evolução desta ficha. Ela foi recarregada; refaça a última ação.',
+          error: 'O Mestre alterou esta ficha (evolução desfeita ou fim do modo de edição livre). Ela foi recarregada; refaça a última ação.',
           status: 409,
           code: 'STALE_SHEET',
         };
@@ -217,8 +233,10 @@ charactersRouter.put('/:id', async (req: AuthenticatedRequest, res) => {
 
       const nextVitals = vitals ?? fresh.vitals;
       const nextSheet = sheetData ?? fresh.sheetData;
+      // No modo de edição livre a subida não gasta liberação nem entra no histórico de desfazer
+      const freshInFreeEdit = readFreeEditIds(fresh.campaign?.freeEditCharacterIds).includes(id);
       const progression =
-        fresh.campaign && sheetData !== undefined
+        fresh.campaign && sheetData !== undefined && !freshInFreeEdit
           ? planProgressionSave({
               campaign: fresh.campaign as any,
               characterId: id,
@@ -303,9 +321,24 @@ charactersRouter.delete('/:id', async (req: AuthenticatedRequest, res) => {
       return res.status(403).json({ error: 'Apenas o dono pode excluir este personagem.' });
     }
 
-    await prisma.character.delete({
-      where: { id: characterId },
+    // Sai do modo de edição livre (descarta a cópia) antes de sumir
+    const leftFreeEdit = await prisma.$transaction(async (tx) => {
+      let ended: Awaited<ReturnType<typeof endFreeEdit>> = null;
+      if (existing.campaignId) {
+        const campaign = await tx.campaign.findUnique({ where: { id: existing.campaignId } });
+        if (readFreeEditIds(campaign?.freeEditCharacterIds).includes(characterId)) {
+          ended = await endFreeEdit(tx, existing.campaignId, { [characterId]: 'keep' });
+        }
+      }
+      await tx.character.delete({ where: { id: characterId } });
+      return ended;
     });
+    if (leftFreeEdit && existing.campaignId) {
+      req.app.get('io')?.to(existing.campaignId).emit('campaign:freeEditUpdated', {
+        campaignId: existing.campaignId,
+        freeEditCharacterIds: leftFreeEdit.ids,
+      });
+    }
 
     recordAdminEvent({
       category: 'character',

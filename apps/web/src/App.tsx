@@ -309,7 +309,8 @@ export default function App() {
     });
 
     socket.on('campaign:permissionsUpdated', (perms) => {
-      setLivePermissions(perms);
+      // Mescla: liberações e o modo de edição livre chegam por eventos próprios e não podem se perder
+      setLivePermissions((prev) => ({ ...(prev ?? {}), ...perms }) as SheetPermissions);
     });
 
     // Liberação de evolução pelo mestre: a ficha recebe pelo merge nas permissões; o escudo ouve o evento da janela
@@ -317,6 +318,13 @@ export default function App() {
       const grants = payload?.progressionGrants ?? {};
       setLivePermissions((prev) => ({ ...(prev ?? {}), progressionGrants: grants }) as SheetPermissions);
       window.dispatchEvent(new CustomEvent('totalrpg:progression-grants', { detail: payload }));
+    });
+
+    // Modo de edição livre: a ficha recebe pelo merge nas permissões; o escudo ouve o evento da janela
+    socket.on('campaign:freeEditUpdated', (payload) => {
+      const ids = payload?.freeEditCharacterIds ?? [];
+      setLivePermissions((prev) => ({ ...(prev ?? {}), freeEditCharacterIds: ids }) as SheetPermissions);
+      window.dispatchEvent(new CustomEvent('totalrpg:free-edit', { detail: payload }));
     });
 
     socket.on('character:updated', ({ characterId }) => {
@@ -430,6 +438,7 @@ export default function App() {
       socket.off('dice:rolled');
       socket.off('campaign:permissionsUpdated');
       socket.off('campaign:progressionGrantsUpdated');
+      socket.off('campaign:freeEditUpdated');
       socket.off('character:updated');
       socket.off('character:patched');
       socket.off('characters:batchPatched');
