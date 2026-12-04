@@ -44,6 +44,9 @@ model Campaign {
   progressionGrants   Json?
   // Histórico de subidas (só o mestre vê), para desfazer: { [characterId]: ProgressionHistoryEntry[] }
   progressionHistory  Json?
+  // Modo de edição livre: quem está no modo (vai para os jogadores) e as cópias das fichas (só do mestre)
+  freeEditCharacterIds Json?
+  freeEditSnapshots    Json?
 
   // Dados Persistentes do Escudo do Mestre (Etapa 4D - Usando Json? compatível com SQLite)
   dmNotes       String @default("")

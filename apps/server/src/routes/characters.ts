@@ -6,6 +6,7 @@ import { createDefaultOrdemSheet, createDefaultT20Sheet, VitalBar } from '@total
 import { PLAYER_CAMPAIGN_SELECT, toPlayerCombatState } from '../campaignPrivacy';
 import { diffAndLogCharacterUpdate } from '../activityLogService';
 import { asJson, planProgressionSave } from '../progressionService';
+import { endFreeEdit, readFreeEditIds } from '../freeEditService';
 import {
   extractCleanIpFromRequest,
   recordAdminEvent,
@@ -192,8 +193,11 @@ charactersRouter.put('/:id', async (req: AuthenticatedRequest, res) => {
       return res.status(403).json({ error: 'Sem permissão para editar esta ficha.' });
     }
 
+    // Modo de edição livre: o jogador edita tudo; a ficha volta à cópia quando o mestre encerrar
+    const inFreeEdit = readFreeEditIds(existingChar.campaign?.freeEditCharacterIds).includes(id);
+
     // Se for o jogador editando, verifica se a Trava Mestra está ativa
-    if (!isDM && existingChar.campaign?.lockAllSheets) {
+    if (!isDM && !inFreeEdit && existingChar.campaign?.lockAllSheets) {
       return res
         .status(403)
         .json({ error: 'O Mestre bloqueou temporariamente a edição das fichas.', code: 'SHEETS_LOCKED' });
@@ -217,8 +221,10 @@ charactersRouter.put('/:id', async (req: AuthenticatedRequest, res) => {
 
       const nextVitals = vitals ?? fresh.vitals;
       const nextSheet = sheetData ?? fresh.sheetData;
+      // No modo de edição livre a subida não gasta liberação nem entra no histórico de desfazer
+      const freshInFreeEdit = readFreeEditIds(fresh.campaign?.freeEditCharacterIds).includes(id);
       const progression =
-        fresh.campaign && sheetData !== undefined
+        fresh.campaign && sheetData !== undefined && !freshInFreeEdit
           ? planProgressionSave({
               campaign: fresh.campaign as any,
               characterId: id,
@@ -303,9 +309,24 @@ charactersRouter.delete('/:id', async (req: AuthenticatedRequest, res) => {
       return res.status(403).json({ error: 'Apenas o dono pode excluir este personagem.' });
     }
 
-    await prisma.character.delete({
-      where: { id: characterId },
+    // Sai do modo de edição livre (descarta a cópia) antes de sumir
+    const leftFreeEdit = await prisma.$transaction(async (tx) => {
+      let ended: Awaited<ReturnType<typeof endFreeEdit>> = null;
+      if (existing.campaignId) {
+        const campaign = await tx.campaign.findUnique({ where: { id: existing.campaignId } });
+        if (readFreeEditIds(campaign?.freeEditCharacterIds).includes(characterId)) {
+          ended = await endFreeEdit(tx, existing.campaignId, { [characterId]: 'keep' });
+        }
+      }
+      await tx.character.delete({ where: { id: characterId } });
+      return ended;
     });
+    if (leftFreeEdit && existing.campaignId) {
+      req.app.get('io')?.to(existing.campaignId).emit('campaign:freeEditUpdated', {
+        campaignId: existing.campaignId,
+        freeEditCharacterIds: leftFreeEdit.ids,
+      });
+    }
 
     recordAdminEvent({
       category: 'character',

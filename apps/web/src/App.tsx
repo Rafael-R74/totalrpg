@@ -319,6 +319,13 @@ export default function App() {
       window.dispatchEvent(new CustomEvent('totalrpg:progression-grants', { detail: payload }));
     });
 
+    // Modo de edição livre: a ficha recebe pelo merge nas permissões; o escudo ouve o evento da janela
+    socket.on('campaign:freeEditUpdated', (payload) => {
+      const ids = payload?.freeEditCharacterIds ?? [];
+      setLivePermissions((prev) => ({ ...(prev ?? {}), freeEditCharacterIds: ids }) as SheetPermissions);
+      window.dispatchEvent(new CustomEvent('totalrpg:free-edit', { detail: payload }));
+    });
+
     socket.on('character:updated', ({ characterId }) => {
       setLastUpdatedCharSignal({ characterId, timestamp: Date.now() });
     });
@@ -430,6 +437,7 @@ export default function App() {
       socket.off('dice:rolled');
       socket.off('campaign:permissionsUpdated');
       socket.off('campaign:progressionGrantsUpdated');
+      socket.off('campaign:freeEditUpdated');
       socket.off('character:updated');
       socket.off('character:patched');
       socket.off('characters:batchPatched');

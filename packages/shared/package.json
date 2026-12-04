@@ -6,7 +6,7 @@
   "types": "./src/index.ts",
   "scripts": {
     "build": "tsc --noEmit",
-    "test": "tsx --test src/progressionGrants.test.ts"
+    "test": "tsx --test src/progressionGrants.test.ts src/freeEdit.test.ts"
   },
   "devDependencies": {
     "typescript": "^5.7.0",

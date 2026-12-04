@@ -87,6 +87,7 @@ import { BestiaryManager } from './dm/BestiaryManager';
 import { HorrorSceneDirector } from './dm/HorrorSceneDirector';
 import { SeriesRulesDialog } from './dm/SeriesRulesDialog';
 import { ProgressionGrantsDialog } from './dm/ProgressionGrantsDialog';
+import { FreeEditDialog } from './dm/FreeEditDialog';
 import { LootAndMerchantsManager, CampaignStoredItem } from './dm/LootAndMerchantsManager';
 import { NotesAndPostItsManager, FloatingPostItsLayer } from './dm/NotesAndPostItsManager';
 import { MonitorDirectorPanel } from './dm/MonitorPanel';
@@ -317,6 +318,7 @@ export function DMScreen({
   const [isDMInterludeModalOpen, setIsDMInterludeModalOpen] = useState(false);
   const [isSeriesRulesModalOpen, setIsSeriesRulesModalOpen] = useState(false);
   const [isProgressionModalOpen, setIsProgressionModalOpen] = useState(false);
+  const [isFreeEditModalOpen, setIsFreeEditModalOpen] = useState(false);
   const [isSavingSeriesRules, setIsSavingSeriesRules] = useState(false);
   const [missionCaseSolved, setMissionCaseSolved] = useState(false);
   const [missionExtraClues, setMissionExtraClues] = useState(0);
@@ -2564,6 +2566,14 @@ async function handleDeliverItemToCharacter(
             )}
             <button
               type="button"
+              onClick={() => setIsFreeEditModalOpen(true)}
+              title="Libera os jogadores para mexer em tudo na ficha; ao encerrar, cada ficha volta como estava"
+              className="trpg-btn-secondary trpg-btn-sm"
+            >
+              <Icon name="wrench" size={15} /> Edição livre
+            </button>
+            <button
+              type="button"
               onClick={handleEndSceneForAll}
               title="Encerra a cena para todos: limpa PV temporários e efeitos que duram uma cena"
               className="trpg-btn-secondary trpg-btn-sm"
@@ -4478,6 +4488,13 @@ async function handleDeliverItemToCharacter(
           </div>
         </div>
       )}
+
+      <FreeEditDialog
+        open={isFreeEditModalOpen}
+        onClose={() => setIsFreeEditModalOpen(false)}
+        campaignId={campaign.id}
+        characters={campaign.characters}
+      />
 
       {campaign.system === 'ordem-paranormal' && (
         <ProgressionGrantsDialog
