@@ -8,9 +8,18 @@ import {
   isAcceptableImageUrl,
   isPatentEvolutionActive,
   normalizeOrdemSeriesRules,
+  applyProgressionUndo,
   validateCharacterSourcesForCampaign,
 } from '@totalrpg/shared';
 import { PLAYER_CAMPAIGN_SELECT } from '../campaignPrivacy';
+import {
+  asJson,
+  grantAfterRefund,
+  readGrants,
+  readHistory,
+  summarizeHistory,
+  withoutCharacter,
+} from '../progressionService';
 import {
   clearCampaignActivityLog,
   getCampaignActivityLog,
@@ -741,6 +750,149 @@ campaignsRouter.put('/:campaignId/permissions', async (req: AuthenticatedRequest
   }
 });
 
+// Liberação de progressão: o mestre lê as liberações e o histórico de subidas
+campaignsRouter.get('/:campaignId/progression', async (req: AuthenticatedRequest, res) => {
+  try {
+    const { campaignId } = req.params;
+    const campaign = await prisma.campaign.findUnique({ where: { id: String(campaignId) } });
+    if (!campaign || campaign.dmId !== req.userId) {
+      return res.status(403).json({ error: 'Apenas o Mestre pode ver a progressão da mesa.' });
+    }
+    return res.json({
+      progressionGrants: readGrants(campaign.progressionGrants),
+      progressionHistory: summarizeHistory(readHistory(campaign.progressionHistory)),
+    });
+  } catch (error) {
+    console.error('Erro ao ler progressão da campanha:', error);
+    return res.status(500).json({ error: 'Erro ao ler a progressão da mesa.' });
+  }
+});
+
+// Liberação de progressão: o mestre concede ou revoga (substitui o mapa inteiro)
+campaignsRouter.put('/:campaignId/progression-grants', async (req: AuthenticatedRequest, res) => {
+  try {
+    const { campaignId } = req.params;
+    const campaign = await prisma.campaign.findUnique({
+      where: { id: String(campaignId) },
+      include: { characters: { select: { id: true } } },
+    });
+    if (!campaign || campaign.dmId !== req.userId) {
+      return res.status(403).json({ error: 'Apenas o Mestre pode liberar a evolução.' });
+    }
+    // Só muda os personagens enviados (o resto do mapa é relido aqui, para não desfazer um consumo recente)
+    const memberIds = new Set(campaign.characters.map((c) => c.id));
+    const rawChanges = req.body?.changes;
+    if (!rawChanges || typeof rawChanges !== 'object' || Array.isArray(rawChanges)) {
+      return res.status(400).json({ error: 'Informe as mudanças de liberação.' });
+    }
+    const toSet = readGrants(
+      Object.fromEntries(Object.entries(rawChanges).filter(([, v]) => v !== null))
+    );
+    const toRemove = Object.entries(rawChanges)
+      .filter(([, v]) => v === null)
+      .map(([charId]) => charId);
+    const grants = await prisma.$transaction(async (tx) => {
+      const fresh = await tx.campaign.findUnique({ where: { id: campaign.id } });
+      const next = readGrants(fresh?.progressionGrants);
+      for (const charId of toRemove) delete next[charId];
+      for (const [charId, grant] of Object.entries(toSet)) {
+        if (memberIds.has(charId)) next[charId] = grant;
+      }
+      await tx.campaign.update({ where: { id: campaign.id }, data: { progressionGrants: asJson(next) } });
+      return next;
+    });
+    req.app.get('io')?.to(campaign.id).emit('campaign:progressionGrantsUpdated', {
+      campaignId: campaign.id,
+      progressionGrants: grants,
+    });
+    return res.json({ progressionGrants: grants });
+  } catch (error) {
+    console.error('Erro ao salvar liberações de progressão:', error);
+    return res.status(500).json({ error: 'Erro ao salvar a liberação de evolução.' });
+  }
+});
+
+// Liberação de progressão: o mestre desfaz a última subida de um personagem
+campaignsRouter.post('/:campaignId/progression/:characterId/undo', async (req: AuthenticatedRequest, res) => {
+  try {
+    const campaignId = String(req.params.campaignId);
+    const characterId = String(req.params.characterId);
+    const result = await prisma.$transaction(async (tx) => {
+      const campaign = await tx.campaign.findUnique({ where: { id: campaignId } });
+      if (!campaign || campaign.dmId !== req.userId) {
+        return { ok: false as const, status: 403, error: 'Apenas o Mestre pode desfazer uma subida.' };
+      }
+      const character = await tx.character.findUnique({ where: { id: characterId } });
+      if (!character || character.campaignId !== campaignId) {
+        return { ok: false as const, status: 404, error: 'Personagem não encontrado nesta mesa.' };
+      }
+      const history = readHistory(campaign.progressionHistory);
+      const list = history[characterId] || [];
+      const entry = list[list.length - 1];
+      if (!entry) return { ok: false as const, status: 409, error: 'Não há subida registrada para desfazer.' };
+
+      const undone = applyProgressionUndo(
+        { sheetData: (character.sheetData as any) || {}, vitals: Array.isArray(character.vitals) ? (character.vitals as any) : [] },
+        entry,
+        campaign.seriesRules as any,
+        { force: req.body?.force === true }
+      );
+      if (undone.status === 'error') return { ok: false as const, status: 409, error: undone.error };
+      if (undone.status === 'conflict') {
+        return {
+          ok: false as const,
+          status: 409,
+          error: 'Alguns campos mudaram depois dessa subida.',
+          conflicts: undone.conflicts,
+        };
+      }
+      // Fichas abertas antes do desfazer ficam desatualizadas: o próximo save delas é recusado e recarrega
+      undone.sheetData.progressionRev = Number((character.sheetData as any)?.progressionRev ?? 0) + 1;
+
+      const grants = readGrants(campaign.progressionGrants);
+      if (entry.consumed) grants[characterId] = grantAfterRefund(grants[characterId], entry);
+      const nextHistory = { ...history };
+      if (list.length > 1) nextHistory[characterId] = list.slice(0, -1);
+      else delete nextHistory[characterId];
+
+      await tx.character.update({
+        where: { id: characterId },
+        data: { sheetData: asJson(undone.sheetData), vitals: asJson(undone.vitals) },
+      });
+      await tx.campaign.update({
+        where: { id: campaignId },
+        data: { progressionGrants: asJson(grants), progressionHistory: asJson(nextHistory) },
+      });
+      return {
+        ok: true as const,
+        grants,
+        history: nextHistory,
+        entry,
+        characterName: character.name,
+        overwritten: undone.overwritten,
+      };
+    });
+
+    if (!result.ok) {
+      return res
+        .status(result.status)
+        .json({ error: result.error, ...('conflicts' in result ? { conflicts: result.conflicts } : {}) });
+    }
+
+    const io = req.app.get('io');
+    io?.to(campaignId).emit('character:updated', { characterId });
+    io?.to(campaignId).emit('campaign:progressionGrantsUpdated', { campaignId, progressionGrants: result.grants });
+    return res.json({
+      progressionGrants: result.grants,
+      progressionHistory: summarizeHistory(result.history),
+      overwritten: result.overwritten,
+    });
+  } catch (error) {
+    console.error('Erro ao desfazer subida:', error);
+    return res.status(500).json({ error: 'Erro ao desfazer a subida.' });
+  }
+});
+
 // Salvar dados dos blocos do Escudo do Mestre no banco SQLite (Etapa 4D)
 campaignsRouter.put('/:campaignId/dm-data', async (req: AuthenticatedRequest, res) => {
   try {
@@ -1198,6 +1350,14 @@ campaignsRouter.put('/:campaignId/remove-character/:characterId', async (req: Au
     await prisma.character.update({
       where: { id: characterId },
       data: { campaignId: null },
+    });
+    // Liberação e histórico de subidas não seguem o personagem para fora da mesa
+    await prisma.campaign.update({
+      where: { id: campaignId },
+      data: {
+        progressionGrants: asJson(withoutCharacter(readGrants(campaign.progressionGrants), characterId)),
+        progressionHistory: asJson(withoutCharacter(readHistory(campaign.progressionHistory), characterId)),
+      },
     });
 
     recordCampaignActivity(req.app.get('io'), {

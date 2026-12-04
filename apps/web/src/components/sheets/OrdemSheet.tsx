@@ -99,6 +99,8 @@ interface OrdemSheetProps {
   ) => void;
   onFeedback?: (msg: string) => void;
   onOpenNexEvolution?: () => void;
+  /** Liberação de evolução do mestre (jogador sem edição livre de atributos) */
+  progressionGrantInfo?: { remaining: number; capLabel: string } | null;
   onOpenPatentPromotion?: () => void;
   onOpenSurvivorStage?: () => void;
   onOpenSurvivorRecruit?: () => void;
@@ -160,6 +162,7 @@ export function OrdemSheet({
   onTranscendAtMilestone,
   onFeedback,
   onOpenNexEvolution,
+  progressionGrantInfo,
   onOpenPatentPromotion,
   onOpenSurvivorStage,
   onOpenSurvivorRecruit,
@@ -1048,9 +1051,18 @@ export function OrdemSheet({
                 </span>
               )}
 
+              {progressionGrantInfo && !patentEvoActive && (
+                <span
+                  title="O Mestre liberou sua evolução: use o assistente para subir"
+                  className="px-2 py-1 rounded bg-amber-950/60 border border-amber-500/40 text-[11px] font-bold text-amber-200 whitespace-nowrap"
+                >
+                  {progressionGrantInfo.remaining}× · até {progressionGrantInfo.capLabel}
+                </span>
+              )}
+
               {safeData.characterClass === 'sobrevivente' ? (
                 <>
-                  {canEditAttributes &&
+                  {(canEditAttributes || progressionGrantInfo) &&
                     (safeData.survivorStage || 1) < 5 &&
                     onOpenSurvivorStage && (
                       <button
@@ -1075,7 +1087,7 @@ export function OrdemSheet({
                 </>
               ) : (
                 <>
-                  {canEditAttributes &&
+                  {(canEditAttributes || progressionGrantInfo) &&
                     !patentEvoActive &&
                     (separateNexActive ? effectiveLevel < 20 : safeData.nex < 99) &&
                     onOpenNexEvolution && (

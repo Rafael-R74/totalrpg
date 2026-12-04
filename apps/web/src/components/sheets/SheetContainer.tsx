@@ -131,6 +131,11 @@ import {
   OrdemAttributes,
   buildOrdemCharacter,
   isPatentEvolutionActive,
+  getProgressionMode,
+  getProgressionValue,
+  getProgressionLabel,
+  canUseProgressionGrant,
+  getNextProgressionValue,
   getPatentEvolutionTier,
   getPatentMaxRitualCircle,
 } from '@totalrpg/shared';
@@ -1315,6 +1320,22 @@ export function SheetContainer({
     };
   }, []);
 
+  // Liberação de evolução pelo mestre: avisa o jogador quando ganha (ou aumenta) o saldo
+  const myProgressionGrant = character?.campaign?.progressionGrants?.[character.id] ?? null;
+  const lastGrantRemainingRef = useRef<number | null>(null);
+  useEffect(() => {
+    const remaining = myProgressionGrant?.remaining ?? 0;
+    const prev = lastGrantRemainingRef.current;
+    lastGrantRemainingRef.current = remaining;
+    if (prev === null || remaining <= prev || !character?.campaign) return;
+    if (character.campaign.dmId === currentUserId) return;
+    const mode = getProgressionMode(character.sheetData as any, character.campaign.seriesRules, true);
+    showHoverToast(
+      `O Mestre liberou sua evolução: ${remaining}× até ${getProgressionLabel(myProgressionGrant!.cap, mode)}.`
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myProgressionGrant?.remaining, myProgressionGrant?.cap]);
+
   if (isLoading) {
     return (
       <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-8 text-center text-zinc-400">
@@ -1383,6 +1404,27 @@ export function SheetContainer({
   }
   const tempHp = Number(rawSheet.tempHp || 0);
   const tempPe = Number(rawSheet.tempPe || 0);
+
+  // Evoluir pelo assistente com a liberação do mestre (sem edição livre de atributos)
+  const progressionMode =
+    character.system === 'ordem-paranormal' && campaign
+      ? getProgressionMode(rawSheet, campaignSeriesRules, true)
+      : 'none';
+  const progressionGrantInfo =
+    !canEditAttributes &&
+    !isLockedByMaster &&
+    progressionMode !== 'none' &&
+    myProgressionGrant &&
+    canUseProgressionGrant(
+      myProgressionGrant,
+      progressionMode,
+      getProgressionValue(rawSheet, progressionMode, campaignSeriesRules, true)
+    )
+      ? {
+          remaining: myProgressionGrant.remaining,
+          capLabel: getProgressionLabel(myProgressionGrant.cap, progressionMode),
+        }
+      : null;
 
   const separateNexActive =
     character.system === 'ordem-paranormal'
@@ -1980,6 +2022,7 @@ export function SheetContainer({
     }
 
     const saveVersion = localMutationVersionRef.current;
+    let rejectedByServer = false;
     inFlightSaveCountRef.current += 1;
     setIsSaving(true);
     setFeedbackMsg('');
@@ -2001,13 +2044,26 @@ export function SheetContainer({
       }
     } catch (err: any) {
       alert(err.message);
+      // Recusado pelo servidor (evolução sem liberação, ou ficha desatualizada depois de o Mestre
+      // desfazer uma subida): volta para a ficha salva, senão todo save seguinte seria recusado de novo
+      if (err?.status === 403 || err?.status === 409) {
+        rejectedByServer = true;
+        fetchCharacterById(target.id)
+          .then((freshData) => {
+            latestCharacterRef.current = freshData;
+            setCharacter(freshData);
+          })
+          .catch((e) => console.error(e));
+      }
     } finally {
       inFlightSaveCountRef.current = Math.max(0, inFlightSaveCountRef.current - 1);
       if (inFlightSaveCountRef.current === 0) {
         setIsSaving(false);
       }
       const hasNewerMutations = localMutationVersionRef.current > saveVersion;
-      if (pendingFollowUpSaveRef.current || hasNewerMutations) {
+      if (rejectedByServer) {
+        pendingFollowUpSaveRef.current = false;
+      } else if (pendingFollowUpSaveRef.current || hasNewerMutations) {
         pendingFollowUpSaveRef.current = false;
         if (latestCharacterRef.current) {
           handleSaveSheet(latestCharacterRef.current);
@@ -5147,11 +5203,7 @@ export function SheetContainer({
       : currentActualNex;
     const nextNex = separateNexActive
       ? experienceLevelToEquivalentNex(nextLevel)
-      : currentActualNex === 0
-      ? 5
-      : currentActualNex === 95
-      ? 99
-      : Math.min(99, currentActualNex + 5);
+      : getNextProgressionValue(currentActualNex, 'nex') ?? 99;
     const milestone = ORDEM_NEX_PROGRESSION.find((m) => m.nex === nextNex);
 
     const missingSteps = getNexEvolutionMissingSteps(currentNex, nextNex, milestone);
@@ -7878,11 +7930,7 @@ export function SheetContainer({
         const nextLevel = Math.min(20, effectiveExpLevel + 1);
         const nextNex = separateNexActive
           ? experienceLevelToEquivalentNex(nextLevel)
-          : currentActualNex === 0
-          ? 5
-          : currentActualNex === 95
-          ? 99
-          : Math.min(99, currentActualNex + 5);
+          : getNextProgressionValue(currentActualNex, 'nex') ?? 99;
         const milestone = ORDEM_NEX_PROGRESSION.find((m) => m.nex === nextNex);
         // Trilhas permitidas pela mesa; na escolha, separadas em abas por livro (Livro Básico / suplementos)
         const classTrails = ORDEM_TRAILS.filter(
@@ -9269,6 +9317,7 @@ export function SheetContainer({
           }}
           onFeedback={showHoverToast}
           onOpenNexEvolution={handleOpenNexEvolutionModal}
+          progressionGrantInfo={progressionGrantInfo}
           onOpenPatentPromotion={
             canEditAttributes ? () => setIsPatentPromoOpen(true) : undefined
           }

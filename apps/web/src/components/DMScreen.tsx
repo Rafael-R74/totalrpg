@@ -86,6 +86,7 @@ import {
 import { BestiaryManager } from './dm/BestiaryManager';
 import { HorrorSceneDirector } from './dm/HorrorSceneDirector';
 import { SeriesRulesDialog } from './dm/SeriesRulesDialog';
+import { ProgressionGrantsDialog } from './dm/ProgressionGrantsDialog';
 import { LootAndMerchantsManager, CampaignStoredItem } from './dm/LootAndMerchantsManager';
 import { NotesAndPostItsManager, FloatingPostItsLayer } from './dm/NotesAndPostItsManager';
 import { MonitorDirectorPanel } from './dm/MonitorPanel';
@@ -315,6 +316,7 @@ export function DMScreen({
   const [sceneEndToast, setSceneEndToast] = useState('');
   const [isDMInterludeModalOpen, setIsDMInterludeModalOpen] = useState(false);
   const [isSeriesRulesModalOpen, setIsSeriesRulesModalOpen] = useState(false);
+  const [isProgressionModalOpen, setIsProgressionModalOpen] = useState(false);
   const [isSavingSeriesRules, setIsSavingSeriesRules] = useState(false);
   const [missionCaseSolved, setMissionCaseSolved] = useState(false);
   const [missionExtraClues, setMissionExtraClues] = useState(0);
@@ -2544,6 +2546,14 @@ async function handleDeliverItemToCharacter(
                 </button>
                 <button
                   type="button"
+                  onClick={() => setIsProgressionModalOpen(true)}
+                  title="Liberar evolução de NEX para os personagens, revogar ou desfazer uma subida"
+                  className="trpg-btn-secondary trpg-btn-sm"
+                >
+                  <Icon name="trending" size={15} /> Progressão
+                </button>
+                <button
+                  type="button"
                   onClick={handleOpenDMInterludeModal}
                   title="Libera a cena de interlúdio para os jogadores, para todos ou um por um"
                   className="trpg-btn-secondary trpg-btn-sm"
@@ -4467,6 +4477,25 @@ async function handleDeliverItemToCharacter(
             </div>
           </div>
         </div>
+      )}
+
+      {campaign.system === 'ordem-paranormal' && (
+        <ProgressionGrantsDialog
+          open={isProgressionModalOpen}
+          onClose={() => setIsProgressionModalOpen(false)}
+          campaignId={campaign.id}
+          characters={campaign.characters}
+          seriesRules={campaign.seriesRules}
+          onLog={(characterName, summary) =>
+            onLogActivity?.({
+              characterName,
+              actorLabel: 'Mestre',
+              category: 'system',
+              summary,
+              tone: 'info',
+            })
+          }
+        />
       )}
 
       {campaign.system === 'ordem-paranormal' && (

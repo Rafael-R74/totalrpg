@@ -23,6 +23,7 @@ export * from './sahSeriesRulesMechanics';
 export * from './sahSeriesRulesE2';
 export * from './sahSeriesRulesE3';
 export * from './sahPatentEvolution';
+export * from './progressionGrants';
 // Sistemas de RPG suportados
 export type SystemId = 'tormenta20' | 'ordem-paranormal' | 'duna';
 
@@ -379,6 +380,10 @@ export interface ServerToClientEvents {
     patches: CharacterLivePatch[];
   }) => void;
   'campaign:permissionsUpdated': (permissions: SheetPermissions) => void;
+  'campaign:progressionGrantsUpdated': (payload: {
+    campaignId: string;
+    progressionGrants: import('./progressionGrants').ProgressionGrantsMap;
+  }) => void;
   'combat:initiativeRequested': (payload: { campaignId: string; characterIds?: string[] }) => void;
   'combat:initiativeSubmitted': (payload: {
     characterId: string;
@@ -522,6 +527,8 @@ export interface SheetPermissions {
   allowTrade: boolean;
   allowedSources?: string[] | null;
   seriesRules?: import('./seriesRules').OrdemSeriesRules | null;
+  /** Liberação de evolução pelo mestre, por personagem */
+  progressionGrants?: import('./progressionGrants').ProgressionGrantsMap | null;
 }
 
 // Estrutura específica de ficha: Ordem Paranormal
@@ -1027,3 +1034,4 @@ export interface MonitorScenePreset {
   /** Efeitos guardados com a ambientação; ausente = a ambientação não mexe nos efeitos */
   atmosphere?: MonitorAtmosphere | null;
 }
+
