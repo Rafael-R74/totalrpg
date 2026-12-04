@@ -5,6 +5,7 @@ import { authMiddleware, AuthenticatedRequest } from '../middlewares/authMiddlew
 import { createDefaultOrdemSheet, createDefaultT20Sheet, VitalBar } from '@totalrpg/shared';
 import { PLAYER_CAMPAIGN_SELECT, toPlayerCombatState } from '../campaignPrivacy';
 import { diffAndLogCharacterUpdate } from '../activityLogService';
+import { asJson, planProgressionSave } from '../progressionService';
 import {
   extractCleanIpFromRequest,
   recordAdminEvent,
@@ -193,26 +194,83 @@ charactersRouter.put('/:id', async (req: AuthenticatedRequest, res) => {
 
     // Se for o jogador editando, verifica se a Trava Mestra está ativa
     if (!isDM && existingChar.campaign?.lockAllSheets) {
-      return res.status(403).json({ error: 'O Mestre bloqueou temporariamente a edição das fichas.' });
+      return res
+        .status(403)
+        .json({ error: 'O Mestre bloqueou temporariamente a edição das fichas.', code: 'SHEETS_LOCKED' });
     }
 
-    const updated = await prisma.character.update({
-      where: { id },
-      data: {
-        name: name ?? existingChar.name,
-        portraitUrl: portraitUrl !== undefined ? String(portraitUrl) : existingChar.portraitUrl,
-        vitals: (vitals ?? existingChar.vitals) as Prisma.InputJsonValue,
-        sheetData: (sheetData ?? existingChar.sheetData) as Prisma.InputJsonValue,
-        inventory: (inventory ?? existingChar.inventory) as Prisma.InputJsonValue,
-        attacks: (attacks ?? existingChar.attacks) as Prisma.InputJsonValue,
-      },
+    // Lê de novo dentro da transação: dois saves seguidos não gastam a mesma liberação duas vezes
+    const txResult = await prisma.$transaction(async (tx) => {
+      const fresh = await tx.character.findUnique({ where: { id }, include: { campaign: true } });
+      if (!fresh) return { ok: false as const, error: 'Personagem não encontrado.', status: 404, code: 'NOT_FOUND' };
+
+      // Ficha aberta antes de o Mestre desfazer uma subida: o save traria a evolução de volta
+      const storedRev = Number((fresh.sheetData as any)?.progressionRev ?? 0);
+      if (sheetData !== undefined && Number(sheetData?.progressionRev ?? 0) < storedRev) {
+        return {
+          ok: false as const,
+          error: 'O Mestre alterou a evolução desta ficha. Ela foi recarregada; refaça a última ação.',
+          status: 409,
+          code: 'STALE_SHEET',
+        };
+      }
+
+      const nextVitals = vitals ?? fresh.vitals;
+      const nextSheet = sheetData ?? fresh.sheetData;
+      const progression =
+        fresh.campaign && sheetData !== undefined
+          ? planProgressionSave({
+              campaign: fresh.campaign as any,
+              characterId: id,
+              isDM,
+              prev: { sheetData: fresh.sheetData, vitals: fresh.vitals },
+              next: { sheetData: nextSheet, vitals: nextVitals },
+            })
+          : ({ kind: 'skip' } as const);
+      if (progression.kind === 'reject') {
+        return { ok: false as const, error: progression.reason, status: 403, code: 'PROGRESSION_DENIED' };
+      }
+
+      const saved = await tx.character.update({
+        where: { id },
+        data: {
+          name: name ?? fresh.name,
+          portraitUrl: portraitUrl !== undefined ? String(portraitUrl) : fresh.portraitUrl,
+          vitals: nextVitals as Prisma.InputJsonValue,
+          sheetData: nextSheet as Prisma.InputJsonValue,
+          inventory: (inventory ?? fresh.inventory) as Prisma.InputJsonValue,
+          attacks: (attacks ?? fresh.attacks) as Prisma.InputJsonValue,
+        },
+      });
+      if (progression.kind === 'record' && fresh.campaignId) {
+        await tx.campaign.update({
+          where: { id: fresh.campaignId },
+          data: {
+            progressionGrants: asJson(progression.grants),
+            progressionHistory: asJson(progression.history),
+          },
+        });
+      }
+      return { ok: true as const, saved, before: fresh, grants: progression.kind === 'record' && progression.grantsChanged ? progression.grants : null };
     });
+
+    if (!txResult.ok) {
+      return res.status(txResult.status).json({ error: txResult.error, code: txResult.code });
+    }
+    const updated = txResult.saved;
+    if (txResult.grants && existingChar.campaignId) {
+      req.app.get('io')?.to(existingChar.campaignId).emit('campaign:progressionGrantsUpdated', {
+        campaignId: existingChar.campaignId,
+        progressionGrants: txResult.grants,
+      });
+    }
 
     if (existingChar.campaignId) {
       diffAndLogCharacterUpdate({
         io: req.app.get('io'),
         campaignId: existingChar.campaignId,
-        existingChar,
+        // A ficha relida na transação: dois saves seguidos não registram a mesma subida duas vezes
+        existingChar: txResult.before,
         updatedChar: updated,
         actorIsDM: Boolean(isDM && !isOwner),
       });

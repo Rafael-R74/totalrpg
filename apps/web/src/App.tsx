@@ -312,6 +312,13 @@ export default function App() {
       setLivePermissions(perms);
     });
 
+    // Liberação de evolução pelo mestre: a ficha recebe pelo merge nas permissões; o escudo ouve o evento da janela
+    socket.on('campaign:progressionGrantsUpdated', (payload) => {
+      const grants = payload?.progressionGrants ?? {};
+      setLivePermissions((prev) => ({ ...(prev ?? {}), progressionGrants: grants }) as SheetPermissions);
+      window.dispatchEvent(new CustomEvent('totalrpg:progression-grants', { detail: payload }));
+    });
+
     socket.on('character:updated', ({ characterId }) => {
       setLastUpdatedCharSignal({ characterId, timestamp: Date.now() });
     });
@@ -422,6 +429,7 @@ export default function App() {
       socket.off('connect', handleJoin);
       socket.off('dice:rolled');
       socket.off('campaign:permissionsUpdated');
+      socket.off('campaign:progressionGrantsUpdated');
       socket.off('character:updated');
       socket.off('character:patched');
       socket.off('characters:batchPatched');

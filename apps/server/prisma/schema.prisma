@@ -40,6 +40,10 @@ model Campaign {
   requiredPatent      String?
   allowedSources      Json?
   seriesRules         Json?
+  // Liberação de progressão pelo mestre: { [characterId]: { remaining, cap, grantedAt } }
+  progressionGrants   Json?
+  // Histórico de subidas (só o mestre vê), para desfazer: { [characterId]: ProgressionHistoryEntry[] }
+  progressionHistory  Json?
 
   // Dados Persistentes do Escudo do Mestre (Etapa 4D - Usando Json? compatível com SQLite)
   dmNotes       String @default("")

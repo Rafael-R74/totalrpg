@@ -9,6 +9,9 @@ import {
   ContentPackApplyStats,
   PublicPlatformStatus,
   OrdemSeriesRules,
+  ProgressionGrant,
+  ProgressionGrantsMap,
+  ProgressionMode,
 } from '@totalrpg/shared';
 import { API_URL } from '../config';
 
@@ -380,7 +383,12 @@ export async function updateCharacter(
     body: JSON.stringify(payload),
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Erro ao salvar ficha.');
+  if (!response.ok) {
+    const err = new Error(data.error || 'Erro ao salvar ficha.') as Error & { status?: number; code?: string };
+    err.status = response.status;
+    err.code = data.code;
+    throw err;
+  }
   return data;
 }
 
@@ -586,6 +594,62 @@ export async function updateCampaignPermissions(
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Erro ao atualizar travas da campanha.');
+  return data;
+}
+
+export interface ProgressionHistorySummaryEntry {
+  mode: ProgressionMode;
+  from: number;
+  to: number;
+  at: string;
+  consumed: boolean;
+}
+
+export interface CampaignProgressionData {
+  progressionGrants: ProgressionGrantsMap;
+  progressionHistory: Record<string, ProgressionHistorySummaryEntry[]>;
+}
+
+export async function fetchCampaignProgression(campaignId: string): Promise<CampaignProgressionData> {
+  const response = await fetch(`${API_URL}/campaigns/${campaignId}/progression`, {
+    headers: getAuthHeader(),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao ler a progressão da mesa.');
+  return data;
+}
+
+/** Muda só os personagens enviados: liberação nova ou `null` para revogar. */
+export async function updateProgressionGrants(
+  campaignId: string,
+  changes: Record<string, ProgressionGrant | null>
+): Promise<ProgressionGrantsMap> {
+  const response = await fetch(`${API_URL}/campaigns/${campaignId}/progression-grants`, {
+    method: 'PUT',
+    headers: getAuthHeader(),
+    body: JSON.stringify({ changes }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Erro ao salvar a liberação de evolução.');
+  return data.progressionGrants;
+}
+
+export async function undoLastProgression(
+  campaignId: string,
+  characterId: string,
+  force = false
+): Promise<CampaignProgressionData & { overwritten?: string[] }> {
+  const response = await fetch(`${API_URL}/campaigns/${campaignId}/progression/${characterId}/undo`, {
+    method: 'POST',
+    headers: getAuthHeader(),
+    body: JSON.stringify({ force }),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    const err = new Error(data.error || 'Erro ao desfazer a subida.') as Error & { conflicts?: string[] };
+    if (Array.isArray(data.conflicts)) err.conflicts = data.conflicts;
+    throw err;
+  }
   return data;
 }
 
