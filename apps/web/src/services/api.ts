@@ -384,8 +384,9 @@ export async function updateCharacter(
   });
   const data = await response.json();
   if (!response.ok) {
-    const err = new Error(data.error || 'Erro ao salvar ficha.') as Error & { status?: number };
+    const err = new Error(data.error || 'Erro ao salvar ficha.') as Error & { status?: number; code?: string };
     err.status = response.status;
+    err.code = data.code;
     throw err;
   }
   return data;

@@ -11,6 +11,7 @@ import {
   getNextProgressionValue,
   getProgressionLabel,
   getProgressionMode,
+  isNewMasterGrant,
 } from './progressionGrants';
 
 const combatente = (nex: number, extra: Record<string, unknown> = {}) => ({
@@ -206,4 +207,36 @@ test('liberação de outro modo não vale', () => {
     grant: g,
   });
   assert.equal(v.kind, 'reject');
+});
+
+test('modo Nível: NEX subindo sem campo level (ex.: Chef +3%) não conta como subida de nível', () => {
+  const rules = { separateNexAndLevel: true };
+  const grant = { remaining: 1, cap: 5, grantedAt: '' };
+  // Ficha sem "level": o nível é deduzido do NEX (13% → 2, 16% → 3)
+  const v = evaluateProgressionSave({
+    prevSheet: combatente(13),
+    nextSheet: combatente(16),
+    seriesRules: rules,
+    grant: null,
+  });
+  assert.equal(v.kind, 'unchanged');
+  assert.equal(detectProgressionStep(combatente(13), combatente(16), rules), null);
+  // O assistente sempre grava "level": essa subida vale
+  const up = evaluateProgressionSave({
+    prevSheet: combatente(13),
+    nextSheet: combatente(13, { level: 3 }),
+    seriesRules: rules,
+    grant,
+  });
+  assert.equal(up.kind, 'consume');
+});
+
+test('isNewMasterGrant: só liberação nova do mestre gera aviso', () => {
+  const g = { remaining: 2, cap: 25, grantedAt: 'T1' };
+  assert.equal(isNewMasterGrant(null, g), true);
+  assert.equal(isNewMasterGrant(g, { ...g, remaining: 1 }), false); // jogador gastou
+  assert.equal(isNewMasterGrant({ ...g, remaining: 1 }, g), false); // desfazer devolveu
+  assert.equal(isNewMasterGrant(null, { ...g, source: 'refund' as const }), false); // desfazer recriou
+  assert.equal(isNewMasterGrant(g, { ...g, grantedAt: 'T2' }), true); // mestre liberou de novo
+  assert.equal(isNewMasterGrant(g, null), false);
 });

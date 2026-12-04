@@ -136,6 +136,8 @@ import {
   getProgressionLabel,
   canUseProgressionGrant,
   getNextProgressionValue,
+  isNewMasterGrant,
+  type ProgressionGrant,
   getPatentEvolutionTier,
   getPatentMaxRitualCircle,
 } from '@totalrpg/shared';
@@ -1320,21 +1322,23 @@ export function SheetContainer({
     };
   }, []);
 
-  // Liberação de evolução pelo mestre: avisa o jogador quando ganha (ou aumenta) o saldo
+  // Liberação de evolução pelo mestre: avisa o jogador só quando o mestre libera (não ao gastar
+  // nem quando o desfazer devolve o saldo). A referência é por personagem.
   const myProgressionGrant = character?.campaign?.progressionGrants?.[character.id] ?? null;
-  const lastGrantRemainingRef = useRef<number | null>(null);
+  const lastGrantRef = useRef<{ characterId: string; grant: ProgressionGrant | null } | null>(null);
   useEffect(() => {
-    const remaining = myProgressionGrant?.remaining ?? 0;
-    const prev = lastGrantRemainingRef.current;
-    lastGrantRemainingRef.current = remaining;
-    if (prev === null || remaining <= prev || !character?.campaign) return;
-    if (character.campaign.dmId === currentUserId) return;
+    if (!character) return;
+    const prevEntry = lastGrantRef.current;
+    const prevGrant = prevEntry?.characterId === character.id ? prevEntry.grant : null;
+    lastGrantRef.current = { characterId: character.id, grant: myProgressionGrant };
+    if (!character.campaign || character.campaign.dmId === currentUserId) return;
+    if (!isNewMasterGrant(prevGrant, myProgressionGrant)) return;
     const mode = getProgressionMode(character.sheetData as any, character.campaign.seriesRules, true);
     showHoverToast(
-      `O Mestre liberou sua evolução: ${remaining}× até ${getProgressionLabel(myProgressionGrant!.cap, mode)}.`
+      `O Mestre liberou sua evolução: ${myProgressionGrant!.remaining}× até ${getProgressionLabel(myProgressionGrant!.cap, mode)}.`
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [myProgressionGrant?.remaining, myProgressionGrant?.cap]);
+  }, [character?.id, myProgressionGrant?.grantedAt, myProgressionGrant?.remaining, myProgressionGrant?.source]);
 
   if (isLoading) {
     return (
@@ -2046,7 +2050,8 @@ export function SheetContainer({
       alert(err.message);
       // Recusado pelo servidor (evolução sem liberação, ou ficha desatualizada depois de o Mestre
       // desfazer uma subida): volta para a ficha salva, senão todo save seguinte seria recusado de novo
-      if (err?.status === 403 || err?.status === 409) {
+      // (A trava geral do Mestre não recarrega: a ficha local fica como está, como antes.)
+      if (err?.code === 'PROGRESSION_DENIED' || err?.code === 'STALE_SHEET') {
         rejectedByServer = true;
         fetchCharacterById(target.id)
           .then((freshData) => {

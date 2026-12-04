@@ -27,6 +27,7 @@ export function readGrants(raw: unknown): ProgressionGrantsMap {
       cap: Math.max(0, Math.min(99, cap)),
       grantedAt: typeof g?.grantedAt === 'string' ? g.grantedAt : new Date().toISOString(),
       ...(PROGRESSION_MODES.includes(g?.mode) ? { mode: g.mode } : {}),
+      ...(g?.source === 'refund' ? { source: 'refund' as const } : {}),
     };
   }
   return out;
@@ -71,6 +72,8 @@ export function grantAfterRefund(current: ProgressionGrant | undefined, entry: P
     cap: Math.max(sameMode ? current!.cap : entry.to, entry.to),
     grantedAt: sameMode ? current!.grantedAt : new Date().toISOString(),
     mode: entry.mode,
+    // Devolução não é liberação nova: o jogador não recebe o aviso "O Mestre liberou"
+    ...(sameMode ? (current!.source ? { source: current!.source } : {}) : { source: 'refund' as const }),
   };
 }
 

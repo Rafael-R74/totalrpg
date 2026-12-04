@@ -194,13 +194,15 @@ charactersRouter.put('/:id', async (req: AuthenticatedRequest, res) => {
 
     // Se for o jogador editando, verifica se a Trava Mestra está ativa
     if (!isDM && existingChar.campaign?.lockAllSheets) {
-      return res.status(403).json({ error: 'O Mestre bloqueou temporariamente a edição das fichas.' });
+      return res
+        .status(403)
+        .json({ error: 'O Mestre bloqueou temporariamente a edição das fichas.', code: 'SHEETS_LOCKED' });
     }
 
     // Lê de novo dentro da transação: dois saves seguidos não gastam a mesma liberação duas vezes
     const txResult = await prisma.$transaction(async (tx) => {
       const fresh = await tx.character.findUnique({ where: { id }, include: { campaign: true } });
-      if (!fresh) return { ok: false as const, error: 'Personagem não encontrado.', status: 404 };
+      if (!fresh) return { ok: false as const, error: 'Personagem não encontrado.', status: 404, code: 'NOT_FOUND' };
 
       // Ficha aberta antes de o Mestre desfazer uma subida: o save traria a evolução de volta
       const storedRev = Number((fresh.sheetData as any)?.progressionRev ?? 0);
@@ -209,6 +211,7 @@ charactersRouter.put('/:id', async (req: AuthenticatedRequest, res) => {
           ok: false as const,
           error: 'O Mestre alterou a evolução desta ficha. Ela foi recarregada; refaça a última ação.',
           status: 409,
+          code: 'STALE_SHEET',
         };
       }
 
@@ -224,7 +227,9 @@ charactersRouter.put('/:id', async (req: AuthenticatedRequest, res) => {
               next: { sheetData: nextSheet, vitals: nextVitals },
             })
           : ({ kind: 'skip' } as const);
-      if (progression.kind === 'reject') return { ok: false as const, error: progression.reason, status: 403 };
+      if (progression.kind === 'reject') {
+        return { ok: false as const, error: progression.reason, status: 403, code: 'PROGRESSION_DENIED' };
+      }
 
       const saved = await tx.character.update({
         where: { id },
@@ -246,11 +251,11 @@ charactersRouter.put('/:id', async (req: AuthenticatedRequest, res) => {
           },
         });
       }
-      return { ok: true as const, saved, grants: progression.kind === 'record' && progression.grantsChanged ? progression.grants : null };
+      return { ok: true as const, saved, before: fresh, grants: progression.kind === 'record' && progression.grantsChanged ? progression.grants : null };
     });
 
     if (!txResult.ok) {
-      return res.status(txResult.status).json({ error: txResult.error });
+      return res.status(txResult.status).json({ error: txResult.error, code: txResult.code });
     }
     const updated = txResult.saved;
     if (txResult.grants && existingChar.campaignId) {
@@ -264,7 +269,8 @@ charactersRouter.put('/:id', async (req: AuthenticatedRequest, res) => {
       diffAndLogCharacterUpdate({
         io: req.app.get('io'),
         campaignId: existingChar.campaignId,
-        existingChar,
+        // A ficha relida na transação: dois saves seguidos não registram a mesma subida duas vezes
+        existingChar: txResult.before,
         updatedChar: updated,
         actorIsDM: Boolean(isDM && !isOwner),
       });

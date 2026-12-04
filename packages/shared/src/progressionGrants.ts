@@ -17,6 +17,14 @@ export interface ProgressionGrant {
   grantedAt: string;
   /** Modo em que a liberação foi dada; se a mesa mudar de modo, ela deixa de valer */
   mode?: ProgressionMode;
+  /** 'refund': recriada pelo desfazer (não é uma liberação nova do mestre) */
+  source?: 'refund';
+}
+
+/** A liberação mudou porque o mestre liberou (de novo), e não por gasto ou devolução: o jogador é avisado. */
+export function isNewMasterGrant(prev: ProgressionGrant | null | undefined, next: ProgressionGrant | null | undefined): boolean {
+  if (!next || next.remaining <= 0 || next.source === 'refund') return false;
+  return !prev || prev.grantedAt !== next.grantedAt;
 }
 
 /** Chave: characterId */
@@ -144,10 +152,20 @@ export function canUseProgressionGrant(grant: ProgressionGrant | null | undefine
   return next !== null && next <= grant.cap;
 }
 
+/**
+ * No modo Nível, uma ficha sem `level` deduz o nível do NEX: o NEX subir (exposição, Chef +3%)
+ * não é subida de nível. O assistente sempre grava `level`.
+ */
+function hasExplicitLevel(sheet: SheetLike): boolean {
+  const lv = Number(sheet?.level);
+  return Number.isFinite(lv) && lv >= 1;
+}
+
 /** A subida de exatamente um passo entre duas fichas (mesmo modo), ou null. Sempre em campanha. */
 export function detectProgressionStep(prevSheet: SheetLike, nextSheet: SheetLike, seriesRules: RulesLike): ProgressionStep | null {
   const mode = getProgressionMode(prevSheet, seriesRules, true);
   if (mode === 'none' || getProgressionMode(nextSheet, seriesRules, true) !== mode) return null;
+  if (mode === 'level' && !hasExplicitLevel(nextSheet)) return null;
   const from = getProgressionValue(prevSheet, mode, seriesRules, true);
   const to = getProgressionValue(nextSheet, mode, seriesRules, true);
   return to === getNextProgressionValue(from, mode) ? { mode, from, to } : null;
@@ -180,6 +198,7 @@ export function evaluateProgressionSave(args: {
     return { kind: 'reject', reason: 'Essa mudança de progressão precisa de liberação de edição de atributos pelo Mestre.' };
   }
   if (prevMode === 'none' || to <= from) return { kind: 'unchanged' };
+  if (prevMode === 'level' && !hasExplicitLevel(nextSheet)) return { kind: 'unchanged' };
 
   const step = detectProgressionStep(prevSheet, nextSheet, seriesRules);
   if (!step) return { kind: 'reject', reason: 'Só é possível subir um passo de progressão por vez.' };
