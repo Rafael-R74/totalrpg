@@ -28,16 +28,20 @@ export function FreeEditDialog({ open, onClose, campaignId, characters }: FreeEd
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
 
-  const inMode = state?.freeEditCharacterIds ?? [];
+  const inMode = useMemo(() => state?.freeEditCharacterIds ?? [], [state]);
   const outside = useMemo(() => characters.filter((c) => !inMode.includes(c.id)), [characters, inMode]);
   const active = characters.filter((c) => inMode.includes(c.id));
 
-  async function reload() {
+  async function reload(resetSelection = false) {
     try {
       const next = await fetchFreeEdit(campaignId);
       setState(next);
-      // Quem está fora vem todo marcado para entrar
-      setSelected(characters.filter((c) => !next.freeEditCharacterIds.includes(c.id)).map((c) => c.id));
+      // Ao abrir, quem está fora vem todo marcado; depois, só tira da seleção quem entrou no modo
+      setSelected((prev) =>
+        resetSelection
+          ? characters.filter((c) => !next.freeEditCharacterIds.includes(c.id)).map((c) => c.id)
+          : prev.filter((id) => !next.freeEditCharacterIds.includes(id))
+      );
     } catch (err: any) {
       setMessage({ tone: 'error', text: err.message });
     }
@@ -47,7 +51,7 @@ export function FreeEditDialog({ open, onClose, campaignId, characters }: FreeEd
     if (!open) return;
     setMessage(null);
     setDecisions({});
-    reload();
+    reload(true);
     const onChange = () => reload();
     window.addEventListener('totalrpg:free-edit', onChange);
     return () => window.removeEventListener('totalrpg:free-edit', onChange);
@@ -61,8 +65,7 @@ export function FreeEditDialog({ open, onClose, campaignId, characters }: FreeEd
     setBusy(true);
     setMessage(null);
     try {
-      const next = await startFreeEdit(campaignId, selected);
-      setState((prev) => ({ ...prev, ...next }));
+      await startFreeEdit(campaignId, selected);
       await reload();
       setMessage({
         tone: 'ok',

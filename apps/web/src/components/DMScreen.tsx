@@ -542,6 +542,23 @@ export function DMScreen({
     };
   }, [campaignId]);
 
+  // Modo de edição livre iniciado ou encerrado: recarrega já, sem a janela de patches ao vivo. Uma ficha
+  // antiga no escudo (ex.: entregar item do baú) gravaria o estado de teste por cima da restauração.
+  useEffect(() => {
+    function onFreeEdit(e: Event) {
+      const detail = (e as CustomEvent).detail;
+      if (detail?.campaignId !== campaignId) return;
+      if (reloadDebounceTimerRef.current) clearTimeout(reloadDebounceTimerRef.current);
+      reloadDebounceTimerRef.current = setTimeout(() => {
+        reloadDebounceTimerRef.current = null;
+        loadScreenData(true);
+      }, 180);
+    }
+    window.addEventListener('totalrpg:free-edit', onFreeEdit);
+    return () => window.removeEventListener('totalrpg:free-edit', onFreeEdit);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [campaignId]);
+
   useEffect(() => {
     if (!lastUpdatedCharSignal) return;
     const now = Date.now();

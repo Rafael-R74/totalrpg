@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import {
   buildFreeEditRestore,
   readFreeEditIds,
@@ -68,7 +68,9 @@ export async function endFreeEdit(tx: Tx, campaignId: string, decisions: Record<
     if (!ids.includes(id)) continue;
     const snap = snapshots[id];
     const character = await tx.character.findUnique({ where: { id } });
-    if (snap && character && decision === 'restore') {
+    // Só restaura quem ainda está nesta mesa: a cópia nunca sobrescreve um personagem que foi para outra
+    const stillHere = character?.campaignId === campaignId;
+    if (snap && character && stillHere && decision === 'restore') {
       const data = buildFreeEditRestore(snap, character.sheetData);
       await tx.character.update({
         where: { id },
@@ -82,7 +84,7 @@ export async function endFreeEdit(tx: Tx, campaignId: string, decisions: Record<
         },
       });
       restored.push({ id, name: data.name });
-    } else if (character) {
+    } else if (character && stillHere) {
       kept.push({ id, name: character.name });
     }
     delete snapshots[id];
@@ -109,4 +111,25 @@ export async function restoreAllFreeEdit(tx: Tx, campaignId: string) {
     Object.fromEntries(ids.map((id) => [id, 'restore' as const]))
   );
   return result?.restored ?? [];
+}
+
+/**
+ * O personagem vai sair da mesa atual (para o Cofre ou outra mesa): se estiver no modo de edição livre
+ * dela, a ficha volta à cópia antes. Devolve a mesa e a lista nova, ou null se nada mudou.
+ */
+export async function leaveFreeEditBeforeMove(
+  db: Tx | PrismaClient,
+  characterId: string,
+  targetCampaignId: string | null
+) {
+  const run = async (tx: Tx) => {
+    const character = await tx.character.findUnique({ where: { id: characterId }, select: { campaignId: true } });
+    const fromId = character?.campaignId;
+    if (!fromId || fromId === targetCampaignId) return null;
+    const campaign = await tx.campaign.findUnique({ where: { id: fromId }, select: { freeEditCharacterIds: true } });
+    if (!readFreeEditIds(campaign?.freeEditCharacterIds).includes(characterId)) return null;
+    const ended = await endFreeEdit(tx, fromId, { [characterId]: 'restore' });
+    return ended ? { campaignId: fromId, ids: ended.ids } : null;
+  };
+  return '$transaction' in db ? (db as PrismaClient).$transaction(run) : run(db as Tx);
 }

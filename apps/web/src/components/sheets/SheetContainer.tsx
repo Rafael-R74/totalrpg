@@ -1005,6 +1005,7 @@ export function SheetContainer({
     }
   }, [externalHorrorScene]);
 
+  const wasInFreeEditRef = useRef(false);
   useEffect(() => {
     if (!externalPermissions) return;
     setCharacter((prev) => {
@@ -1017,9 +1018,20 @@ export function SheetContainer({
         },
       };
     });
-    const inFreeEdit = Array.isArray(externalPermissions.freeEditCharacterIds)
-      ? externalPermissions.freeEditCharacterIds.includes(characterId)
-      : false;
+    const hasFreeEditList = Array.isArray(externalPermissions.freeEditCharacterIds);
+    const inFreeEdit = hasFreeEditList ? externalPermissions.freeEditCharacterIds!.includes(characterId) : false;
+    // Saiu do modo de edição livre: busca a ficha restaurada (não espera o character:updated, que um save em
+    // andamento pode ter adiado)
+    if (hasFreeEditList && wasInFreeEditRef.current && !inFreeEdit) {
+      setIsEditMode(false);
+      fetchCharacterById(characterId)
+        .then((freshData) => {
+          latestCharacterRef.current = freshData;
+          setCharacter(freshData);
+        })
+        .catch((e) => console.error(e));
+    }
+    if (hasFreeEditList) wasInFreeEditRef.current = inFreeEdit;
     if (externalPermissions.lockAllSheets && !inFreeEdit) {
       setIsEditMode(false);
     }
@@ -1381,6 +1393,7 @@ export function SheetContainer({
     !isFreeVault && Array.isArray((campaign as any)?.freeEditCharacterIds)
       ? ((campaign as any).freeEditCharacterIds as string[]).includes(character.id)
       : false;
+  wasInFreeEditRef.current = wasInFreeEditRef.current || isInFreeEdit;
   const isLockedByMaster = !isFreeVault && !isDM && !isInFreeEdit && Boolean(campaign?.lockAllSheets);
   const canEditVitals = isFreeVault || isDM || isInFreeEdit || (!isLockedByMaster && Boolean(campaign?.allowEditVitals));
   const canEditAttributes =

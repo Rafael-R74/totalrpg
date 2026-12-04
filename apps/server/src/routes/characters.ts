@@ -193,6 +193,18 @@ charactersRouter.put('/:id', async (req: AuthenticatedRequest, res) => {
       return res.status(403).json({ error: 'Sem permissão para editar esta ficha.' });
     }
 
+    // Ficha aberta antes de o Mestre desfazer uma subida ou encerrar o modo de edição livre: recusa antes
+    // da trava, para o jogador recarregar a ficha certa em vez de ficar com o estado antigo na tela
+    if (
+      sheetData !== undefined &&
+      Number(sheetData?.progressionRev ?? 0) < Number((existingChar.sheetData as any)?.progressionRev ?? 0)
+    ) {
+      return res.status(409).json({
+        error: 'O Mestre alterou esta ficha (evolução desfeita ou fim do modo de edição livre). Ela foi recarregada; refaça a última ação.',
+        code: 'STALE_SHEET',
+      });
+    }
+
     // Modo de edição livre: o jogador edita tudo; a ficha volta à cópia quando o mestre encerrar
     const inFreeEdit = readFreeEditIds(existingChar.campaign?.freeEditCharacterIds).includes(id);
 
@@ -213,7 +225,7 @@ charactersRouter.put('/:id', async (req: AuthenticatedRequest, res) => {
       if (sheetData !== undefined && Number(sheetData?.progressionRev ?? 0) < storedRev) {
         return {
           ok: false as const,
-          error: 'O Mestre alterou a evolução desta ficha. Ela foi recarregada; refaça a última ação.',
+          error: 'O Mestre alterou esta ficha (evolução desfeita ou fim do modo de edição livre). Ela foi recarregada; refaça a última ação.',
           status: 409,
           code: 'STALE_SHEET',
         };

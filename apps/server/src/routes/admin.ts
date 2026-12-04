@@ -1,4 +1,5 @@
 import { Router, Response, NextFunction } from 'express';
+import { restoreAllFreeEdit } from '../freeEditService';
 import fs from 'node:fs';
 import path from 'node:path';
 import bcrypt from 'bcryptjs';
@@ -780,6 +781,10 @@ adminRouter.delete('/users/:id', async (req: AuthenticatedRequest, res) => {
       select: { id: true },
     });
     const dmCampaignIds = dmCampaigns.map((c) => c.id);
+    // Fichas de terceiros no modo de edição livre voltam à cópia antes de irem para o Cofre
+    for (const campaignId of dmCampaignIds) {
+      await prisma.$transaction((tx) => restoreAllFreeEdit(tx, campaignId));
+    }
 
     await prisma.$transaction([
       ...(dmCampaignIds.length > 0
@@ -924,6 +929,9 @@ adminRouter.delete('/campaigns/:id', async (req: AuthenticatedRequest, res) => {
     if (!existing) {
       return res.status(404).json({ error: 'Campanha não encontrada.' });
     }
+
+    // Fichas no modo de edição livre voltam à cópia antes de irem para o Cofre
+    await prisma.$transaction((tx) => restoreAllFreeEdit(tx, campaignId));
 
     await prisma.$transaction([
       prisma.character.updateMany({

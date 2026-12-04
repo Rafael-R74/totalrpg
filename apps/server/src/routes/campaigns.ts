@@ -23,6 +23,7 @@ import {
 } from '../progressionService';
 import {
   endFreeEdit,
+  leaveFreeEditBeforeMove,
   readFreeEditIds,
   readFreeEditSnapshots,
   restoreAllFreeEdit,
@@ -348,6 +349,15 @@ campaignsRouter.post('/invites/:inviteId/accept', async (req: AuthenticatedReque
       return res.status(400).json({ error: sourceCheck.errorMessage });
     }
 
+    // Se o personagem estava no modo de edição livre de outra mesa, a ficha volta à cópia antes de mudar
+    const leftFreeEdit = await leaveFreeEditBeforeMove(prisma, characterId, invite.campaignId);
+    if (leftFreeEdit) {
+      req.app.get('io')?.to(leftFreeEdit.campaignId).emit('campaign:freeEditUpdated', {
+        campaignId: leftFreeEdit.campaignId,
+        freeEditCharacterIds: leftFreeEdit.ids,
+      });
+    }
+
     // Executa o vínculo do personagem e a confirmação do convite em uma única transação
     await prisma.$transaction([
       prisma.character.update({
@@ -479,6 +489,14 @@ campaignsRouter.post('/join-code', async (req: AuthenticatedRequest, res) => {
     );
     if (!sourceCheck.ok) {
       return res.status(400).json({ error: sourceCheck.errorMessage });
+    }
+
+    const leftFreeEdit = await leaveFreeEditBeforeMove(prisma, characterId, campaign.id);
+    if (leftFreeEdit) {
+      req.app.get('io')?.to(leftFreeEdit.campaignId).emit('campaign:freeEditUpdated', {
+        campaignId: leftFreeEdit.campaignId,
+        freeEditCharacterIds: leftFreeEdit.ids,
+      });
     }
 
     await prisma.character.update({
@@ -915,8 +933,19 @@ campaignsRouter.get('/:campaignId/free-edit', async (req: AuthenticatedRequest, 
     if (!campaign || campaign.dmId !== req.userId) {
       return res.status(403).json({ error: 'Apenas o Mestre pode ver o modo de edição livre.' });
     }
-    const snapshots = readFreeEditSnapshots(campaign.freeEditSnapshots);
-    const ids = readFreeEditIds(campaign.freeEditCharacterIds);
+    let snapshots = readFreeEditSnapshots(campaign.freeEditSnapshots);
+    let ids = readFreeEditIds(campaign.freeEditCharacterIds);
+    // Personagem que saiu da mesa por outro caminho (ex.: excluído pelo admin) não fica preso no modo
+    const members = await prisma.character.findMany({ where: { campaignId: campaign.id }, select: { id: true } });
+    const memberIds = new Set(members.map((m) => m.id));
+    const orphans = ids.filter((id) => !memberIds.has(id));
+    if (orphans.length) {
+      const pruned = await prisma.$transaction((tx) =>
+        endFreeEdit(tx, campaign.id, Object.fromEntries(orphans.map((id) => [id, 'keep' as const])))
+      );
+      ids = pruned?.ids ?? ids.filter((id) => memberIds.has(id));
+      snapshots = Object.fromEntries(Object.entries(snapshots).filter(([id]) => ids.includes(id)));
+    }
     return res.json({
       freeEditCharacterIds: ids,
       takenAt: Object.fromEntries(ids.map((id) => [id, snapshots[id]?.takenAt ?? null])),
@@ -1321,22 +1350,52 @@ campaignsRouter.post('/:campaignId/transfer-item', async (req: AuthenticatedRequ
         : receiverAttacks;
 
     // 3. Executa a gravação nos dois personagens em uma única transação atômica no SQLite
-    const [updatedSender] = await prisma.$transaction([
-      prisma.character.update({
+    // Relê dentro da transação: o modo de edição livre ou as mochilas podem ter mudado desde a leitura
+    const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    const written = await prisma.$transaction(async (tx) => {
+      const [freshCampaign, freshSender, freshReceiver] = await Promise.all([
+        tx.campaign.findUnique({ where: { id: campaignId }, select: { freeEditCharacterIds: true } }),
+        tx.character.findUnique({ where: { id: senderChar.id } }),
+        tx.character.findUnique({ where: { id: receiverChar.id } }),
+      ]);
+      const freshRule = freeEditTransferRule(
+        readFreeEditIds(freshCampaign?.freeEditCharacterIds),
+        fromCharacterId,
+        toCharacterId
+      );
+      if (
+        freshRule !== transferRule ||
+        !freshSender ||
+        !freshReceiver ||
+        freshSender.campaignId !== campaignId ||
+        freshReceiver.campaignId !== campaignId ||
+        !sameJson(freshSender.inventory, senderChar.inventory) ||
+        !sameJson(freshSender.attacks, senderChar.attacks) ||
+        !sameJson(freshReceiver.inventory, receiverChar.inventory) ||
+        !sameJson(freshReceiver.attacks, receiverChar.attacks)
+      ) {
+        return null;
+      }
+      const sender = await tx.character.update({
         where: { id: senderChar.id },
         data: {
           inventory: nextSenderInventory as Prisma.InputJsonValue,
           attacks: nextSenderAttacks as Prisma.InputJsonValue,
         },
-      }),
-      prisma.character.update({
+      });
+      await tx.character.update({
         where: { id: receiverChar.id },
         data: {
           inventory: nextReceiverInventory as Prisma.InputJsonValue,
           attacks: nextReceiverAttacks as Prisma.InputJsonValue,
         },
-      }),
-    ]);
+      });
+      return sender;
+    });
+    if (!written) {
+      return res.status(409).json({ error: 'As fichas mudaram durante a troca. Tente de novo.' });
+    }
+    const updatedSender = written;
 
     recordCampaignActivity(req.app.get('io'), {
       campaignId,
@@ -1370,7 +1429,11 @@ campaignsRouter.post('/:campaignId/apply-scene-effect', async (req: Authenticate
       return res.status(400).json({ error: 'Parâmetros inválidos para aplicar efeito de cena.' });
     }
 
-    const characters = await prisma.character.findMany({
+    const effectIdToTarget = removeEffectId || effect?.id;
+
+    // Lê e grava na mesma transação: uma restauração do modo de edição livre no meio não é sobrescrita
+    const { characters, updatedIds } = await prisma.$transaction(async (tx) => {
+    const characters = await tx.character.findMany({
       where: {
         id: { in: targetCharacterIds },
         campaignId,
@@ -1382,13 +1445,8 @@ campaignsRouter.post('/:campaignId/apply-scene-effect', async (req: Authenticate
       },
     });
 
-    if (characters.length === 0) {
-      return res.status(404).json({ error: 'Nenhum personagem válido encontrado na campanha.' });
-    }
-
-    const effectIdToTarget = removeEffectId || effect?.id;
-
-    const updates = characters.map(async (char) => {
+    const updatedIds: string[] = [];
+    for (const char of characters) {
       const rawSheet = (char.sheetData || {}) as Record<string, any>;
       const currentEffects: SceneEffect[] = Array.isArray(rawSheet.sceneEffects)
         ? rawSheet.sceneEffects
@@ -1405,15 +1463,19 @@ campaignsRouter.post('/:campaignId/apply-scene-effect', async (req: Authenticate
         sceneEffects: nextEffects,
       };
 
-      await prisma.character.update({
+      await tx.character.update({
         where: { id: char.id },
         data: { sheetData: nextSheetData as any },
       });
 
-      return char.id;
+      updatedIds.push(char.id);
+    }
+    return { characters, updatedIds };
     });
 
-    const updatedIds = await Promise.all(updates);
+    if (characters.length === 0) {
+      return res.status(404).json({ error: 'Nenhum personagem válido encontrado na campanha.' });
+    }
 
     const io = req.app.get('io');
     if (io) {
@@ -1480,14 +1542,21 @@ campaignsRouter.put('/:campaignId/remove-character/:characterId', async (req: Au
 
     // No modo de edição livre, a ficha volta à cópia antes de sair da mesa
     const leftFreeEdit = await prisma.$transaction(async (tx) => {
-      const ended = await endFreeEdit(tx, campaignId, { [characterId]: 'restore' });
+      const ended = await leaveFreeEditBeforeMove(tx, characterId, null);
       await tx.character.update({ where: { id: characterId }, data: { campaignId: null } });
       return ended;
     });
-    if (leftFreeEdit && leftFreeEdit.restored.length) {
-      req.app.get('io')?.to(campaignId).emit('campaign:freeEditUpdated', {
+    if (leftFreeEdit) {
+      const io = req.app.get('io');
+      io?.to(campaignId).emit('campaign:freeEditUpdated', { campaignId, freeEditCharacterIds: leftFreeEdit.ids });
+      io?.to(campaignId).emit('character:updated', { characterId });
+      recordCampaignActivity(io, {
         campaignId,
-        freeEditCharacterIds: leftFreeEdit.ids,
+        characterId,
+        characterName: character.name,
+        category: 'system',
+        summary: 'Saiu do modo de edição livre ao deixar a mesa: ficha restaurada',
+        tone: 'info',
       });
     }
     // Liberação e histórico de subidas não seguem o personagem para fora da mesa

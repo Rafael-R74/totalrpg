@@ -309,7 +309,8 @@ export default function App() {
     });
 
     socket.on('campaign:permissionsUpdated', (perms) => {
-      setLivePermissions(perms);
+      // Mescla: liberações e o modo de edição livre chegam por eventos próprios e não podem se perder
+      setLivePermissions((prev) => ({ ...(prev ?? {}), ...perms }) as SheetPermissions);
     });
 
     // Liberação de evolução pelo mestre: a ficha recebe pelo merge nas permissões; o escudo ouve o evento da janela
