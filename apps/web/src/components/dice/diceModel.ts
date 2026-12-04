@@ -1,4 +1,6 @@
-import { isOrdemPenaltyFormula, type DiceRollResult } from '@totalrpg/shared';
+import type { DiceRollResult } from '@totalrpg/shared';
+// Import direto do módulo (sem o barril do shared) para não levar os dados do sistema ao bundle da landing.
+import { isOrdemPenaltyFormula } from '@totalrpg/shared/src/ordemDiceFormula';
 
 /** Faces suportadas pelo tabuleiro 3D */
 export const SUPPORTED_SIDES = [4, 6, 8, 10, 12, 20] as const;

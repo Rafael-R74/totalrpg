@@ -338,7 +338,5 @@ export function formatOrdemDiceLabel(count: number, withPositiveHint = false): s
   return `${Math.trunc(count)}d20${withPositiveHint ? ' (maior)' : ''}`;
 }
 
-/** Identifica se uma fórmula de rolagem aplica penalidade de dados de Ordem ("Xd20 (menor)"). */
-export function isOrdemPenaltyFormula(formula?: string | null): boolean {
-  return Boolean(formula && formula.includes('(menor)'));
-}
+// Vive num módulo próprio, sem dependências, para a landing importar sem arrastar os dados do sistema.
+export { isOrdemPenaltyFormula } from './ordemDiceFormula';

@@ -1,13 +1,6 @@
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
-import { AuthScreen } from './components/AuthScreen';
 import { LandingPage } from './components/LandingPage';
-import { Dashboard, DashboardTabId } from './components/Dashboard';
-import { SheetContainer } from './components/sheets/SheetContainer';
-import { DMScreen } from './components/DMScreen';
-import { DiceRollModal } from './components/DiceRollModal';
-import { LootReceivedModal } from './components/LootReceivedModal';
-import { FloatingPostItsLayer } from './components/dm/NotesAndPostItsManager';
-import { AppHeader } from './components/AppHeader';
+import type { DashboardTabId } from './components/Dashboard';
 import { Dialog } from './components/ui/Dialog';
 import { preloadDiceScene } from './components/dice/DiceStage';
 
@@ -15,7 +8,6 @@ import { preloadDiceScene } from './components/dice/DiceStage';
 const diceLabModules = import.meta.glob<{ DiceLab: React.ComponentType }>('./components/dice/DiceLab.tsx');
 const diceLabLoader = Object.values(diceLabModules)[0];
 const DiceLab = diceLabLoader ? lazy(() => diceLabLoader().then((m) => ({ default: m.DiceLab }))) : null;
-import { UserSettingsPanel } from './components/UserSettingsPanel';
 import { ThemeProvider, useTheme } from './theme/themeEngine';
 import {
   AuthResponse,
@@ -24,7 +16,6 @@ import {
   fetchPlatformStatus,
 } from './services/api';
 import { io, Socket } from 'socket.io-client';
-import { SecondMonitorScreen } from './components/SecondMonitorScreen';
 import {
   SystemId,
   DiceRollResult,
@@ -38,8 +29,6 @@ import {
   PreparedAttack,
   ServerToClientEvents,
   ClientToServerEvents,
-  isOrdemPenaltyFormula,
-  applyContentPack,
   SessionActivityLogEntry,
   CharacterLivePatch,
   HorrorSceneState,
@@ -47,6 +36,26 @@ import {
   PublicPlatformStatus,
 } from '@totalrpg/shared';
 import { BACKEND_ORIGIN } from './config';
+import { lazyNamed } from './lazyNamed';
+import { isOrdemPenaltyFormula } from '@totalrpg/shared/src/ordemDiceFormula';
+
+// Só a landing entra no bundle inicial. O resto do app é baixado sob demanda,
+// para o visitante anônimo não pagar pelo app inteiro.
+const AuthScreen = lazyNamed(() => import('./components/AuthScreen'), 'AuthScreen');
+const Dashboard = lazyNamed(() => import('./components/Dashboard'), 'Dashboard');
+const SheetContainer = lazyNamed(() => import('./components/sheets/SheetContainer'), 'SheetContainer');
+const DMScreen = lazyNamed(() => import('./components/DMScreen'), 'DMScreen');
+const DiceRollModal = lazyNamed(() => import('./components/DiceRollModal'), 'DiceRollModal');
+const LootReceivedModal = lazyNamed(() => import('./components/LootReceivedModal'), 'LootReceivedModal');
+const FloatingPostItsLayer = lazyNamed(
+  () => import('./components/dm/NotesAndPostItsManager'),
+  'FloatingPostItsLayer'
+);
+const AppHeader = lazyNamed(() => import('./components/AppHeader'), 'AppHeader');
+const UserSettingsPanel = lazyNamed(() => import('./components/UserSettingsPanel'), 'UserSettingsPanel');
+const SecondMonitorScreen = lazyNamed(() => import('./components/SecondMonitorScreen'), 'SecondMonitorScreen');
+
+const screenFallback = <div className="min-h-screen bg-zinc-950" aria-busy="true" />;
 
 const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(BACKEND_ORIGIN, {
   // No socket.io-client v4, `auth` em forma de função recebe um callback e PRECISA chamá-lo.
@@ -224,9 +233,13 @@ export default function App() {
     if (!currentUser?.id) return;
     let active = true;
     fetchContentPack()
-      .then((res) => {
+      .then(async (res) => {
         if (!active) return;
         if (res.loaded && res.pack) {
+          // Import dinâmico: o applyContentPack arrasta os dados de bestiário e compêndio,
+          // que não devem entrar no bundle inicial da landing.
+          const { applyContentPack } = await import('@totalrpg/shared/src/contentPack');
+          if (!active) return;
           applyContentPack(res.pack);
           setContentPackVersion((v) => v + 1);
         }
@@ -567,10 +580,12 @@ export default function App() {
           contextLabel={`Mesa ${monitorCampaignId.slice(0, 8)}`}
           userKey={currentUser?.id}
         />
-        <SecondMonitorScreen
-          campaignId={monitorCampaignId}
-          preview={new URLSearchParams(window.location.search).get('preview') === '1'}
-        />
+        <Suspense fallback={screenFallback}>
+          <SecondMonitorScreen
+            campaignId={monitorCampaignId}
+            preview={new URLSearchParams(window.location.search).get('preview') === '1'}
+          />
+        </Suspense>
       </ThemeProvider>
     );
   }
@@ -584,15 +599,17 @@ export default function App() {
           userKey="guest"
         />
         {dedicatedAuthMode ? (
-          <AuthScreen
-            initialMode={dedicatedAuthMode}
-            platformStatus={platformStatus}
-            onBackToLanding={() => setDedicatedAuthMode(null)}
-            onLoginSuccess={(authData: AuthResponse) => {
-              setDedicatedAuthMode(null);
-              setCurrentUser(authData.user);
-            }}
-          />
+          <Suspense fallback={screenFallback}>
+            <AuthScreen
+              initialMode={dedicatedAuthMode}
+              platformStatus={platformStatus}
+              onBackToLanding={() => setDedicatedAuthMode(null)}
+              onLoginSuccess={(authData: AuthResponse) => {
+                setDedicatedAuthMode(null);
+                setCurrentUser(authData.user);
+              }}
+            />
+          </Suspense>
         ) : (
           <LandingPage
             onOpenDedicatedAuth={(mode) => setDedicatedAuthMode(mode)}
@@ -626,6 +643,7 @@ export default function App() {
         contextLabel={activePresenceContext}
         userKey={currentUser.id}
       />
+      <Suspense fallback={screenFallback}>
       <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
         <Dialog
           open={isQuickSettingsOpen}
@@ -1043,6 +1061,8 @@ export default function App() {
           </div>
         )}
 
+      {/* Suspense interno: ao trocar de visão, o cabeçalho fica na tela enquanto o chunk carrega. */}
+      <Suspense fallback={<div className="flex-1" aria-busy="true" />}>
       {/* VISÃO 1: Ficha Completa Aberta */}
       {openedCharacter ? (
         <SheetContainer
@@ -1229,8 +1249,10 @@ export default function App() {
           }
         />
       )}
+      </Suspense>
       </main>
       </div>
+      </Suspense>
     </ThemeProvider>
   );
 }

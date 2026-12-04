@@ -1,6 +1,7 @@
 import http from 'node:http';
 import express from 'express';
 import cors from 'cors';
+import compression from 'compression';
 import { Server } from 'socket.io';
 import {
   ClientToServerEvents,
@@ -51,6 +52,8 @@ app.set('trust proxy', 1);
 
 const corsOrigin = getCorsOrigin();
 app.use(cors({ origin: corsOrigin }));
+// Comprime as respostas HTTP (bundle do frontend, JSON da API). O Socket.IO cuida do próprio tráfego.
+app.use(compression());
 app.use(express.json({ limit: '25mb' }));
 
 // Garante pasta de uploads e serve os arquivos de imagem enviados pelos usuários
@@ -73,6 +76,17 @@ app.get('/api/health', (_req, res) => {
 // Em produção, o próprio Express serve o bundle estático do frontend (apps/web/dist)
 const webDistDir = getWebDistDir();
 if (webDistDir) {
+  // Os arquivos de /assets têm hash no nome: ficam em cache por um ano sem revalidar.
+  // fallthrough: false faz um chunk inexistente dar 404, em vez de cair no index.html.
+  app.use(
+    '/assets',
+    express.static(path.join(webDistDir, 'assets'), {
+      immutable: true,
+      maxAge: '1y',
+      fallthrough: false,
+    })
+  );
+  // index.html e os demais arquivos da raiz sempre revalidam, para pegar um deploy novo.
   app.use(express.static(webDistDir));
   app.use((req, res, next) => {
     if (
