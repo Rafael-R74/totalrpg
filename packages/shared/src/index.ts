@@ -25,6 +25,7 @@ export * from './sahSeriesRulesE3';
 export * from './sahPatentEvolution';
 export * from './progressionGrants';
 export * from './freeEdit';
+export * from './assistantSteps';
 // Sistemas de RPG suportados
 export type SystemId = 'tormenta20' | 'ordem-paranormal' | 'duna';
 

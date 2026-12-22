@@ -136,6 +136,8 @@ import {
   getProgressionLabel,
   canUseProgressionGrant,
   getNextProgressionValue,
+  attributesThatCanIncrease,
+  type AttrKey,
   isNewMasterGrant,
   type ProgressionGrant,
   getPatentEvolutionTier,
@@ -708,8 +710,8 @@ export function SheetContainer({
   // Dentro de "Poder de classe": poderes da classe ou gerais (SaH p. 33, ocupam a mesma escolha)
   const [evoPowerGroup, setEvoPowerGroup] = useState<'class' | 'general'>('class');
   const [evoPowerElementFilter, setEvoPowerElementFilter] = useState<string>('ALL');
-  const [evoAttrKey, setEvoAttrKey] = useState<'agi' | 'for' | 'int' | 'pre' | 'vig'>('agi');
-  const [evoAffinity, setEvoAffinity] = useState<string>('Sangue');
+  const [evoAttrKey, setEvoAttrKey] = useState<AttrKey | null>(null);
+  const [evoAffinity, setEvoAffinity] = useState<string>('');
   const [evoUpgradeSkills, setEvoUpgradeSkills] = useState<string[]>([]);
   const [evoNewRitualId, setEvoNewRitualId] = useState<string>('');
   const [evoRitualSearch, setEvoRitualSearch] = useState<string>('');
@@ -5064,14 +5066,11 @@ export function SheetContainer({
     setEvoSkillTrainingPowerIds([]);
     setEvoPowerSearch('');
     setEvoPowerElementFilter('ALL');
-    setEvoAttrKey(
-      (['agi', 'for', 'int', 'pre', 'vig'] as const).find(
-        (k) => !isAttrBlockedByAge(k) && Number(rawSheet.attributes?.[k] ?? 1) < ageAttrCap(k, 5)
-      ) || 'agi'
-    );
+    // Sem escolha pré-marcada: o jogador precisa decidir o atributo e a afinidade
+    setEvoAttrKey(null);
     // Monstruoso (SaH): a afinidade precisa ser o elemento escolhido na trilha
     const monstroEl = characterAbilities.find((a) => a.id === 'trail-monstruoso-10')?.chosenElement;
-    setEvoAffinity(monstroEl || rawSheet.affinity || 'Sangue');
+    setEvoAffinity(monstroEl || rawSheet.affinity || '');
     setEvoUpgradeSkills([]);
     setEvoNewRitualId('');
     setEvoRitualSearch('');
@@ -5081,6 +5080,16 @@ export function SheetContainer({
     setEvoExtraPowerRitualId('');
     setEvoExpansaoPowerId('');
     setIsNexEvolutionOpen(true);
+  }
+
+  /** Vazia quando nada pode subir (tudo no limite ou travado pela idade): a evolução segue sem aumento. */
+  function getEvoIncreasableAttributes(): AttrKey[] {
+    const val = (k: AttrKey) => Number(rawSheet.attributes?.[k] ?? 1);
+    return attributesThatCanIncrease(
+      { agi: val('agi'), for: val('for'), int: val('int'), pre: val('pre'), vig: val('vig') },
+      (k) => ageAttrCap(k, 5),
+      isAttrBlockedByAge
+    );
   }
 
   function getNexEvolutionMissingSteps(
@@ -5163,9 +5172,9 @@ export function SheetContainer({
     }
 
     if (milestoneObj?.grantsAttributeIncrease) {
-      const currVal = Number(rawSheet.attributes?.[evoAttrKey] ?? 1);
-      if (currVal >= ageAttrCap(evoAttrKey, 5) || isAttrBlockedByAge(evoAttrKey)) {
-        missing.push('Selecionar um atributo que ainda possa aumentar');
+      const canIncrease = getEvoIncreasableAttributes();
+      if (canIncrease.length > 0 && !(evoAttrKey && canIncrease.includes(evoAttrKey))) {
+        missing.push('Escolher o atributo que vai aumentar');
       }
     }
 
@@ -5250,7 +5259,7 @@ export function SheetContainer({
       vig: Number(rawSheet.attributes?.vig ?? 1),
     };
 
-    if (milestone?.grantsAttributeIncrease) {
+    if (milestone?.grantsAttributeIncrease && evoAttrKey) {
       nextAttributes[evoAttrKey] = Math.min(ageAttrCap(evoAttrKey, 5), nextAttributes[evoAttrKey] + 1);
     }
 
