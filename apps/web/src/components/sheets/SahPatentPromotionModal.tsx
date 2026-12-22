@@ -109,7 +109,7 @@ export function SahPatentPromotionModal({
   const [powerSearch, setPowerSearch] = useState('');
   const [powerSourceFilter, setPowerSourceFilter] = useState<string[]>([]);
   const [chosenTrailId, setChosenTrailId] = useState<string>(sheet.trail || '');
-  const [monstruosoElement, setMonstruosoElement] = useState<OrdemElement>('Sangue');
+  const [monstruosoElement, setMonstruosoElement] = useState<OrdemElement | null>(null);
   const [eliteTrailChoice, setEliteTrailChoice] = useState<65 | 99>(
     sheet.eliteTrailPowerNex === 99 ? 99 : 65
   );
@@ -131,7 +131,7 @@ export function SahPatentPromotionModal({
     setPowerSearch('');
     setPowerSourceFilter([]);
     setChosenTrailId(sheet.trail || '');
-    setMonstruosoElement('Sangue');
+    setMonstruosoElement(null);
     setEliteTrailChoice(sheet.eliteTrailPowerNex === 99 ? 99 : 65);
     setUpgradedSkillIds([]);
     setChosenRitualIds([]);
@@ -144,7 +144,7 @@ export function SahPatentPromotionModal({
   // O aviso some quando o jogador mexe em alguma escolha
   useEffect(() => {
     setErrorMsg('');
-  }, [chosenAttr, extraIntSkillId, chosenPowerId, powerSkillIds, chosenTrailId, upgradedSkillIds, chosenRitualIds]);
+  }, [chosenAttr, extraIntSkillId, chosenPowerId, powerSkillIds, chosenTrailId, monstruosoElement, upgradedSkillIds, chosenRitualIds]);
 
   const pool = useMemo(() => {
     const base = compendiumEntries.length > 0 ? compendiumEntries : ORDEM_COMPENDIUM_ENTRIES;
@@ -485,6 +485,10 @@ export function SahPatentPromotionModal({
       setErrorMsg('Escolha sua Trilha ao alcançar Agente Especial.');
       return;
     }
+    if (nextTier.rank === 3 && activeTrailObj?.id === 'monstruoso' && !monstruosoElement) {
+      setErrorMsg('Monstruoso: escolha o elemento da trilha.');
+      return;
+    }
     if (grantsTraining && upgradedSkillIds.length < effectiveTrainingCount) {
       setErrorMsg(
         `Selecione ${effectiveTrainingCount} perícia(s) para o Grau de Treinamento (faltam ${
@@ -540,19 +544,24 @@ export function SahPatentPromotionModal({
     if (activeTrailObj && trailNexToGrant) {
       const tp = activeTrailObj.powers.find((p) => p.nex === trailNexToGrant);
       const abId = `trail-${activeTrailObj.id}-${trailNexToGrant}`;
+      // Nas patentes seguintes vale o elemento gravado quando a trilha foi escolhida
+      const trailElement =
+        trailNexToGrant === 10
+          ? monstruosoElement
+          : nextAbilities.find((a) => a.id === 'trail-monstruoso-10')?.chosenElement;
       if (tp && !nextAbilities.some((a) => a.id === abId)) {
         nextAbilities.push({
           id: abId,
           name: `Trilha ${
-            activeTrailObj.id === 'monstruoso'
-              ? `${activeTrailObj.name} de ${monstruosoElement}`
+            activeTrailObj.id === 'monstruoso' && trailElement
+              ? `${activeTrailObj.name} de ${trailElement}`
               : activeTrailObj.name
           } (${tp.nex}%): ${tp.name}`,
           category: 'classe',
           cost: tp.cost,
           description: tp.description,
           isActive: tp.cost === 0 || (tp.modifiers || []).length > 0,
-          ...(activeTrailObj.id === 'monstruoso' && trailNexToGrant === 10
+          ...(activeTrailObj.id === 'monstruoso' && trailNexToGrant === 10 && monstruosoElement
             ? { chosenElement: monstruosoElement }
             : {}),
           modifiers: tp.modifiers || [],
@@ -1123,6 +1132,7 @@ export function SahPatentPromotionModal({
                 itemKey={(rit) => rit.id}
                 resetKey={`${ritualSearch}|${ritualSourceFilter.join()}`}
                 isSelected={(rit) => chosenRitualIds.includes(rit.id)}
+                selectedEntries={learnableRituals.filter((rit) => chosenRitualIds.includes(rit.id))}
                 className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2"
               >
                 {(rit) => (

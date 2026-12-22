@@ -183,6 +183,16 @@ const ATTR_OPTIONS: Array<{ key: keyof OrdemAttributes; code: string; label: str
   { key: 'vig', code: 'VIG', label: 'Vigor', hint: '+1 PV máximo!' },
 ];
 
+/** Nome dos rituais escolhidos; "id:Elemento" é o Amaldiçoar Arma de um elemento. */
+function ritualEntries(ids: string[], compendiumEntries: { id: string; name: string }[]) {
+  return ids.map((raw) => {
+    const [id, element] = raw.split(':');
+    const name =
+      (compendiumEntries.find((e) => e.id === id) || ORDEM_COMPENDIUM_ENTRIES.find((e) => e.id === id))?.name || id;
+    return { id, name: element ? `${name} (${element})` : name };
+  });
+}
+
 export interface SahSurvivorStageModalProps {
   open: boolean;
   onClose: () => void;
@@ -204,8 +214,8 @@ export function SahSurvivorStageModal({
   const nextStage = (currentStage + 1) as SurvivorStage;
   const milestone = SAH_SURVIVOR_STAGES.find((m) => m.stage === nextStage)!;
 
-  const [trailId, setTrailId] = useState<SurvivorTrailId>(
-    (sheet.survivorTrail as SurvivorTrailId) || 'durao'
+  const [trailId, setTrailId] = useState<SurvivorTrailId | ''>(
+    (sheet.survivorTrail as SurvivorTrailId) || ''
   );
   const [extraSkillId, setExtraSkillId] = useState<string>('');
   const [attrKey, setAttrKey] = useState<keyof OrdemAttributes | null>(null);
@@ -311,7 +321,7 @@ export function SahSurvivorStageModal({
     }
 
     const choices: AdvanceSurvivorStageChoices = {
-      trailId: nextStage === 2 ? trailId : undefined,
+      trailId: nextStage === 2 && trailId ? trailId : undefined,
       extraTrainedSkillId:
         (nextStage === 2 && trailId === 'esperto') || (nextStage === 3 && attrKey === 'int')
           ? extraSkillId
@@ -541,6 +551,7 @@ export function SahSurvivorStageModal({
                   itemKey={(rit) => rit.id}
                   resetKey={ritualSourceFilter.join()}
                   isSelected={(rit) => iniciadoRitualId.split(':')[0] === rit.id}
+                  selectedEntries={ritualEntries(iniciadoRitualId ? [iniciadoRitualId] : [], compendiumEntries)}
                   className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2"
                 >
                   {(rit) => {
@@ -939,6 +950,7 @@ export function SahSurvivorRecruitModal({
               itemKey={(rit) => rit.id}
               resetKey={ritualSourceFilter.join()}
               isSelected={(rit) => chosenRituals.some((id) => id.split(':')[0] === rit.id)}
+              selectedEntries={ritualEntries(chosenRituals, compendiumEntries)}
               className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2"
             >
               {(rit) => {

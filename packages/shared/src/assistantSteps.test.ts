@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { attributesThatCanIncrease, creationWarnings, evolutionSteps, pageItems } from './assistantSteps';
+import { attributesThatCanIncrease, creationWarnings, evolutionSteps, fitChoices, hiddenSelections, pageItems } from './assistantSteps';
 
 const at = (n: number) => ({ agi: n, for: n, int: n, pre: n, vig: n });
 
@@ -56,4 +56,27 @@ test('a página mantém o escolhido visível mesmo fora dela', () => {
 
 test('lista menor que a página vem inteira', () => {
   assert.deepEqual(pageItems(list(5), 12), list(5));
+});
+
+test('escolhas que passam do limite saem da seleção, as primeiras ficam', () => {
+  assert.deepEqual(fitChoices(['a', 'b', 'c', 'd', 'e'], 4), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(fitChoices(['a', 'b'], 4), ['a', 'b']);
+  assert.deepEqual(fitChoices(['a', 'b'], -1), []);
+});
+
+test('escolha que deixou de valer não ocupa vaga', () => {
+  assert.deepEqual(fitChoices(['fixa', 'b', 'c'], 2, (id) => id !== 'fixa'), ['b', 'c']);
+});
+
+test('todo escolhido fora da lista filtrada é citado, mesmo com outro à vista', () => {
+  const picked = [{ id: 'a', name: 'Corda' }, { id: 'b', name: 'Pistola' }, { id: 'c', name: 'Kit' }];
+  assert.deepEqual(hiddenSelections(picked, ['b', 'x']), ['Corda', 'Kit']);
+  assert.deepEqual(hiddenSelections(picked, ['a', 'b', 'c']), []);
+});
+
+test('Versatilidade sem trilha escolhida entra no aviso', () => {
+  assert.deepEqual(
+    creationWarnings({ attributePoints: 0, skillsLeft: 0, powersLeft: 0, versatilityMissing: true }),
+    ['Falta escolher a outra trilha da Versatilidade']
+  );
 });

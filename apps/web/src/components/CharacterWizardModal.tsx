@@ -47,6 +47,7 @@ import {
   getPatentUnlockedTrailPowers,
   calculateOrdemBasePdMax,
   creationWarnings,
+  fitChoices,
 } from '@totalrpg/shared';
 import { CharacterData, createCharacter } from '../services/api';
 import { ImageUploadField } from './ImageUploadField';
@@ -178,8 +179,8 @@ export function CharacterWizardModal({
   // Monstruoso (SaH): elemento do NEX 10% (a afinidade precisa ser o mesmo)
   const [monstruosoElement, setMonstruosoElement] = useState<string>('');
   const [versatilityMode, setVersatilityMode] = useState<'class_power' | 'trail_10'>('class_power');
-  const [versatilityTrailId, setVersatilityTrailId] = useState<string>('');
-  const [chosenClassPowerIds, setChosenClassPowerIds] = useState<string[]>([]);
+  const [rawVersatilityTrailId, setVersatilityTrailId] = useState<string>('');
+  const [rawClassPowerIds, setChosenClassPowerIds] = useState<string[]>([]);
   const [classPowerSearch, setClassPowerSearch] = useState<string>('');
   const [ordemAttrs, setOrdemAttrs] = useState<OrdemAttributes>({
     agi: 1,
@@ -192,7 +193,7 @@ export function CharacterWizardModal({
   // Escolhas de classe Ordem
   const [combatAttackSkill, setCombatAttackSkill] = useState<'luta' | 'pontaria'>('luta');
   const [combatDefenseSkill, setCombatDefenseSkill] = useState<'fortitude' | 'reflexos'>('fortitude');
-  const [ordemFreeSkills, setOrdemFreeSkills] = useState<string[]>([]);
+  const [rawFreeSkills, setOrdemFreeSkills] = useState<string[]>([]);
   const [upgradedSkillDegrees, setUpgradedSkillDegrees] = useState<Record<string, 10 | 15>>({});
   // --- Memos Ordem Paranormal ---
   const patentEvoActive =
@@ -221,7 +222,7 @@ export function CharacterWizardModal({
     });
   }, [ordemNex, patentEvoActive, selectedPatentTier.rank]);
   const [peritoSkills, setPeritoSkills] = useState<string[]>([]);
-  const [chosenRitualIds, setChosenRitualIds] = useState<string[]>([]);
+  const [rawRitualIds, setChosenRitualIds] = useState<string[]>([]);
   const [ritualSearch, setRitualSearch] = useState<string>('');
   const [ritualElementFilter, setRitualElementFilter] = useState<string>('ALL');
   const [ritualCircleFilter, setRitualCircleFilter] = useState<'ALL' | 1 | 2 | 3 | 4>('ALL');
@@ -403,6 +404,16 @@ export function CharacterWizardModal({
     versatilityMode === 'class_power'
       ? 1
       : 0);
+  // Baixar o NEX, trocar de classe ou de trilha pode invalidar o que já foi marcado:
+  // daqui em diante vale só o que cabe, igual na tela e na ficha
+  const chosenClassPowerIds = useMemo(
+    () => fitChoices(rawClassPowerIds, totalClassPowerSlots),
+    [rawClassPowerIds, totalClassPowerSlots]
+  );
+  const versatilityOptions = allowedClassTrails.filter((t) => t.id !== effectiveTrailId);
+  const versatilityTrailId = versatilityOptions.some((t) => t.id === rawVersatilityTrailId) ? rawVersatilityTrailId : '';
+  const picksVersatilityTrail =
+    !isZeroNexCivilianClass(ordemClassId) && !patentEvoActive && ordemNex >= 50 && versatilityMode === 'trail_10';
 
   const transcendedCountPreview = useMemo(
     () =>
@@ -471,12 +482,14 @@ export function CharacterWizardModal({
     [originSkillIds, classMandatorySkillIds]
   );
 
+  const ordemFreeSkills = useMemo(
+    () => fitChoices(rawFreeSkills, totalOrdemFreeSkillSlots, (id) => !lockedOrdemSkillIds.has(id)),
+    [rawFreeSkills, totalOrdemFreeSkillSlots, lockedOrdemSkillIds]
+  );
+
   const allOrdemTrainedList = useMemo(() => {
-    const validFree = ordemFreeSkills
-      .filter((id) => !lockedOrdemSkillIds.has(id))
-      .slice(0, totalOrdemFreeSkillSlots);
-    return Array.from(new Set([...originSkillIds, ...classMandatorySkillIds, ...validFree]));
-  }, [originSkillIds, classMandatorySkillIds, ordemFreeSkills, lockedOrdemSkillIds, totalOrdemFreeSkillSlots]);
+    return Array.from(new Set([...originSkillIds, ...classMandatorySkillIds, ...ordemFreeSkills]));
+  }, [originSkillIds, classMandatorySkillIds, ordemFreeSkills]);
 
   const ordemVitalsPreview = useMemo(() => {
     const base = calculateOrdemBaseVitals({
@@ -559,6 +572,11 @@ export function CharacterWizardModal({
           a.name.localeCompare(b.name, 'pt-BR')
       ),
     [maxRitualCircle, allowedSources]
+  );
+  const chosenRitualIds = useMemo(
+    () =>
+      fitChoices(rawRitualIds, maxInitialRituals, (id) => availableRituals.some((r) => r.id === id.split(':')[0])),
+    [rawRitualIds, maxInitialRituals, availableRituals]
   );
 
   const firstCircleRitualsForInventor = useMemo(
@@ -808,14 +826,11 @@ export function CharacterWizardModal({
 
   const toggleOrdemFreeSkill = (skillId: string) => {
     if (lockedOrdemSkillIds.has(skillId)) return;
-    setOrdemFreeSkills((prev) => {
-      const clean = prev.filter((id) => !lockedOrdemSkillIds.has(id));
-      if (clean.includes(skillId)) {
-        return clean.filter((id) => id !== skillId);
-      }
-      if (clean.length >= totalOrdemFreeSkillSlots) return clean;
-      return [...clean, skillId];
-    });
+    if (ordemFreeSkills.includes(skillId)) {
+      setOrdemFreeSkills(ordemFreeSkills.filter((id) => id !== skillId));
+    } else if (ordemFreeSkills.length < totalOrdemFreeSkillSlots) {
+      setOrdemFreeSkills([...ordemFreeSkills, skillId]);
+    }
   };
 
   const togglePeritoSkill = (skillId: string) => {
@@ -850,8 +865,10 @@ export function CharacterWizardModal({
       showWizardNotice(ritualLimitMessage());
       return;
     }
-    setChosenRitualIds((prev) =>
-      prev.includes(ritualId) ? prev.filter((id) => id !== ritualId) : [...prev, ritualId]
+    setChosenRitualIds(
+      chosenRitualIds.includes(ritualId)
+        ? chosenRitualIds.filter((id) => id !== ritualId)
+        : [...chosenRitualIds, ritualId]
     );
   };
 
@@ -862,8 +879,10 @@ export function CharacterWizardModal({
       setShowAmaldicoarElementPrompt(false);
       return;
     }
-    setChosenRitualIds((prev) =>
-      prev.includes(compositeId) ? prev.filter((id) => id !== compositeId) : [...prev, compositeId]
+    setChosenRitualIds(
+      chosenRitualIds.includes(compositeId)
+        ? chosenRitualIds.filter((id) => id !== compositeId)
+        : [...chosenRitualIds, compositeId]
     );
     setShowAmaldicoarElementPrompt(false);
   };
@@ -939,9 +958,9 @@ export function CharacterWizardModal({
     if (system === 'ordem-paranormal') {
       return creationWarnings({
         attributePoints: remainingOrdemAttrPoints,
-        skillsLeft:
-          totalOrdemFreeSkillSlots - ordemFreeSkills.filter((id) => !lockedOrdemSkillIds.has(id)).length,
+        skillsLeft: totalOrdemFreeSkillSlots - ordemFreeSkills.length,
         powersLeft: totalClassPowerSlots - chosenClassPowerIds.length,
+        versatilityMissing: picksVersatilityTrail && versatilityOptions.length > 0 && !versatilityTrailId,
       });
     }
     return creationWarnings({
@@ -968,11 +987,8 @@ export function CharacterWizardModal({
     setErrorMsg('');
     try {
       if (system === 'ordem-paranormal') {
-        const validFree = ordemFreeSkills
-          .filter((id) => !lockedOrdemSkillIds.has(id))
-          .slice(0, totalOrdemFreeSkillSlots);
         const trainedIds = Array.from(
-          new Set([...originSkillIds, ...classMandatorySkillIds, ...validFree])
+          new Set([...originSkillIds, ...classMandatorySkillIds, ...ordemFreeSkills])
         );
         if (isMonstruoso && !monstruosoElement) {
           setErrorMsg('Monstruoso: escolha o elemento da trilha no passo Classe.');
@@ -1088,11 +1104,9 @@ export function CharacterWizardModal({
                 : ordemAffinity
               : undefined,
           monstruosoElement: isMonstruoso ? monstruosoElement : undefined,
-          chosenClassPowerIds: chosenClassPowerIds.slice(0, totalClassPowerSlots),
+          chosenClassPowerIds,
           versatilityTrailId:
-            !patentEvoActive && ordemNex >= 50 && versatilityMode === 'trail_10'
-              ? versatilityTrailId || undefined
-              : undefined,
+            picksVersatilityTrail ? versatilityTrailId || undefined : undefined,
           skillTrainingDegrees: upgradedSkillDegrees,
           originMeta: {
             ...(selectedOrdemOrigin.id === 'profetizado' ? { profetizadoSkillId } : {}),
@@ -2575,10 +2589,7 @@ export function CharacterWizardModal({
                       <ChoiceCard
                         title={t.name}
                         selected={t.id === effectiveTrailId}
-                        onSelect={() => {
-                          setOrdemTrailId(t.id);
-                          if (t.id === versatilityTrailId) setVersatilityTrailId('');
-                        }}
+                        onSelect={() => setOrdemTrailId(t.id)}
                         description={t.description}
                       >
                         {t.requirementText && (
@@ -2732,8 +2743,7 @@ export function CharacterWizardModal({
                           type="button"
                           onClick={() => {
                             setVersatilityMode('trail_10');
-                            const other = allowedClassTrails.find((t) => t.id !== effectiveTrailId);
-                            setVersatilityTrailId(other?.id || '');
+                            setVersatilityTrailId(versatilityOptions[0]?.id || '');
                           }}
                           className={`flex-1 py-2 px-2.5 rounded-lg text-xs font-bold border cursor-pointer ${
                             versatilityMode === 'trail_10'
@@ -2748,7 +2758,7 @@ export function CharacterWizardModal({
                   </div>
                   {versatilityMode === 'trail_10' && (
                     <PagedList
-                      items={allowedClassTrails.filter((t) => t.id !== effectiveTrailId)}
+                      items={versatilityOptions}
                       itemKey={(t) => t.id}
                       resetKey={`${ordemClassId}|${effectiveTrailId}`}
                       isSelected={(t) => t.id === versatilityTrailId}
@@ -2914,8 +2924,10 @@ export function CharacterWizardModal({
                               );
                               return;
                             }
-                            setChosenClassPowerIds((prev) =>
-                              prev.includes(pw.id) ? prev.filter((id) => id !== pw.id) : [...prev, pw.id]
+                            setChosenClassPowerIds(
+                              isPicked
+                                ? chosenClassPowerIds.filter((id) => id !== pw.id)
+                                : [...chosenClassPowerIds, pw.id]
                             );
                           }}
                           description={pw.description}
@@ -2989,7 +3001,7 @@ export function CharacterWizardModal({
                             <button
                               type="button"
                               onClick={() =>
-                                setChosenRitualIds((prev) => prev.filter((id) => id !== rawId))
+                                setChosenRitualIds(chosenRitualIds.filter((id) => id !== rawId))
                               }
                               className="text-purple-200 hover:text-white font-black cursor-pointer"
                               title="Remover ritual"
@@ -3212,8 +3224,7 @@ export function CharacterWizardModal({
                     <h4 className="text-sm font-semibold text-zinc-100">
                       <Icon name="target" /> Perícias Livres da Classe + Intelecto (
                       {
-                        ordemFreeSkills.filter((id) => !lockedOrdemSkillIds.has(id))
-                          .length
+                        ordemFreeSkills.length
                       }{' '}
                       / {totalOrdemFreeSkillSlots})
                     </h4>
@@ -3547,6 +3558,10 @@ export function CharacterWizardModal({
                   itemKey={(item) => item.id}
                   resetKey={`${itemRealmTab}|${itemSearch}|${itemCategoryFilter}|${itemSourceFilter.join()}`}
                   isSelected={(item) => (chosenItemQuantities[item.id] || 0) > 0}
+                  selectedEntries={recruitItems
+                    .filter((item) => (chosenItemQuantities[item.id] || 0) > 0)
+                    .map((item) => ({ id: item.id, name: `${item.name} (${chosenItemQuantities[item.id]}x)` }))}
+                  selectedOutNote="em outra aba, ou fora da busca ou do filtro atual"
                   className="grid grid-cols-1 items-start gap-2.5 md:grid-cols-2 lg:grid-cols-3"
                 >
                   {(item) => {
