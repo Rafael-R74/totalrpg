@@ -416,39 +416,6 @@ export function Dashboard({
 
   return (
     <div className="flex flex-col gap-7">
-      {isCreatingChar && (
-        <CharacterWizardModal
-          lockedSystem={wizardLockedSystem}
-          lockedNex={wizardLockedNex}
-          lockedPatent={wizardLockedPatent}
-          allowedSources={wizardAllowedSources}
-          seriesRules={wizardSeriesRules}
-          onClose={() => {
-            setIsCreatingChar(false);
-            setWizardLockedSystem(undefined);
-            setWizardLockedNex(null);
-            setWizardLockedPatent(null);
-            setWizardAllowedSources(null);
-            setWizardSeriesRules(null);
-          }}
-          onCreated={async (created) => {
-            setIsCreatingChar(false);
-            setWizardLockedSystem(undefined);
-            setWizardLockedNex(null);
-            setWizardLockedPatent(null);
-            setWizardAllowedSources(null);
-            setWizardSeriesRules(null);
-            if (!wizardForCampaign) {
-              onOpenCharacter(created.id, created.campaign?.id, created.system);
-              return;
-            }
-            await loadDashboardData();
-            setSelectedCharIdForJoin(created.id);
-            setQuickCharName('');
-          }}
-        />
-      )}
-
       {/* Aceitar convite */}
       <Dialog
         open={Boolean(selectedInviteToAccept)}
@@ -1473,6 +1440,40 @@ export function Dashboard({
       {activeTab === 'admin' && currentUser.isAdmin && <AdminPanel />}
 
       {activeTab === 'settings' && <UserSettingsPanel currentUser={currentUser} />}
+
+      {/* Por último: aberto a partir do convite ou do código, precisa ficar acima dessas janelas */}
+      {isCreatingChar && (
+        <CharacterWizardModal
+          lockedSystem={wizardLockedSystem}
+          lockedNex={wizardLockedNex}
+          lockedPatent={wizardLockedPatent}
+          allowedSources={wizardAllowedSources}
+          seriesRules={wizardSeriesRules}
+          onClose={() => {
+            setIsCreatingChar(false);
+            setWizardLockedSystem(undefined);
+            setWizardLockedNex(null);
+            setWizardLockedPatent(null);
+            setWizardAllowedSources(null);
+            setWizardSeriesRules(null);
+          }}
+          onCreated={async (created) => {
+            setIsCreatingChar(false);
+            setWizardLockedSystem(undefined);
+            setWizardLockedNex(null);
+            setWizardLockedPatent(null);
+            setWizardAllowedSources(null);
+            setWizardSeriesRules(null);
+            if (!wizardForCampaign) {
+              onOpenCharacter(created.id, created.campaign?.id, created.system);
+              return;
+            }
+            await loadDashboardData();
+            setSelectedCharIdForJoin(created.id);
+            setQuickCharName('');
+          }}
+        />
+      )}
     </div>
   );
 }

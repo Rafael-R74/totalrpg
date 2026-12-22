@@ -633,7 +633,7 @@ export function OrdemSheet({
                     (bonuses.skillBonus['tecnologia'] || 0);
                   onRoll('Motor de Busca (Substituído por Tecnologia)', tecDice, 20, tecMod);
                 }}
-                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer shrink-0 shadow"
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer sm:shrink-0 shadow"
               >
                 Usar Motor de Busca (-2 PE → Rolar Tecnologia)
               </button>
@@ -652,12 +652,12 @@ export function OrdemSheet({
                     (bonuses.skillBonus['diplomacia'] || 0);
                   onRoll('Conexões (Substituído por Diplomacia • -2 PE)', dipDice, 20, dipMod);
                 }}
-                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer shrink-0 shadow"
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer sm:shrink-0 shadow"
               >
                 Usar Conexões (-2 PE → Rolar Diplomacia)
               </button>
             ) : originId === 'psicologo' ? (
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -716,7 +716,7 @@ export function OrdemSheet({
                     vonMod
                   );
                 }}
-                className="px-3 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-600 text-white text-xs font-bold cursor-pointer shrink-0 shadow"
+                className="px-3 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-600 text-white text-xs font-bold cursor-pointer sm:shrink-0 shadow"
               >
                 Rolar Vontade vs Medo (+1d20)
               </button>
@@ -734,7 +734,7 @@ export function OrdemSheet({
                     (bonuses.skillBonus['artes'] || 0);
                   onRoll('Não É Fantasia, É Cosplay! (Disfarce com Artes)', artDice, 20, artMod);
                 }}
-                className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-amber-950 text-amber-300 border border-amber-600/60 text-xs font-bold cursor-pointer shrink-0"
+                className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-amber-950 text-amber-300 border border-amber-600/60 text-xs font-bold cursor-pointer sm:shrink-0"
               >
                 Rolar Disfarce c/ Artes
               </button>
@@ -755,7 +755,7 @@ export function OrdemSheet({
                       type="button"
                       disabled={usedEstrelas}
                       onClick={() => onTriggerOriginSpecial?.('jovem_mistico')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold sm:shrink-0 ${
                         usedEstrelas
                           ? 'bg-zinc-900 border border-zinc-700 text-zinc-500 cursor-not-allowed'
                           : 'bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer shadow'
@@ -800,7 +800,7 @@ export function OrdemSheet({
                     (bonuses.skillBonus['enganacao'] || 0);
                   onRoll('Impostor (Substituído por Enganação — 1x/Cena)', engDice, 20, engMod);
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold sm:shrink-0 ${
                   impostorUsedInScene
                     ? 'bg-zinc-900 border border-zinc-700 text-zinc-500 cursor-not-allowed'
                     : 'bg-amber-600 hover:bg-amber-500 text-white cursor-pointer shadow'
@@ -811,11 +811,11 @@ export function OrdemSheet({
                   : 'Usar Impostor (-2 PE → Rolar Enganação, 1x/Cena)'}
               </button>
             ) : originId === 'investigador' && faroPistasUsedInScene ? (
-              <span className="px-3 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-500 text-xs font-bold shrink-0">
+              <span className="px-3 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-500 text-xs font-bold sm:shrink-0">
                 ✓ Faro para Pistas já usado nesta cena
               </span>
             ) : (
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
                 {originId === 'reporter_investigativo' && (
                   <button
                     type="button"
@@ -848,7 +848,7 @@ export function OrdemSheet({
                     }
                     setArmOriginBoost((prev) => !prev);
                   }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer shrink-0 ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer sm:shrink-0 ${
                     armOriginBoost
                       ? 'bg-amber-500 text-zinc-950 border-amber-300 shadow-lg'
                       : 'bg-zinc-900 hover:bg-amber-950 text-amber-300 border-amber-600/60'

@@ -68,6 +68,9 @@ export function Dialog({
     const frame = requestAnimationFrame(() => panelRef.current?.focus());
     function onKey(ev: KeyboardEvent) {
       if (ev.key === 'Escape') {
+        // Com janelas empilhadas, só a de cima responde
+        const stack = document.querySelectorAll('.trpg-dialog-backdrop');
+        if (stack[stack.length - 1] !== panelRef.current?.parentElement) return;
         ev.stopPropagation();
         onCloseRef.current();
       }
