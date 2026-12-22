@@ -2072,7 +2072,7 @@ export function OrdemSheet({
       </div>
 
       {/* Perícias (Tabela 2.1 Oficial v1.3: Somente Treinada, Penalidade de Carga, Kit, 0d20) */}
-      <div className="bg-zinc-900 p-5 rounded-xl border border-zinc-800">
+      <div id="sheet-skills" className="scroll-mt-40 md:scroll-mt-20 bg-zinc-900 p-5 rounded-xl border border-zinc-800">
         <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
           <h3 className="text-base font-semibold text-zinc-100">
             Perícias ({safeData.skills.length})
@@ -2584,9 +2584,9 @@ export function OrdemSheet({
               <div
                 key={skill.id}
                 title={meta?.summary || skill.name}
-                className="bg-zinc-950 border border-zinc-800/80 rounded-lg px-3 py-2 flex items-center justify-between gap-2"
+                className="bg-zinc-950 border border-zinc-800/80 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 lg:flex-nowrap"
               >
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex w-full items-center gap-2 min-w-0 lg:w-auto">
                   <button
                     type="button"
                     onClick={() => handleExecuteSkillRoll()}
@@ -2648,7 +2648,7 @@ export function OrdemSheet({
 
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1">
-                      <p className="text-sm font-semibold text-zinc-200 truncate">
+                      <p className="text-sm font-semibold text-zinc-200 break-words">
                         {skill.name}
                       </p>
                       {meta?.trainedOnly && (

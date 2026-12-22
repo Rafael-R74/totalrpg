@@ -86,6 +86,7 @@ import { CharacterPersonalTab } from './CharacterPersonalTab';
 import { applyCampaignSceneEffect, fetchCampaignTradeTargets } from '../../services/api';
 
 import { Icon, stripEmoji } from '../ui/Icon';
+import { ExpandableText } from '../ui/ExpandableText';
 import { ElementBadge, elementChoiceClasses } from '../ui/ElementBadge';
 import { ContentSourceFilterBar, SourceTagBadge } from '../ui/ContentSourceFilterBar';
 import { SahCombatentePowerControls, isSahCombatenteControlled } from './SahCombatentePowers';
@@ -103,8 +104,12 @@ import {
   useSahWeaponAttackState,
 } from './SahWeaponAttackControls';
 import type { FlashbackChoice, SahPowerProps } from './sahPowerKit';
+export type SheetTab = 'combat' | 'powers' | 'spells' | 'inventory' | 'personal';
+
 interface SheetExtrasProps {
   system: SystemId;
+  /** Aba pedida pelos atalhos do topo da ficha; `nonce` muda a cada toque */
+  requestedTab?: { id: SheetTab; nonce: number } | null;
   allowedSources?: string[] | null;
   seriesRules?: Partial<OrdemSeriesRules> | null;
   ordemSheetData?: OrdemSheetData;
@@ -374,10 +379,28 @@ export function SheetExtras({
   hasActiveInitiativeOrder,
   turnResetSignal,
   onLogActivity,
+  requestedTab,
 }: SheetExtrasProps) {
-  const [activeSubTab, setActiveSubTab] = useState<
-    'combat' | 'powers' | 'spells' | 'inventory' | 'personal'
-  >('combat');
+  const [activeSubTab, setActiveSubTab] = useState<SheetTab>('combat');
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const handledRequestRef = useRef(0);
+  useEffect(() => {
+    if (requestedTab) setActiveSubTab(requestedTab.id);
+  }, [requestedTab]);
+  // Só rola depois de a aba nova aparecer, senão a página ainda é curta demais para chegar ao topo dela
+  useEffect(() => {
+    if (!requestedTab || requestedTab.id !== activeSubTab || handledRequestRef.current === requestedTab.nonce) return;
+    handledRequestRef.current = requestedTab.nonce;
+    const bar = tabsRef.current;
+    const tab = bar?.querySelector('[aria-selected=true]');
+    const list = tab?.parentElement;
+    if (tab && list) {
+      const t = tab.getBoundingClientRect();
+      const l = list.getBoundingClientRect();
+      list.scrollLeft += t.left + t.width / 2 - (l.left + l.width / 2);
+    }
+    bar?.scrollIntoView({ block: 'start' });
+  }, [requestedTab, activeSubTab]);
 
   const normOrigin = (ordemSheetData?.origin || '').trim().toLowerCase();
   const originObj = ORDEM_ORIGINS.find(
@@ -2314,7 +2337,10 @@ export function SheetExtras({
       )}
 
       {/* BARRA DE SUB-ABAS COM BOTÃO DE ADICIONAR NA EXTREMA DIREITA */}
-      <div className="flex flex-wrap justify-between items-center border-b border-zinc-800 gap-x-4 gap-y-2">
+      <div
+        ref={tabsRef}
+        className="scroll-mt-40 md:scroll-mt-20 flex flex-wrap justify-between items-center border-b border-zinc-800 gap-x-4 gap-y-2"
+      >
         <div role="tablist" aria-label="Seções da ficha" className="trpg-tabs border-b-0! flex-1 min-w-0 -mx-1">
           <button
             type="button"
@@ -5254,7 +5280,13 @@ export function SheetExtras({
                             : 'Marcar como Tatuagem Ritualística'}
                         </button>
                       )}
-                      {ab.description && <p className="text-xs text-zinc-400 mt-1">{ab.description}</p>}
+                      {ab.description && (
+                        <ExpandableText
+                          text={ab.description}
+                          lines={activeSubTab === 'spells' ? 2 : 3}
+                          className="mt-1 text-zinc-300"
+                        />
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -6864,7 +6896,7 @@ export function SheetExtras({
                               )}
 
                             {item.description && (
-                              <p className="text-xs text-zinc-400 mt-1.5 line-clamp-2">{item.description}</p>
+                              <ExpandableText text={item.description} lines={2} className="mt-1.5 text-zinc-300" />
                             )}
                           </div>
                         </div>

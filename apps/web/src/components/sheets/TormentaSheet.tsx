@@ -286,7 +286,7 @@ export function TormentaSheet({
       </div>
 
       {/* Perícias de T20 com Modificadores Automáticos */}
-      <div className="bg-zinc-900 p-5 rounded-xl border border-zinc-800">
+      <div id="sheet-skills" className="scroll-mt-40 md:scroll-mt-20 bg-zinc-900 p-5 rounded-xl border border-zinc-800">
         <div className="flex justify-between items-center mb-4">
           <h3 className="text-base font-semibold text-zinc-100">
             Perícias ({safeData.skills.length})

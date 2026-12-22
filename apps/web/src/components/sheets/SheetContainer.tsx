@@ -158,7 +158,7 @@ import {
 } from '../../services/api';
 import { OrdemSheet } from './OrdemSheet';
 import { TormentaSheet } from './TormentaSheet';
-import { SheetExtras } from './SheetExtras';
+import { SheetExtras, type SheetTab } from './SheetExtras';
 import { SahSurvivorRecruitModal, SahSurvivorStageModal } from './SahSurvivorModals';
 import { SahPatentPromotionModal } from './SahPatentPromotionModal';
 import {
@@ -194,6 +194,13 @@ import { PagedList } from '../ui/usePagedItems';
 
 type OrdemTrailDef = (typeof ORDEM_TRAILS)[number];
 
+const SHEET_SHORTCUTS: { id: 'skills' | SheetTab; label: string }[] = [
+  { id: 'skills', label: 'Perícias' },
+  { id: 'combat', label: 'Ataques' },
+  { id: 'powers', label: 'Poderes' },
+  { id: 'spells', label: 'Rituais' },
+  { id: 'inventory', label: 'Inventário' },
+];
 const PARANORMAL_ELEMENTS = ['Sangue', 'Morte', 'Conhecimento', 'Energia'];
 const ATTR_LABELS: Record<AttrKey, string> = {
   agi: 'Agilidade',
@@ -727,6 +734,7 @@ export function SheetContainer({
   const [fieldStudyRitualId, setFieldStudyRitualId] = useState<string>('');
   const [fieldStudyUseSeal, setFieldStudyUseSeal] = useState<boolean>(false);
   const [fieldStudyFound, setFieldStudyFound] = useState<boolean>(false);
+  const [requestedTab, setRequestedTab] = useState<{ id: SheetTab; nonce: number } | null>(null);
   // null = primeira etapa deste avanço
   const [evoStep, setEvoStep] = useState<EvoStepId | null>(null);
   // Etapa em que o jogador tentou avançar com algo faltando
@@ -5921,7 +5929,8 @@ export function SheetContainer({
         />
       )}
       {/* Faixa fixa de vitais (celular): sempre à vista enquanto o jogador rola a ficha */}
-      <div className="md:hidden sticky top-14 z-30 -mx-[var(--trpg-gutter)] px-[var(--trpg-gutter)] py-2 bg-zinc-950/95 backdrop-blur border-b border-zinc-800 flex gap-3">
+      <div className="md:hidden sticky top-14 z-30 -mx-[var(--trpg-gutter)] px-[var(--trpg-gutter)] pt-2 bg-zinc-950/95 backdrop-blur border-b border-zinc-800">
+        <div className="flex gap-3">
         {character.vitals.map((bar) => {
           const max = Math.max(1, bar.max + (bonuses.vitalMax[bar.id] || 0));
           const color =
@@ -5943,6 +5952,22 @@ export function SheetContainer({
             </div>
           );
         })}
+        </div>
+        <nav aria-label="Ir para" className="-mx-2 flex overflow-x-auto [scrollbar-width:none]">
+          {SHEET_SHORTCUTS.filter((sc) => sc.id !== 'skills' || character.system !== 'duna').map((sc) => (
+            <button
+              key={sc.id}
+              type="button"
+              onClick={() => {
+                if (sc.id === 'skills') document.getElementById('sheet-skills')?.scrollIntoView({ block: 'start' });
+                else setRequestedTab({ id: sc.id, nonce: Date.now() });
+              }}
+              className="trpg-tap flex-1 whitespace-nowrap px-2 text-sm font-semibold text-zinc-300 hover:text-white"
+            >
+              {sc.id === 'spells' && character.system !== 'ordem-paranormal' ? 'Magias' : sc.label}
+            </button>
+          ))}
+        </nav>
       </div>
 
       {hoverToastMsg && (
@@ -6276,7 +6301,7 @@ export function SheetContainer({
         </div>
 
         {/* Coluna Direita: Identificação, Condições, Ações e Barras Vitais */}
-        <div className="flex-1 flex flex-col justify-between gap-5 w-full">
+        <div className="flex-1 min-w-0 flex flex-col justify-between gap-5 w-full">
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap justify-between items-start gap-4">
               <div className="flex flex-col gap-2">
@@ -6368,7 +6393,7 @@ export function SheetContainer({
                 </div>
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 {feedbackMsg && (
                   <span role="status" className="text-sm text-emerald-300 flex items-center gap-1.5">
                     <Icon name="check" size={15} /> {stripEmoji(feedbackMsg)}
@@ -6454,7 +6479,7 @@ export function SheetContainer({
 
               return (
                 <div key={bar.id} className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-3.5 flex flex-col gap-2.5">
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
                     <span className="text-sm font-medium text-zinc-300 flex flex-wrap items-center gap-1.5">
                       {bar.label}
                       {character.system === 'ordem-paranormal' && bar.id === 'san' && (
@@ -9639,6 +9664,7 @@ export function SheetContainer({
       {/* Abas Inferiores integradas com Troca entre Jogadores */}
       <SheetExtras
         system={character.system}
+        requestedTab={requestedTab}
         ordemConditions={activeConditions}
         onRemoveCondition={handleRemoveCondition}
         onTranscend={(power) => {
