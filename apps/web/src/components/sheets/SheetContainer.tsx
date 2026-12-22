@@ -136,8 +136,11 @@ import {
   getProgressionLabel,
   canUseProgressionGrant,
   getNextProgressionValue,
+  ATTR_KEYS,
   attributesThatCanIncrease,
+  evolutionSteps,
   type AttrKey,
+  type EvoStepId,
   isNewMasterGrant,
   type ProgressionGrant,
   getPatentEvolutionTier,
@@ -182,8 +185,34 @@ import { DyingTracker } from '../ui/DyingTracker';
 import { DeathModal } from '../ui/DeathModal';
 import { ElementBadge, elementChoiceClasses } from '../ui/ElementBadge';
 import { ContentSourceFilterBar, SourceTagBadge } from '../ui/ContentSourceFilterBar';
+import { ChoiceCard } from '../ui/ChoiceCard';
+import { Dialog } from '../ui/Dialog';
+import { ExpandableText } from '../ui/ExpandableText';
+import { StepBar } from '../ui/StepBar';
+import { TrailPowerDetails } from '../ui/TrailPowerDetails';
+import { PagedList } from '../ui/usePagedItems';
 
 type OrdemTrailDef = (typeof ORDEM_TRAILS)[number];
+
+const PARANORMAL_ELEMENTS = ['Sangue', 'Morte', 'Conhecimento', 'Energia'];
+const ATTR_LABELS: Record<AttrKey, string> = {
+  agi: 'Agilidade',
+  for: 'Força',
+  int: 'Intelecto',
+  pre: 'Presença',
+  vig: 'Vigor',
+};
+const EVO_STEP_LABELS: Record<EvoStepId, string> = {
+  trilha: 'Trilha',
+  poder: 'Poder',
+  atributo: 'Atributo',
+  treinamento: 'Perícias',
+  afinidade: 'Afinidade',
+  ritual: 'Ritual',
+  conferir: 'Conferir',
+};
+/** Escolha que falta, com a etapa em que ela é feita */
+type EvoPendency = { step: EvoStepId; text: string };
 
 /**
  * Antecipar Vitalidade (SaH, Morte): com cargas acumuladas, a ação de interlúdio dormir
@@ -698,6 +727,10 @@ export function SheetContainer({
   const [fieldStudyRitualId, setFieldStudyRitualId] = useState<string>('');
   const [fieldStudyUseSeal, setFieldStudyUseSeal] = useState<boolean>(false);
   const [fieldStudyFound, setFieldStudyFound] = useState<boolean>(false);
+  // null = primeira etapa deste avanço
+  const [evoStep, setEvoStep] = useState<EvoStepId | null>(null);
+  // Etapa em que o jogador tentou avançar com algo faltando
+  const [evoTriedStep, setEvoTriedStep] = useState<EvoStepId | null>(null);
   const [evoSourceFilter, setEvoSourceFilter] = useState<string[]>([]);
   const [evoTrailBook, setEvoTrailBook] = useState<string>('ordem-base');
   const [evoTrailId, setEvoTrailId] = useState<string>('');
@@ -5056,6 +5089,9 @@ export function SheetContainer({
 
   function handleOpenNexEvolutionModal() {
     if (!character || character.system !== 'ordem-paranormal') return;
+    setEvoStep(null);
+    setEvoTriedStep(null);
+    setEvoPowerGroup('class');
     setEvoSourceFilter([]);
     setEvoTrailId(rawSheet.trail || '');
     setEvoMonstruosoElement('');
@@ -5092,15 +5128,49 @@ export function SheetContainer({
     );
   }
 
+  /** Alterações gerais da Progressão de NEX (Monstruoso) ainda sem escolha até o NEX alcançado. */
+  function getPendingNexGeneralChoices(actualNex: number, nextNexVal: number) {
+    return getMissingNexGeneralChoices(
+      separateNexActive ? actualNex : nextNexVal,
+      characterAbilities.find((a) => a.id === 'trail-monstruoso-10')?.nexProgChoices
+    );
+  }
+
+  /** O que este avanço pede; cada item verdadeiro vira uma etapa do assistente. */
+  function getEvoStepFlags(
+    actualNex: number,
+    nextNexVal: number,
+    milestoneObj: (typeof ORDEM_NEX_PROGRESSION)[number] | undefined
+  ) {
+    const activeTrail = evoTrailId || rawSheet.trail || '';
+    const needsMonstruoso =
+      activeTrail === 'monstruoso' &&
+      nextNexVal >= 10 &&
+      (!characterAbilities.find((a) => a.id === 'trail-monstruoso-10')?.chosenElement ||
+        getPendingNexGeneralChoices(actualNex, nextNexVal).length > 0);
+    return {
+      trail: (!rawSheet.trail && nextNexVal >= 10 && rawSheet.characterClass !== 'mundano') || needsMonstruoso,
+      power: Boolean(milestoneObj?.grantsClassPower || milestoneObj?.grantsVersatility),
+      attribute: Boolean(milestoneObj?.grantsAttributeIncrease),
+      training: Boolean(milestoneObj?.grantsTrainingUpgrade),
+      affinity: Boolean(milestoneObj?.grantsAffinity) && (!separateNexActive || actualNex >= 50),
+      ritual:
+        rawSheet.characterClass === 'ocultista' &&
+        doesOcultistaLearnRitualAtStep(nextNexVal, campaignSeriesRules, Boolean(campaign)),
+    };
+  }
+
   function getNexEvolutionMissingSteps(
     currentNexVal: number,
     nextNexVal: number,
     milestoneObj: (typeof ORDEM_NEX_PROGRESSION)[number] | undefined
-  ): string[] {
+  ): EvoPendency[] {
     if (!character || character.system !== 'ordem-paranormal') return [];
-    const missing: string[] = [];
+    const missing: EvoPendency[] = [];
+    const need = (step: EvoStepId, text: string) => missing.push({ step, text });
     if (separateNexActive ? effectiveExpLevel >= 20 : currentNexVal >= 99) {
-      missing.push(
+      need(
+        'conferir',
         separateNexActive
           ? 'Agente já atingiu o Nível máximo 20'
           : 'Agente já atingiu o limite máximo de 99% de NEX'
@@ -5110,7 +5180,7 @@ export function SheetContainer({
 
     const activeTrail = evoTrailId || rawSheet.trail || '';
     if (!rawSheet.trail && nextNexVal >= 10 && rawSheet.characterClass !== 'mundano' && !activeTrail) {
-      missing.push('Escolher sua Trilha de classe');
+      need('trilha', 'Escolher sua Trilha de classe');
     }
     if (
       activeTrail === 'monstruoso' &&
@@ -5118,7 +5188,7 @@ export function SheetContainer({
       !characterAbilities.find((a) => a.id === 'trail-monstruoso-10')?.chosenElement &&
       !evoMonstruosoElement
     ) {
-      missing.push('Escolher o elemento do Monstruoso');
+      need('trilha', 'Escolher o elemento do Monstruoso');
     }
     const nexForAlterationsCheck = separateNexActive ? Number(rawSheet.nex ?? 0) : nextNexVal;
     if (activeTrail === 'monstruoso' && nexForAlterationsCheck >= 25) {
@@ -5129,13 +5199,13 @@ export function SheetContainer({
           ...evoNexProgChoices,
         }).length > 0
       ) {
-        missing.push('Escolher as alterações da Progressão de NEX (25%/35%)');
+        need('trilha', 'Escolher as alterações da Progressão de NEX (25%/35%)');
       }
     }
 
     if (milestoneObj?.grantsClassPower || milestoneObj?.grantsVersatility) {
       if (!evoSelectedPowerId) {
-        missing.push('Escolher 1 Poder (de Classe, Transcender ou Versatilidade)');
+        need('poder', 'Escolher 1 Poder (de Classe, Transcender ou Versatilidade)');
       } else if (evoChoiceMode !== 'versatility') {
         const pEntry =
           compendiumEntries.find((e) => e.id === evoSelectedPowerId) ||
@@ -5149,7 +5219,7 @@ export function SheetContainer({
             });
             const reqCount = Math.min(2, eligiblePowerSkills.length);
             if (reqCount > 0 && evoSkillTrainingPowerIds.length < reqCount) {
-              missing.push(`Escolher ${reqCount} perícia(s) para Treinamento em Perícia`);
+              need('poder', `Escolher ${reqCount} ${reqCount === 1 ? 'perícia' : 'perícias'} para Treinamento em Perícia`);
             }
           }
           if (
@@ -5157,7 +5227,7 @@ export function SheetContainer({
             (pEntry.id === 'ord-para-aprender-ritual' || pNameLower.includes('aprender ritual')) &&
             !evoExtraPowerRitualId
           ) {
-            missing.push('Escolher o ritual do poder Aprender Ritual');
+            need('poder', 'Escolher o ritual do poder Aprender Ritual');
           }
           if (
             evoChoiceMode === 'transcend' &&
@@ -5165,7 +5235,7 @@ export function SheetContainer({
               pNameLower.includes('expansão de conhecimento')) &&
             !evoExpansaoPowerId
           ) {
-            missing.push('Escolher o poder de outra classe (Expansão de Conhecimento)');
+            need('poder', 'Escolher o poder de outra classe (Expansão de Conhecimento)');
           }
         }
       }
@@ -5174,7 +5244,7 @@ export function SheetContainer({
     if (milestoneObj?.grantsAttributeIncrease) {
       const canIncrease = getEvoIncreasableAttributes();
       if (canIncrease.length > 0 && !(evoAttrKey && canIncrease.includes(evoAttrKey))) {
-        missing.push('Escolher o atributo que vai aumentar');
+        need('atributo', 'Escolher o atributo que vai aumentar');
       }
     }
 
@@ -5190,7 +5260,8 @@ export function SheetContainer({
       );
       const requiredSkCount = Math.min(maxSkUp, eligibleUpSkills.length);
       if (requiredSkCount > 0 && evoUpgradeSkills.length < requiredSkCount) {
-        missing.push(
+        need(
+          'treinamento',
           `Escolher ${requiredSkCount} perícias para Grau de Treinamento (${evoUpgradeSkills.length}/${requiredSkCount})`
         );
       }
@@ -5201,7 +5272,7 @@ export function SheetContainer({
       (!separateNexActive || Number(rawSheet.nex ?? 0) >= 50) &&
       (!evoAffinity || evoAffinity === 'Nenhuma')
     ) {
-      missing.push('Escolher sua Afinidade Elemental (NEX 50%)');
+      need('afinidade', 'Escolher sua Afinidade Elemental (NEX 50%)');
     }
 
     if (
@@ -5225,7 +5296,7 @@ export function SheetContainer({
           !isOrdemRitualAlreadyOwned(r, characterAbilities)
       );
       if (hasUnlearnedRitual && !evoNewRitualId) {
-        missing.push('Escolher +1 Novo Ritual aprendido para este NEX');
+        need('ritual', 'Escolher +1 Novo Ritual aprendido para este NEX');
       }
     }
 
@@ -5247,7 +5318,7 @@ export function SheetContainer({
 
     const missingSteps = getNexEvolutionMissingSteps(currentNex, nextNex, milestone);
     if (missingSteps.length > 0) {
-      showHoverToast(`Complete as escolhas obrigatórias antes de evoluir: ${missingSteps.join(' • ')}`);
+      showHoverToast(`Complete as escolhas obrigatórias antes de evoluir: ${missingSteps.map((m) => m.text).join(' • ')}`);
       return;
     }
 
@@ -8022,11 +8093,14 @@ export function SheetContainer({
 
         const clsObj =
           ORDEM_CLASSES.find((c) => c.id === rawSheet.characterClass) || ORDEM_CLASSES[0];
-        const effIntForTraining =
-          Number(rawSheet.attributes?.int ?? 1) +
-          (milestone?.grantsAttributeIncrease && evoAttrKey === 'int' ? 1 : 0);
-        const maxSkillUpgrades =
-          (clsObj.trainingUpgradeBase || 2) + Math.max(0, effIntForTraining);
+        const skillUpgradeLimit = (attr: AttrKey | null) =>
+          (clsObj.trainingUpgradeBase || 2) +
+          Math.max(
+            0,
+            Number(rawSheet.attributes?.int ?? 1) + (milestone?.grantsAttributeIncrease && attr === 'int' ? 1 : 0)
+          );
+        const maxSkillUpgrades = skillUpgradeLimit(evoAttrKey);
+        const effIntForTraining = maxSkillUpgrades - (clsObj.trainingUpgradeBase || 2);
 
         const allPowerEntries =
           compendiumEntries.filter((e) => e.category === 'power').length > 0
@@ -8042,26 +8116,36 @@ export function SheetContainer({
           nex: nextNex,
         };
 
+        const findOwnedPower = (pw: CompendiumEntryData) => {
+          const powerName = pw.name.trim().toLowerCase();
+          return characterAbilities.find((ab) => {
+            const abilityName = ab.name.trim().toLowerCase();
+            return abilityName === powerName || abilityName === `${powerName} (afinidade)`;
+          });
+        };
+        /** Transcender de novo um poder do elemento da sua afinidade libera a versão com afinidade. */
+        const canUpgradePowerAffinity = (pw: CompendiumEntryData, mode: typeof evoChoiceMode) => {
+          const owned = findOwnedPower(pw);
+          return (
+            mode === 'transcend' &&
+            owned !== undefined &&
+            !owned.name.toLowerCase().includes('afinidade') &&
+            nextNex >= 50 &&
+            Boolean(effectiveCharAffinity) &&
+            effectiveCharAffinity?.toLowerCase() === (pw.metadata?.element || '').toLowerCase()
+          );
+        };
+        const monstruosoLockedElement = characterAbilities.find((a) => a.id === 'trail-monstruoso-10')?.chosenElement;
+
         const getPowerSortPriority = (
           pw: CompendiumEntryData,
           mode: 'class_power' | 'transcend'
         ): number => {
           const check = checkOrdemPowerRequirements(pw, evoSheetForCheck, characterAbilities);
-          const alreadyOwnedAb = characterAbilities.find(
-            (ab) =>
-              ab.name.trim().toLowerCase() === pw.name.trim().toLowerCase() ||
-              ab.name.trim().toLowerCase() === `${pw.name.trim().toLowerCase()} (afinidade)`
-          );
-          const isRepeatableSkillPower = pw.name.toLowerCase().includes('treinamento em perícia');
-          const canUpgradeAffinity =
-            mode === 'transcend' &&
-            Boolean(alreadyOwnedAb) &&
-            !alreadyOwnedAb?.name.toLowerCase().includes('afinidade') &&
-            nextNex >= 50 &&
-            Boolean(effectiveCharAffinity) &&
-            effectiveCharAffinity?.toLowerCase() === (pw.metadata?.element || '').toLowerCase();
           const isBlockedDuplicate =
-            Boolean(alreadyOwnedAb) && !isRepeatableSkillPower && !canUpgradeAffinity;
+            Boolean(findOwnedPower(pw)) &&
+            !pw.name.toLowerCase().includes('treinamento em perícia') &&
+            !canUpgradePowerAffinity(pw, mode);
 
           if (isBlockedDuplicate) return 2;
           if (!check.met) return 1;
@@ -8140,11 +8224,10 @@ export function SheetContainer({
           });
 
         const evoKnownRitualsSet = createKnownRitualsKeySet(characterAbilities);
-        const allRitualsUpToCircle = (
-          compendiumEntries.filter((e) => e.category === 'spell').length > 0
-            ? compendiumEntries.filter((e) => e.category === 'spell')
-            : ORDEM_COMPENDIUM_ENTRIES.filter((e) => e.category === 'spell')
-        )
+        const loadedSpells = compendiumEntries.filter((e) => e.category === 'spell');
+        const allSpellEntries =
+          loadedSpells.length > 0 ? loadedSpells : ORDEM_COMPENDIUM_ENTRIES.filter((e) => e.category === 'spell');
+        const allRitualsUpToCircle = allSpellEntries
           .filter((r) =>
             matchesContentSourceFilter(
               resolveEntrySourceId(r, 'ordem-paranormal'),
@@ -8183,62 +8266,355 @@ export function SheetContainer({
           activeTrailId
         );
 
-        return (
-          <div className="fixed inset-0 bg-black/85 z-50 flex items-center justify-center p-4">
-            <div className="bg-zinc-900 border border-zinc-700 rounded-2xl max-w-3xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
-              <div className="px-6 py-4 bg-zinc-950 border-b border-zinc-800 flex items-center justify-between">
-                <div>
-                  <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">
-                    {separateNexActive ? 'Evolução de Nível de Experiência' : 'Evolução de NEX'}
-                  </span>
-                  <h3 className="text-xl font-black text-white">
-                    {separateNexActive
-                      ? `Avançar Experiência (${clsObj.name}): Nível ${effectiveExpLevel} → Nível ${nextLevel}`
-                      : `Avançar Exposição (${clsObj.name}): NEX ${currentNex}% → NEX ${nextNex}%`}
-                  </h3>
+        const evoFlags = getEvoStepFlags(currentActualNex, nextNex, milestone);
+        const steps = evolutionSteps(evoFlags);
+        const step: EvoStepId = evoStep && steps.includes(evoStep) ? evoStep : steps[0];
+        const stepIndex = steps.indexOf(step);
+        const missing = getNexEvolutionMissingSteps(currentNex, nextNex, milestone);
+        // A pendência só aparece depois de tentar avançar e some sozinha quando é resolvida
+        const shownMissing =
+          evoTriedStep === step ? missing.filter((m) => step === 'conferir' || m.step === step) : [];
+        const goToStep = (id: EvoStepId) => {
+          setEvoTriedStep(null);
+          setEvoStep(id);
+        };
+
+        const findPower = (id: string) =>
+          compendiumEntries.find((e) => e.id === id) || ORDEM_COMPENDIUM_ENTRIES.find((e) => e.id === id);
+        const versatilityTrail = evoSelectedPowerId.startsWith('versatility:')
+          ? ORDEM_TRAILS.find((t) => t.id === evoSelectedPowerId.split(':')[1])
+          : undefined;
+        const selectedPowerName = versatilityTrail
+          ? `${versatilityTrail.powers.find((p) => p.nex === 10)?.name} (trilha ${versatilityTrail.name})`
+          : evoSelectedPowerId
+            ? findPower(evoSelectedPowerId)?.name
+            : undefined;
+        const [pickedRitualId, pickedRitualElement] = evoNewRitualId.split(':');
+        const selectedRitualName = evoNewRitualId
+          ? `${findPower(pickedRitualId)?.name}${pickedRitualElement ? ` (${pickedRitualElement})` : ''}`
+          : undefined;
+        const skillName = (id: string) => (rawSheet.skills || []).find((s: any) => s.id === id)?.name || id;
+
+        const reviewRows: Record<Exclude<EvoStepId, 'conferir'>, { label: string; value?: string }> = {
+          trilha: {
+            label: 'Trilha',
+            value: [selectedTrailObj?.name, evoMonstruosoElement].filter(Boolean).join(', ') || undefined,
+          },
+          poder: {
+            label: evoChoiceMode === 'transcend' ? 'Transcender' : 'Poder',
+            value: selectedPowerName
+              ? [
+                  selectedPowerName,
+                  evoSkillTrainingPowerIds.map(skillName).join(' e '),
+                  evoChoiceMode === 'transcend' && evoExtraPowerRitualId ? findPower(evoExtraPowerRitualId)?.name : '',
+                  evoChoiceMode === 'transcend' && evoExpansaoPowerId ? findPower(evoExpansaoPowerId)?.name : '',
+                ]
+                  .filter(Boolean)
+                  .join(': ')
+              : undefined,
+          },
+          atributo: {
+            label: 'Atributo',
+            value: evoAttrKey
+              ? `${ATTR_LABELS[evoAttrKey]} ${Number(rawSheet.attributes?.[evoAttrKey] ?? 1)} → ${Number(rawSheet.attributes?.[evoAttrKey] ?? 1) + 1}`
+              : undefined,
+          },
+          treinamento: { label: 'Treinamento', value: evoUpgradeSkills.map(skillName).join(', ') || undefined },
+          afinidade: { label: 'Afinidade', value: evoAffinity || undefined },
+          ritual: { label: 'Ritual', value: selectedRitualName },
+        };
+
+        // Ganho de base deste avanço, com o atributo e o Transcender escolhidos
+        const vitalsFor = (nex: number, attributes: OrdemAttributes, transcended: number) =>
+          calculateOrdemBaseVitals({
+            characterClass: rawSheet.characterClass || 'combatente',
+            attributes,
+            nex,
+            originIdOrName: rawSheet.origin,
+            transcendedCount: separateNexActive ? 0 : transcended,
+            survivorStage: rawSheet.survivorStage,
+            recruitedFromSurvivorStage: rawSheet.recruitedFromSurvivorStage,
+            permanentPvSacrificed: rawSheet.permanentPvSacrificed,
+            permanentPeSacrificed: rawSheet.permanentPeSacrificed,
+          });
+        const attrsNow = Object.fromEntries(
+          ATTR_KEYS.map((k) => [k, Number(rawSheet.attributes?.[k] ?? 1)])
+        ) as unknown as OrdemAttributes;
+        const attrsNext = evoFlags.attribute && evoAttrKey ? { ...attrsNow, [evoAttrKey]: attrsNow[evoAttrKey] + 1 } : attrsNow;
+        const transcendedNow = Number(rawSheet.transcendedCount ?? 0);
+        const willTranscend = evoFlags.power && evoChoiceMode === 'transcend' && Boolean(evoSelectedPowerId);
+        const vitalsNow = vitalsFor(currentNex, attrsNow, transcendedNow);
+        const vitalsNext = vitalsFor(nextNex, attrsNext, transcendedNow + (willTranscend ? 1 : 0));
+
+        const milestoneBox = (
+          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40">
+            <p className="text-sm font-semibold text-amber-300">
+              Marco de NEX {nextNex}% para {clsObj.name}
+            </p>
+            <p className="text-sm text-white mt-0.5">{classSpecificSummary}</p>
+          </div>
+        );
+        const sourceFilterBar = (
+          <ContentSourceFilterBar
+            system="ordem-paranormal"
+            selectedSources={evoSourceFilter}
+            onChange={setEvoSourceFilter}
+            allowedSources={campaignAllowedSources}
+            compact
+          />
+        );
+        const pickPowerMode = (mode: typeof evoChoiceMode) => {
+          setEvoChoiceMode(mode);
+          setEvoSelectedPowerId('');
+          setEvoSkillTrainingPowerIds([]);
+          setEvoExtraPowerRitualId('');
+          setEvoExpansaoPowerId('');
+        };
+        const modeButtonClass = (active: boolean) =>
+          `trpg-tap py-2 px-3 rounded-lg text-sm font-semibold border ${
+            active
+              ? 'bg-amber-600 text-white border-amber-400'
+              : 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-zinc-500'
+          }`;
+        const elementFilter = (options: string[], value: string, onPick: (el: string) => void) => (
+          <div className="flex flex-wrap gap-1.5">
+            {options.map((el) => (
+              <button
+                key={el}
+                type="button"
+                onClick={() => onPick(el)}
+                aria-pressed={value === el}
+                className={`trpg-tap px-3 py-1 rounded-full text-sm font-semibold ${
+                  el === 'ALL'
+                    ? value === el
+                      ? 'border bg-zinc-800 border-zinc-500 text-zinc-100'
+                      : 'border bg-transparent border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    : elementChoiceClasses(el, value === el)
+                }`}
+              >
+                {el === 'ALL' ? 'Todos os elementos' : el}
+              </button>
+            ))}
+          </div>
+        );
+
+        /** O que o poder escolhido ainda pede; aparece dentro do próprio cartão. */
+        const renderPowerExtras = (pw: CompendiumEntryData) => {
+          const lowerName = pw.name.toLowerCase();
+          if (evoChoiceMode === 'class_power' && lowerName.includes('treinamento em perícia')) {
+            const eligibleSkills = (rawSheet.skills || []).filter((sk: any) => {
+              const deg = Number(sk.trainingDegree || 0);
+              return deg === 0 || (deg === 5 && nextNex >= 35) || (deg === 10 && nextNex >= 70);
+            });
+            return (
+              <div className="space-y-2 border-t border-amber-500/40 pt-2">
+                <p className="text-sm font-semibold text-amber-300">
+                  Escolha até 2 perícias ({evoSkillTrainingPowerIds.length}/2)
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {eligibleSkills.map((sk: any) => {
+                    const picked = evoSkillTrainingPowerIds.includes(sk.id);
+                    const deg = Number(sk.trainingDegree || 0);
+                    const nextDeg = deg === 0 ? 5 : deg === 5 ? 10 : 15;
+                    return (
+                      <button
+                        key={sk.id}
+                        type="button"
+                        aria-pressed={picked}
+                        disabled={!picked && evoSkillTrainingPowerIds.length >= 2}
+                        onClick={() =>
+                          setEvoSkillTrainingPowerIds((prev) =>
+                            prev.includes(sk.id)
+                              ? prev.filter((id) => id !== sk.id)
+                              : prev.length < 2
+                                ? [...prev, sk.id]
+                                : prev
+                          )
+                        }
+                        className={`trpg-tap px-2.5 py-1 rounded-lg text-sm font-semibold border disabled:opacity-40 disabled:cursor-not-allowed ${
+                          picked
+                            ? 'bg-amber-600 text-white border-amber-400'
+                            : 'bg-zinc-950 text-zinc-300 border-zinc-700 hover:border-zinc-500'
+                        }`}
+                      >
+                        {sk.name} (+{deg} → +{nextDeg})
+                      </button>
+                    );
+                  })}
                 </div>
+              </div>
+            );
+          }
+          if (evoChoiceMode !== 'transcend') return null;
+          if (pw.id === 'ord-para-aprender-ritual' || lowerName.includes('aprender ritual')) {
+            const maxAprenderCircle = Math.min(2, maxCircleUnlocked);
+            const eligibleRituals = allSpellEntries
+              .filter((r) =>
+                matchesContentSourceFilter(
+                  resolveEntrySourceId(r, 'ordem-paranormal'),
+                  evoSourceFilter,
+                  campaignAllowedSources,
+                  'ordem-paranormal'
+                )
+              )
+              .filter((r) => (r.metadata?.circle || 1) <= maxAprenderCircle)
+              .sort((a, b) => {
+                const ownedA = isOrdemRitualAlreadyOwned(a, characterAbilities, evoKnownRitualsSet) ? 1 : 0;
+                const ownedB = isOrdemRitualAlreadyOwned(b, characterAbilities, evoKnownRitualsSet) ? 1 : 0;
+                if (ownedA !== ownedB) return ownedA - ownedB;
+                return a.name.localeCompare(b.name, 'pt-BR');
+              });
+            const pickedRitual = evoExtraPowerRitualId ? findPower(evoExtraPowerRitualId) : undefined;
+            return (
+              <div className="space-y-2 border-t border-amber-500/40 pt-2">
+                <label className="block text-sm font-semibold text-amber-300">
+                  Ritual que você aprende (até {maxAprenderCircle}º círculo)
+                  <select
+                    value={evoExtraPowerRitualId}
+                    onChange={(e) => setEvoExtraPowerRitualId(e.target.value)}
+                    className="trpg-input mt-1 font-normal"
+                  >
+                    <option value="">Selecione um ritual</option>
+                    {eligibleRituals.map((r) => {
+                      const owned = isOrdemRitualAlreadyOwned(r, characterAbilities, evoKnownRitualsSet);
+                      return (
+                        <option key={r.id} value={r.id} disabled={owned}>
+                          {r.name} ({r.metadata?.circle || 1}ºC, {r.metadata?.element || 'Paranormal'})
+                          {owned ? ' [já possui]' : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+                {pickedRitual && <ExpandableText text={pickedRitual.description} className="text-zinc-300" />}
+              </div>
+            );
+          }
+          if (pw.id === 'ord-para-conh-expansao' || lowerName.includes('expansão de conhecimento')) {
+            const otherClassPowers = allPowerEntries
+              .filter((e) =>
+                matchesContentSourceFilter(
+                  resolveEntrySourceId(e, 'ordem-paranormal'),
+                  evoSourceFilter,
+                  campaignAllowedSources,
+                  'ordem-paranormal'
+                )
+              )
+              .filter((e) => {
+                const ln = e.name.toLowerCase();
+                if (ln.includes('ataque especial') || ln.includes('treinamento em perícia')) return false;
+                return !(e.metadata?.requirements || '')
+                  .toLowerCase()
+                  .includes(String(rawSheet.characterClass || '').toLowerCase());
+              })
+              .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+            const pickedPower = evoExpansaoPowerId ? findPower(evoExpansaoPowerId) : undefined;
+            return (
+              <div className="space-y-2 border-t border-amber-500/40 pt-2">
+                <label className="block text-sm font-semibold text-amber-300">
+                  Poder de outra classe
+                  <select
+                    value={evoExpansaoPowerId}
+                    onChange={(e) => setEvoExpansaoPowerId(e.target.value)}
+                    className="trpg-input mt-1 font-normal"
+                  >
+                    <option value="">Selecione um poder</option>
+                    {otherClassPowers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {pickedPower && <ExpandableText text={pickedPower.description} className="text-zinc-300" />}
+              </div>
+            );
+          }
+          return null;
+        };
+
+        const hasGeneralPowers = classPowerOptions.some((e) => isOrdemGeneralPower(e));
+        const powerList =
+          evoChoiceMode !== 'class_power'
+            ? paranormalPowerOptions
+            : hasGeneralPowers
+              ? classPowerOptions.filter((e) => isOrdemGeneralPower(e) === (evoPowerGroup === 'general'))
+              : classPowerOptions;
+
+        return (
+          <Dialog
+            open
+            size="lg"
+            closeOnBackdrop={false}
+            onClose={() => setIsNexEvolutionOpen(false)}
+            title={
+              separateNexActive
+                ? `Nível ${effectiveExpLevel} → ${nextLevel}`
+                : `NEX ${currentNex}% → ${nextNex}%`
+            }
+            closeLabel="Fechar a evolução"
+            panelClassName="min-h-[min(calc(100dvh-2rem),44rem)]"
+            scrollKey={step}
+            subheader={
+              <StepBar steps={steps.map((id) => ({ id, label: EVO_STEP_LABELS[id] }))} current={step} onSelect={goToStep} />
+            }
+            notice={shownMissing.length > 0 ? shownMissing.map((m) => m.text).join('. ') + '.' : undefined}
+            footer={
+              <>
                 <button
                   type="button"
-                  onClick={() => setIsNexEvolutionOpen(false)}
-                  className="text-zinc-400 hover:text-white text-sm font-bold px-2.5 py-1 bg-zinc-800 rounded-lg cursor-pointer"
+                  onClick={() => (stepIndex > 0 ? goToStep(steps[stepIndex - 1]) : setIsNexEvolutionOpen(false))}
+                  className="trpg-btn-quiet mr-auto"
                 >
-                  ✕
+                  {stepIndex > 0 && <Icon name="arrow-left" size={16} />}
+                  {stepIndex > 0 ? 'Voltar' : 'Cancelar'}
                 </button>
-              </div>
+                {step === 'conferir' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (missing.length > 0) setEvoTriedStep('conferir');
+                      else handleConfirmNexEvolution();
+                    }}
+                    className="trpg-btn-primary"
+                  >
+                    <Icon name="check" size={16} /> Confirmar evolução
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (missing.some((m) => m.step === step)) setEvoTriedStep(step);
+                      else goToStep(steps[stepIndex + 1]);
+                    }}
+                    className="trpg-btn-primary"
+                  >
+                    Continuar <Icon name="arrow-left" size={16} className="rotate-180" />
+                  </button>
+                )}
+              </>
+            }
+          >
+            <div className="space-y-4">
+              {stepIndex === 0 && step !== 'conferir' && milestoneBox}
 
-              <div className="p-6 overflow-y-auto space-y-5">
-                <ContentSourceFilterBar
-                  system="ordem-paranormal"
-                  selectedSources={evoSourceFilter}
-                  onChange={setEvoSourceFilter}
-                  allowedSources={campaignAllowedSources}
-                  compact
-                />
-
-                <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40">
-                  <span className="text-[10px] font-black uppercase text-amber-300">
-                    Marco de NEX {nextNex}% para {clsObj.name}
-                  </span>
-                  <p className="text-sm font-bold text-white mt-0.5">
-                    {classSpecificSummary}
-                  </p>
-                  <p className="text-xs text-zinc-300 mt-1">
-                    Seus PV (+{clsObj.pvPerNex} + VIG), PE (+{clsObj.pePerNex} + PRE) e SAN (+{clsObj.sanPerNex}) máximos são recalculados automaticamente.
-                  </p>
-                </div>
-
-                {/* Escolha de Trilha em NEX 10% (Apenas se ainda não tiver escolhido trilha!) */}
-                {!rawSheet.trail &&
-                  nextNex >= 10 &&
-                  rawSheet.characterClass !== 'mundano' && (
-                    <div className="space-y-3 bg-zinc-950 p-4 rounded-xl border border-amber-500/40">
-                      <label className="block text-xs font-black uppercase text-amber-400">
-                        <Icon name="route" /> Escolha sua Trilha de {clsObj.name} (Desbloqueia o Poder de 10% agora)
-                      </label>
+              {step === 'trilha' && (
+                <>
+                  {!rawSheet.trail && (
+                    <div className="space-y-3">
+                      <h3 className="text-base font-semibold text-zinc-100">
+                        Escolha sua trilha de {clsObj.name}. O poder de 10% vem agora.
+                      </h3>
                       {trailBookTabs}
-                      <div className="grid grid-cols-1 gap-2.5 max-h-80 overflow-y-auto pr-1">
-                        {trailsInBook.map((t) => {
-                          const isSelected = evoTrailId === t.id;
+                      <PagedList
+                        items={trailsInBook}
+                        itemKey={(t) => t.id}
+                        resetKey={activeEvoTrailBook}
+                        isSelected={(t) => t.id === evoTrailId}
+                        selectedLabel={evoTrailId ? selectedTrailObj?.name : undefined}
+                        selectedOutNote="em outro livro"
+                      >
+                        {(t) => {
                           const p10 = t.powers.find((p) => p.nex === 10);
                           // Requisito da trilha (ex.: Parapsicólogo exige Profissão treinada)
                           const reqUnmet = Boolean(
@@ -8248,941 +8624,560 @@ export function SheetContainer({
                               )
                           );
                           return (
-                            <button
-                              key={t.id}
-                              type="button"
+                            <ChoiceCard
+                              title={t.name}
+                              selected={evoTrailId === t.id}
                               disabled={reqUnmet}
-                              title={reqUnmet ? `Requer: ${t.requirementText}` : undefined}
-                              onClick={() => !reqUnmet && setEvoTrailId(t.id)}
-                              className={`w-full text-left p-3.5 rounded-xl border transition ${
-                                reqUnmet ? 'opacity-50 cursor-not-allowed ' : 'cursor-pointer '
-                              }${
-                                isSelected
-                                  ? 'bg-amber-500/15 border-amber-400 ring-1 ring-amber-400/40'
-                                  : 'bg-zinc-900 border-zinc-800 hover:border-zinc-700'
-                              }`}
+                              disabledReason={`Requisito: ${t.requirementText} (você não cumpre)`}
+                              onSelect={() => setEvoTrailId(t.id)}
+                              description={t.description}
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-black text-sm text-white">
-                                  {isSelected ? '✓ ' : ''}Trilha: {t.name}
-                                </span>
-                                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-700">
-                                  10%: {p10?.name}
-                                </span>
-                              </div>
-                              {t.requirementText && (
-                                <p className={`text-xs mt-1 ${reqUnmet ? 'text-red-300' : 'text-zinc-500'}`}>
-                                  Requisito: {t.requirementText}{reqUnmet ? ' (você não cumpre)' : ''}
-                                </p>
+                              {t.requirementText && !reqUnmet && (
+                                <p className="text-sm text-zinc-400">Requisito: {t.requirementText}</p>
                               )}
-                              <p className="text-xs text-zinc-400 mt-1">{t.description}</p>
                               {p10 && (
-                                <div className="mt-2 p-2.5 rounded-lg bg-zinc-950 border border-amber-500/30">
-                                  <span className="block text-[11px] font-black text-amber-300">
-                                    <Icon name="zap" /> Poder de 10% — {p10.name} {p10.cost > 0 ? `(${p10.cost} PE)` : '(Passivo)'}:
-                                  </span>
-                                  <p className="text-xs text-zinc-200 mt-0.5">{p10.description}</p>
+                                <div className="rounded-lg border border-amber-500/30 bg-zinc-950 p-2.5">
+                                  <p className="text-sm font-semibold text-amber-300">
+                                    10%: {p10.name} ({p10.cost > 0 ? `${p10.cost} PE` : 'passivo'})
+                                  </p>
+                                  <ExpandableText text={p10.description} className="mt-0.5 text-zinc-200" />
                                 </div>
                               )}
-                              <div className="mt-2 flex flex-wrap gap-1.5">
-                                {t.powers
-                                  .filter((p) => p.nex > 10)
-                                  .map((p) => (
-                                    <span
-                                      key={p.nex}
-                                      title={p.description}
-                                      className="text-[10px] font-mono bg-zinc-950 text-zinc-400 border border-zinc-800 px-2 py-0.5 rounded"
-                                    >
-                                      {p.nex}%: {p.name}
-                                    </span>
-                                  ))}
-                              </div>
-                            </button>
+                              <TrailPowerDetails powers={t.powers.filter((p) => p.nex > 10)} />
+                            </ChoiceCard>
                           );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                {/* Monstruoso (SaH): elemento escolhido junto com a trilha; fica fixo depois */}
-                {activeTrailId === 'monstruoso' &&
-                  nextNex >= 10 &&
-                  !characterAbilities.find((a) => a.id === 'trail-monstruoso-10')?.chosenElement && (
-                    <div className="p-3 rounded-xl border border-red-800/60 bg-red-950/20 space-y-2">
-                      <p className="text-xs text-zinc-300">
-                        <Icon name="warning" /> Monstruoso: escolha o elemento da sua maldição (define RD, penalidades e a afinidade). Essa escolha é permanente. Em NEX 75% o personagem é banido pela Ordem.
-                      </p>
-                      <div role="radiogroup" aria-label="Elemento do Monstruoso" className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                        {['Sangue', 'Morte', 'Conhecimento', 'Energia'].map((el) => (
-                          <button
-                            key={el}
-                            type="button"
-                            role="radio"
-                            aria-checked={evoMonstruosoElement === el}
-                            onClick={() => setEvoMonstruosoElement(el)}
-                            className={`px-3 py-2 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${elementChoiceClasses(el, evoMonstruosoElement === el)}`}
-                          >
-                            <Icon name={el.toLowerCase()} size={15} /> {el}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                {/* Monstruoso (SaH): escolhas das alterações gerais da Progressão de NEX (25%/35%) */}
-                {activeTrailId === 'monstruoso' &&
-                  (() => {
-                    const stored = characterAbilities.find((a) => a.id === 'trail-monstruoso-10')?.nexProgChoices;
-                    const nexForAlt = separateNexActive ? currentActualNex : nextNex;
-                    const keys = getMissingNexGeneralChoices(nexForAlt, stored);
-                    if (keys.length === 0) return null;
-                    return (
-                      <div className="p-3 rounded-xl border border-purple-700/60 bg-purple-950/20 space-y-2">
-                        <p className="text-xs text-zinc-300">
-                          <Icon name="route" /> Progressão de NEX (Monstruoso): escolha as alterações gerais. Essas escolhas são permanentes.
-                        </p>
-                        <NexGeneralChoicePicker keys={keys} value={evoNexProgChoices} onChange={setEvoNexProgChoices} />
-                      </div>
-                    );
-                  })()}
-
-                {/* Detalhamento do Poder de Trilha Desbloqueado em NEX 40%, 65% ou 99% */}
-                {unlockedTrailPowerAtThisNex && nextNex > 10 && selectedTrailObj && (
-                  <div className="p-4 rounded-xl bg-amber-950/30 border border-amber-500/50 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-black uppercase tracking-wider text-amber-400">
-                        <Icon name="route" /> Novo Poder da Trilha {selectedTrailObj.name} Desbloqueado ({nextNex}%)
-                      </span>
-                      <span className="text-[10px] font-mono font-bold bg-amber-950 text-amber-300 border border-amber-700 px-2 py-0.5 rounded">
-                        {unlockedTrailPowerAtThisNex.cost > 0
-                          ? `${unlockedTrailPowerAtThisNex.cost} PE`
-                          : 'Passivo'}
-                      </span>
-                    </div>
-                    <h4 className="text-sm font-black text-white">
-                      {unlockedTrailPowerAtThisNex.name}
-                    </h4>
-                    <p className="text-xs text-zinc-200 leading-relaxed">
-                      {unlockedTrailPowerAtThisNex.description}
-                    </p>
-                  </div>
-                )}
-
-                {/* Poder de Classe, Transcender ou Versatilidade (NEX 15, 30, 45, 50, 60, 75, 90) */}
-                {(milestone?.grantsClassPower || milestone?.grantsVersatility) && (
-                  <div className="space-y-3 bg-zinc-950 p-4 rounded-xl border border-zinc-800">
-                    <label className="block text-xs font-black uppercase text-amber-400">
-                      {milestone?.grantsVersatility
-                        ? `Versatilidade (NEX 50%: Escolha Poder de ${clsObj.name}, Transcender ou Poder de 10% de outra Trilha)`
-                        : `Escolha seu Poder de NEX ${nextNex}% (Poder de Classe ou Transcender)`}
-                    </label>
-                    <div
-                      className={`grid gap-2 ${
-                        milestone?.grantsVersatility && classTrails.length > 1
-                          ? 'grid-cols-1 sm:grid-cols-3'
-                          : 'grid-cols-2'
-                      }`}
-                    >
-                      {activeTrailId === 'possuido' ? (
-                        <p className="py-2 px-2 rounded-lg text-xs border border-purple-700/60 bg-purple-950/30 text-purple-200 self-center">
-                          <Icon name="ghost" /> Possuído: seus novos poderes de ocultista viram Transcender (+2 PP máximos).
-                        </p>
-                      ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEvoChoiceMode('class_power');
-                          setEvoSelectedPowerId('');
-                          setEvoSkillTrainingPowerIds([]);
                         }}
-                        className={`py-2 px-2 rounded-lg text-xs font-bold border cursor-pointer ${
-                          evoChoiceMode === 'class_power'
-                            ? 'bg-amber-600 text-white border-amber-400'
-                            : 'bg-zinc-900 text-zinc-400 border-zinc-700'
-                        }`}
-                      >
-                        <Icon name="swords" /> Poder de {clsObj.name} (+SAN normal)
-                      </button>
-                      )}
-                      {(!separateNexActive || activeTrailId === 'possuido') ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEvoChoiceMode('transcend');
-                            setEvoSelectedPowerId('');
-                            setEvoSkillTrainingPowerIds([]);
-                          }}
-                          className={`py-2 px-2 rounded-lg text-xs font-bold border cursor-pointer ${
-                            evoChoiceMode === 'transcend'
-                              ? 'bg-purple-600 text-white border-purple-400'
-                              : 'bg-zinc-900 text-zinc-400 border-zinc-700'
-                          }`}
-                        >
-                          <Icon name="conhecimento" /> Transcender (Poder Paranormal)
-                        </button>
-                      ) : (
-                        <p className="py-2 px-2.5 rounded-lg text-[11px] border border-purple-800/50 bg-purple-950/20 text-purple-200 self-center">
-                          <Icon name="route" /> Transcender ocorre nos marcos de NEX (25%, 35%, 50%, 60%, 75%, 90%) no painel de Exposição.
-                        </p>
-                      )}
-                      {milestone?.grantsVersatility && classTrails.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEvoChoiceMode('versatility');
-                            setEvoSelectedPowerId('');
-                            setEvoSkillTrainingPowerIds([]);
-                          }}
-                          className={`py-2 px-2 rounded-lg text-xs font-bold border cursor-pointer ${
-                            evoChoiceMode === 'versatility'
-                              ? 'bg-emerald-600 text-white border-emerald-400'
-                              : 'bg-zinc-900 text-zinc-400 border-zinc-700'
-                          }`}
-                        >
-                          <Icon name="route" /> 1º Poder de outra Trilha
-                        </button>
-                      )}
+                      </PagedList>
                     </div>
+                  )}
 
-                    {evoChoiceMode === 'transcend' && (
-                      <div className="space-y-2">
-                        <p className="text-[11px] text-purple-300 bg-purple-950/40 border border-purple-800/50 p-2.5 rounded-lg">
-                          <Icon name="warning" /> Regra Oficial (p. 114): Ao escolher <strong>Transcender</strong>, você recebe um Poder Paranormal, mas <strong>não recebe o aumento de Sanidade</strong> deste avanço de NEX.
+                  {/* Monstruoso (SaH): elemento escolhido junto com a trilha; fica fixo depois */}
+                  {activeTrailId === 'monstruoso' &&
+                    !characterAbilities.find((a) => a.id === 'trail-monstruoso-10')?.chosenElement && (
+                      <div className="p-3 rounded-xl border border-red-800/60 bg-red-950/20 space-y-2">
+                        <p className="text-sm text-zinc-300">
+                          <Icon name="warning" /> Monstruoso: escolha o elemento da sua maldição (define RD, penalidades e a afinidade). Essa escolha é permanente. Em NEX 75% o personagem é banido pela Ordem.
                         </p>
-                        <div className="flex flex-wrap gap-1.5">
-                          {['ALL', 'Sangue', 'Morte', 'Conhecimento', 'Energia'].map((el) => (
+                        <div role="radiogroup" aria-label="Elemento do Monstruoso" className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                          {PARANORMAL_ELEMENTS.map((el) => (
                             <button
                               key={el}
                               type="button"
-                              onClick={() => setEvoPowerElementFilter(el)}
-                              aria-pressed={evoPowerElementFilter === el}
-                              className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                                el === 'ALL'
-                                  ? evoPowerElementFilter === el
-                                    ? 'border bg-zinc-800 border-zinc-500 text-zinc-100'
-                                    : 'border bg-transparent border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                                  : elementChoiceClasses(el, evoPowerElementFilter === el)
-                              }`}
+                              role="radio"
+                              aria-checked={evoMonstruosoElement === el}
+                              onClick={() => setEvoMonstruosoElement(el)}
+                              className={`trpg-tap px-3 py-2 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 ${elementChoiceClasses(el, evoMonstruosoElement === el)}`}
                             >
-                              {el === 'ALL' ? 'Todos os elementos' : el}
+                              <Icon name={el.toLowerCase()} size={15} /> {el}
                             </button>
                           ))}
                         </div>
                       </div>
                     )}
 
-                    {evoChoiceMode === 'versatility' ? (
-                      <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                        {trailBookTabs}
-                        {trailsInBook
-                          .filter((t) => t.id !== activeTrailId)
-                          .map((t) => {
-                            const p10 = t.powers.find((p) => p.nex === 10);
-                            if (!p10) return null;
-                            const valKey = `versatility:${t.id}`;
-                            const selected = evoSelectedPowerId === valKey;
-                            return (
-                              <button
-                                key={t.id}
-                                type="button"
-                                onClick={() => setEvoSelectedPowerId(valKey)}
-                                className={`w-full text-left p-3 rounded-lg border transition cursor-pointer ${
-                                  selected
-                                    ? 'bg-emerald-600/20 border-emerald-500'
-                                    : 'bg-zinc-900 border-zinc-800 hover:border-zinc-700'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="font-bold text-xs text-white">
-                                    {selected ? '✓ ' : ''}Trilha {t.name} (10%): {p10.name}
-                                  </span>
-                                  <span className="text-[10px] font-mono bg-emerald-950 text-emerald-300 border border-emerald-700 px-1.5 py-0.5 rounded">
-                                    {p10.cost > 0 ? `${p10.cost} PE` : 'Passivo'}
-                                  </span>
-                                </div>
-                                <p className="text-[11px] text-zinc-400 mt-1">{p10.description}</p>
-                              </button>
-                            );
-                          })}
-                      </div>
-                    ) : (
-                      <>
-                        <input
-                          type="text"
-                          value={evoPowerSearch}
-                          onChange={(e) => setEvoPowerSearch(e.target.value)}
-                          placeholder="Pesquisar poder por nome ou efeito..."
-                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-white focus:outline-none focus:border-amber-500"
-                        />
-
-                        {evoChoiceMode === 'class_power' &&
-                          classPowerOptions.some((e) => isOrdemGeneralPower(e)) && (
-                            <>
-                              <div role="tablist" aria-label="Tipo de poder" className="trpg-tabs -mx-1">
-                                {(
-                                  [
-                                    ['class', `De ${clsObj.name.toLowerCase()}`],
-                                    ['general', 'Gerais'],
-                                  ] as const
-                                ).map(([id, label]) => (
-                                  <button
-                                    key={id}
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={evoPowerGroup === id}
-                                    onClick={() => setEvoPowerGroup(id)}
-                                    className="trpg-tab"
-                                  >
-                                    {label}
-                                    <span className="trpg-tab-count">
-                                      {classPowerOptions.filter((e) => isOrdemGeneralPower(e) === (id === 'general')).length}
-                                    </span>
-                                  </button>
-                                ))}
-                              </div>
-                              {evoPowerGroup === 'general' && (
-                                <p className="text-[11px] text-zinc-400">
-                                  Poderes gerais valem para todas as classes e ocupam esta mesma escolha de poder.
-                                </p>
-                              )}
-                            </>
-                          )}
-
-                        <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                          {(evoChoiceMode === 'class_power'
-                            ? classPowerOptions.some((e) => isOrdemGeneralPower(e))
-                              ? classPowerOptions.filter(
-                                  (e) => isOrdemGeneralPower(e) === (evoPowerGroup === 'general')
-                                )
-                              : classPowerOptions
-                            : paranormalPowerOptions
-                          ).map((pw) => {
-                            const check = checkOrdemPowerRequirements(
-                              pw,
-                              { ...(rawSheet as OrdemSheetData), nex: nextNex },
-                              characterAbilities
-                            );
-                            const alreadyOwnedAb = characterAbilities.find(
-                              (ab) =>
-                                ab.name.trim().toLowerCase() === pw.name.trim().toLowerCase() ||
-                                ab.name.trim().toLowerCase() ===
-                                  `${pw.name.trim().toLowerCase()} (afinidade)`
-                            );
-                            const isRepeatableSkillPower = pw.name
-                              .toLowerCase()
-                              .includes('treinamento em perícia');
-                            const canUpgradeAffinity =
-                              evoChoiceMode === 'transcend' &&
-                              Boolean(alreadyOwnedAb) &&
-                              !alreadyOwnedAb?.name.toLowerCase().includes('afinidade') &&
-                              nextNex >= 50 &&
-                              Boolean(effectiveCharAffinity) &&
-                              effectiveCharAffinity?.toLowerCase() ===
-                                (pw.metadata?.element || '').toLowerCase();
-
-                            const isBlockedDuplicate =
-                              Boolean(alreadyOwnedAb) && !isRepeatableSkillPower && !canUpgradeAffinity;
-                            const isUnselectable = !check.met || isBlockedDuplicate;
-                            const selected = evoSelectedPowerId === pw.id;
-
-                            return (
-                              <button
-                                key={pw.id}
-                                type="button"
-                                disabled={isUnselectable}
-                                onClick={() => {
-                                  if (isUnselectable) return;
-                                  setEvoSelectedPowerId(pw.id);
-                                  setEvoSkillTrainingPowerIds([]);
-                                }}
-                                className={`w-full text-left p-3 rounded-lg border transition ${
-                                  isUnselectable
-                                    ? 'bg-zinc-950 border-zinc-800/50 opacity-50 cursor-not-allowed'
-                                    : selected
-                                    ? 'bg-amber-600/20 border-amber-500 cursor-pointer'
-                                    : 'bg-zinc-900 border-zinc-800 hover:border-zinc-700 cursor-pointer'
-                                }`}
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className="font-bold text-xs text-white">{pw.name}</span>
-                                    <SourceTagBadge
-                                      sourceId={resolveEntrySourceId(pw, 'ordem-paranormal')}
-                                      system="ordem-paranormal"
-                                    />
-                                    {pw.metadata?.element && (
-                                      <ElementBadge element={pw.metadata.element} />
-                                    )}
-                                  </div>
-                                  <div className="flex items-center gap-1.5">
-                                    {isBlockedDuplicate ? (
-                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">
-                                        ✓ Já possui na ficha
-                                      </span>
-                                    ) : canUpgradeAffinity ? (
-                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-purple-900 text-purple-200 border border-purple-500">
-                                        <Icon name="conhecimento" /> Desbloquear Afinidade
-                                      </span>
-                                    ) : (
-                                      <span
-                                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                                          check.met
-                                            ? 'bg-emerald-950 text-emerald-300'
-                                            : 'bg-red-950 text-red-300'
-                                        }`}
-                                      >
-                                        {check.met ? '✓ Pré-req OK' : `Falta: ${check.missing.join(', ')}`}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                                <p className="text-[11px] text-zinc-400 mt-1">{pw.description}</p>
-                              </button>
-                            );
-                          })}
+                  {/* Monstruoso (SaH): escolhas das alterações gerais da Progressão de NEX (25%/35%) */}
+                  {activeTrailId === 'monstruoso' &&
+                    (() => {
+                      const keys = getPendingNexGeneralChoices(currentActualNex, nextNex);
+                      if (keys.length === 0) return null;
+                      return (
+                        <div className="p-3 rounded-xl border border-purple-700/60 bg-purple-950/20 space-y-2">
+                          <p className="text-sm text-zinc-300">
+                            <Icon name="route" /> Progressão de NEX (Monstruoso): escolha as alterações gerais. Essas escolhas são permanentes.
+                          </p>
+                          <NexGeneralChoicePicker keys={keys} value={evoNexProgChoices} onChange={setEvoNexProgChoices} />
                         </div>
+                      );
+                    })()}
+                </>
+              )}
 
-                        {/* Seletor de 2 perícias quando Treinamento em Perícia for escolhido */}
-                        {evoChoiceMode === 'class_power' &&
-                          (() => {
-                            const selectedEntry = classPowerOptions.find(
-                              (e) => e.id === evoSelectedPowerId
-                            );
-                            if (
-                              !selectedEntry?.name
-                                .toLowerCase()
-                                .includes('treinamento em perícia')
-                            ) {
-                              return null;
-                            }
-                            const eligibleSkills = (rawSheet.skills || []).filter((sk: any) => {
-                              const deg = Number(sk.trainingDegree || 0);
-                              return (
-                                deg === 0 ||
-                                (deg === 5 && nextNex >= 35) ||
-                                (deg === 10 && nextNex >= 70)
-                              );
-                            });
-
-                            return (
-                              <div className="mt-2 p-3 rounded-xl bg-zinc-900 border border-amber-500/40 space-y-2">
-                                <div className="flex items-center justify-between text-xs">
-                                  <span className="font-bold text-amber-300">
-                                    <Icon name="graduation" /> Treinamento em Perícia: Escolha até 2 perícias para evoluir
-                                  </span>
-                                  <span className="font-mono text-amber-200">
-                                    {evoSkillTrainingPowerIds.length} / 2
-                                  </span>
-                                </div>
-                                <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">
-                                  {eligibleSkills.map((sk: any) => {
-                                    const picked = evoSkillTrainingPowerIds.includes(sk.id);
-                                    const deg = Number(sk.trainingDegree || 0);
-                                    const nextDeg = deg === 0 ? 5 : deg === 5 ? 10 : 15;
-                                    const full =
-                                      !picked && evoSkillTrainingPowerIds.length >= 2;
-                                    return (
-                                      <button
-                                        key={sk.id}
-                                        type="button"
-                                        disabled={full}
-                                        onClick={() =>
-                                          setEvoSkillTrainingPowerIds((prev) =>
-                                            prev.includes(sk.id)
-                                              ? prev.filter((id) => id !== sk.id)
-                                              : prev.length < 2
-                                              ? [...prev, sk.id]
-                                              : prev
-                                          )
-                                        }
-                                        className={`px-2 py-1 rounded text-[11px] font-bold border cursor-pointer ${
-                                          picked
-                                            ? 'bg-amber-600 text-white border-amber-400'
-                                            : full
-                                            ? 'bg-zinc-950 text-zinc-600 border-zinc-800 cursor-not-allowed'
-                                            : 'bg-zinc-950 text-zinc-300 border-zinc-700 hover:border-zinc-500'
-                                        }`}
-                                      >
-                                        {picked ? '✓ ' : ''}
-                                        {sk.name} (+{deg} → +{nextDeg})
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            );
-                          })()}
-
-                        {/* Seletor de Ritual quando Aprender Ritual (Transcender) for escolhido */}
-                        {evoChoiceMode === 'transcend' &&
-                          (() => {
-                            const selectedEntry = paranormalPowerOptions.find(
-                              (e) => e.id === evoSelectedPowerId
-                            );
-                            if (
-                              !selectedEntry ||
-                              (selectedEntry.id !== 'ord-para-aprender-ritual' &&
-                                !selectedEntry.name.toLowerCase().includes('aprender ritual'))
-                            ) {
-                              return null;
-                            }
-                            const maxAprenderCircle = Math.min(2, maxCircleUnlocked);
-                            const eligibleKnownSet = createKnownRitualsKeySet(characterAbilities);
-                            const eligibleRituals = (
-                              compendiumEntries.filter((e) => e.category === 'spell').length > 0
-                                ? compendiumEntries.filter((e) => e.category === 'spell')
-                                : ORDEM_COMPENDIUM_ENTRIES.filter((e) => e.category === 'spell')
-                            )
-                              .filter((r) =>
-                                matchesContentSourceFilter(
-                                  resolveEntrySourceId(r, 'ordem-paranormal'),
-                                  evoSourceFilter,
-                                  campaignAllowedSources,
-                                  'ordem-paranormal'
-                                )
-                              )
-                              .filter((r) => (r.metadata?.circle || 1) <= maxAprenderCircle)
-                              .sort((a, b) => {
-                                const ownedA = isOrdemRitualAlreadyOwned(a, characterAbilities, eligibleKnownSet) ? 1 : 0;
-                                const ownedB = isOrdemRitualAlreadyOwned(b, characterAbilities, eligibleKnownSet) ? 1 : 0;
-                                if (ownedA !== ownedB) return ownedA - ownedB;
-                                return a.name.localeCompare(b.name, 'pt-BR');
-                              });
-
-                            return (
-                              <div className="mt-2 p-3 rounded-xl bg-zinc-900 border border-purple-500/40 space-y-2">
-                                <label className="block text-xs font-bold text-purple-300">
-                                  <Icon name="sigil" /> Aprender Ritual: Escolha o Ritual (até {maxAprenderCircle}º Círculo)
-                                </label>
-                                <select
-                                  value={evoExtraPowerRitualId}
-                                  onChange={(e) => setEvoExtraPowerRitualId(e.target.value)}
-                                  className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-purple-700 text-xs text-white"
-                                >
-                                  <option value="">-- Selecione um Ritual --</option>
-                                  {eligibleRituals.map((r) => {
-                                    const alreadyOwned = isOrdemRitualAlreadyOwned(r, characterAbilities, eligibleKnownSet);
-                                    return (
-                                      <option key={r.id} value={r.id} disabled={alreadyOwned}>
-                                        {r.name} ({r.metadata?.circle || 1}ºC • {r.metadata?.element || 'Paranormal'}){alreadyOwned ? ' [✓ Já possui]' : ''}
-                                      </option>
-                                    );
-                                  })}
-                                </select>
-                              </div>
-                            );
-                          })()}
-
-                        {/* Seletor de Poder de Outra Classe quando Expansão de Conhecimento for escolhido */}
-                        {evoChoiceMode === 'transcend' &&
-                          (() => {
-                            const selectedEntry = paranormalPowerOptions.find(
-                              (e) => e.id === evoSelectedPowerId
-                            );
-                            if (
-                              !selectedEntry ||
-                              (selectedEntry.id !== 'ord-para-conh-expansao' &&
-                                !selectedEntry.name
-                                  .toLowerCase()
-                                  .includes('expansão de conhecimento'))
-                            ) {
-                              return null;
-                            }
-                            const otherClassPowers = allPowerEntries
-                              .filter((e) =>
-                                matchesContentSourceFilter(
-                                  resolveEntrySourceId(e, 'ordem-paranormal'),
-                                  evoSourceFilter,
-                                  campaignAllowedSources,
-                                  'ordem-paranormal'
-                                )
-                              )
-                              .filter((e) => {
-                                const ln = e.name.toLowerCase();
-                                const lr = (e.metadata?.requirements || '').toLowerCase();
-                                if (
-                                  ln.includes('ataque especial') ||
-                                  ln.includes('treinamento em perícia')
-                                ) {
-                                  return false;
-                                }
-                                return !lr.includes(
-                                  String(rawSheet.characterClass || '').toLowerCase()
-                                );
-                              })
-                              .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-
-                            return (
-                              <div className="mt-2 p-3 rounded-xl bg-zinc-900 border border-amber-500/40 space-y-2">
-                                <label className="block text-xs font-bold text-amber-300">
-                                  <Icon name="conhecimento" /> Expansão de Conhecimento: Escolha 1 Poder de Outra Classe
-                                </label>
-                                <select
-                                  value={evoExpansaoPowerId}
-                                  onChange={(e) => setEvoExpansaoPowerId(e.target.value)}
-                                  className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-amber-700 text-xs text-white"
-                                >
-                                  <option value="">-- Selecione um Poder de Outra Classe --</option>
-                                  {otherClassPowers.map((p) => (
-                                    <option key={p.id} value={p.id}>
-                                      {p.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            );
-                          })()}
-                      </>
+              {step === 'poder' && (
+                <>
+                  <h3 className="text-base font-semibold text-zinc-100">
+                    {milestone?.grantsVersatility
+                      ? `Versatilidade: poder de ${clsObj.name}, Transcender ou o poder de 10% de outra trilha`
+                      : `Escolha seu poder de NEX ${nextNex}%`}
+                  </h3>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    {activeTrailId === 'possuido' ? (
+                      <p className="self-center rounded-lg border border-purple-700/60 bg-purple-950/30 px-3 py-2 text-sm text-purple-200">
+                        Possuído: seus novos poderes de ocultista viram Transcender (+2 PP máximos).
+                      </p>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-pressed={evoChoiceMode === 'class_power'}
+                        onClick={() => pickPowerMode('class_power')}
+                        className={modeButtonClass(evoChoiceMode === 'class_power')}
+                      >
+                        <Icon name="swords" /> Poder de {clsObj.name}
+                      </button>
+                    )}
+                    {!separateNexActive || activeTrailId === 'possuido' ? (
+                      <button
+                        type="button"
+                        aria-pressed={evoChoiceMode === 'transcend'}
+                        onClick={() => pickPowerMode('transcend')}
+                        className={modeButtonClass(evoChoiceMode === 'transcend')}
+                      >
+                        <Icon name="conhecimento" /> Transcender
+                      </button>
+                    ) : (
+                      <p className="self-center rounded-lg border border-purple-800/50 bg-purple-950/20 px-3 py-2 text-sm text-purple-200">
+                        Transcender ocorre nos marcos de NEX (25%, 35%, 50%, 60%, 75%, 90%) no painel de Exposição.
+                      </p>
+                    )}
+                    {milestone?.grantsVersatility && classTrails.length > 1 && (
+                      <button
+                        type="button"
+                        aria-pressed={evoChoiceMode === 'versatility'}
+                        onClick={() => pickPowerMode('versatility')}
+                        className={modeButtonClass(evoChoiceMode === 'versatility')}
+                      >
+                        <Icon name="route" /> 1º poder de outra trilha
+                      </button>
                     )}
                   </div>
-                )}
 
-                {/* Aumento de Atributo (NEX 20, 50, 80, 95) */}
-                {milestone?.grantsAttributeIncrease && (
-                  <div className="space-y-2 bg-zinc-950 p-4 rounded-xl border border-zinc-800">
-                    <label className="block text-xs font-black uppercase text-amber-400">
-                      <Icon name="trending" /> Aumento de Atributo (+1 ponto, máx. 5)
-                    </label>
-                    <div className="grid grid-cols-5 gap-2">
-                      {(['agi', 'for', 'int', 'pre', 'vig'] as const).map((k) => {
-                        const curr = Number(rawSheet.attributes?.[k] ?? 1);
-                        const blockedByDecrepitude = isAttrBlockedByAge(k);
+                  {evoChoiceMode === 'versatility' ? (
+                    <>
+                      {trailBookTabs}
+                      <PagedList
+                        items={trailsInBook.filter((t) => t.id !== activeTrailId && t.powers.some((p) => p.nex === 10))}
+                        itemKey={(t) => t.id}
+                        resetKey={activeEvoTrailBook}
+                        isSelected={(t) => evoSelectedPowerId === `versatility:${t.id}`}
+                        selectedLabel={selectedPowerName}
+                        selectedOutNote="em outro livro"
+                      >
+                        {(t) => {
+                          const p10 = t.powers.find((p) => p.nex === 10)!;
+                          return (
+                            <ChoiceCard
+                              title={p10.name}
+                              meta={p10.cost > 0 ? `${p10.cost} PE` : 'Passivo'}
+                              selected={evoSelectedPowerId === `versatility:${t.id}`}
+                              onSelect={() => setEvoSelectedPowerId(`versatility:${t.id}`)}
+                              description={p10.description}
+                            >
+                              <p className="text-sm text-zinc-400">Trilha {t.name}</p>
+                            </ChoiceCard>
+                          );
+                        }}
+                      </PagedList>
+                    </>
+                  ) : (
+                    <>
+                      {evoChoiceMode === 'transcend' && (
+                        <p className="rounded-lg border border-purple-800/50 bg-purple-950/40 p-2.5 text-sm text-purple-200">
+                          Transcender dá um poder paranormal, mas você <strong>não recebe a Sanidade</strong> deste avanço (p. 114).
+                        </p>
+                      )}
+                      {evoChoiceMode === 'transcend' &&
+                        evoFlags.affinity &&
+                        !evoAffinity &&
+                        paranormalPowerOptions.some((pw) => findOwnedPower(pw)) && (
+                          <p className="text-sm text-zinc-300">
+                            Para receber a afinidade de um poder que você já tem, escolha antes o seu elemento.{' '}
+                            <button
+                              type="button"
+                              onClick={() => goToStep('afinidade')}
+                              className="font-semibold text-amber-300 underline"
+                            >
+                              Escolher afinidade
+                            </button>
+                          </p>
+                        )}
+                      <input
+                        type="search"
+                        value={evoPowerSearch}
+                        onChange={(e) => setEvoPowerSearch(e.target.value)}
+                        aria-label="Pesquisar poder"
+                        placeholder="Pesquisar por nome ou efeito"
+                        className="trpg-input"
+                      />
+                      {evoChoiceMode === 'transcend' &&
+                        elementFilter(['ALL', ...PARANORMAL_ELEMENTS], evoPowerElementFilter, setEvoPowerElementFilter)}
+                      {sourceFilterBar}
+                      {evoChoiceMode === 'class_power' && hasGeneralPowers && (
+                        <div role="tablist" aria-label="Tipo de poder" className="trpg-tabs -mx-1">
+                          {(
+                            [
+                              ['class', `De ${clsObj.name.toLowerCase()}`],
+                              ['general', 'Gerais'],
+                            ] as const
+                          ).map(([id, label]) => (
+                            <button
+                              key={id}
+                              type="button"
+                              role="tab"
+                              aria-selected={evoPowerGroup === id}
+                              onClick={() => setEvoPowerGroup(id)}
+                              className="trpg-tab"
+                            >
+                              {label}
+                              <span className="trpg-tab-count">
+                                {classPowerOptions.filter((e) => isOrdemGeneralPower(e) === (id === 'general')).length}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <PagedList
+                        items={powerList}
+                        itemKey={(pw) => pw.id}
+                        resetKey={`${evoChoiceMode}|${evoPowerGroup}|${evoPowerSearch}|${evoPowerElementFilter}|${evoSourceFilter.join()}`}
+                        isSelected={(pw) => pw.id === evoSelectedPowerId}
+                        selectedLabel={selectedPowerName}
+                      >
+                        {(pw) => {
+                          const check = checkOrdemPowerRequirements(pw, evoSheetForCheck, characterAbilities);
+                          const owned = findOwnedPower(pw);
+                          const canUpgradeAffinity = canUpgradePowerAffinity(pw, evoChoiceMode);
+                          const isBlockedDuplicate =
+                            Boolean(owned) &&
+                            !pw.name.toLowerCase().includes('treinamento em perícia') &&
+                            !canUpgradeAffinity;
+                          const selected = evoSelectedPowerId === pw.id;
+                          return (
+                            <ChoiceCard
+                              title={pw.name}
+                              badges={
+                                <>
+                                  <SourceTagBadge
+                                    sourceId={resolveEntrySourceId(pw, 'ordem-paranormal')}
+                                    system="ordem-paranormal"
+                                  />
+                                  {pw.metadata?.element && <ElementBadge element={pw.metadata.element} />}
+                                </>
+                              }
+                              selected={selected}
+                              disabled={!check.met || isBlockedDuplicate}
+                              disabledReason={
+                                isBlockedDuplicate ? 'Você já tem este poder' : `Falta: ${check.missing.join(', ')}`
+                              }
+                              onSelect={() => {
+                                if (selected) return;
+                                setEvoSelectedPowerId(pw.id);
+                                setEvoSkillTrainingPowerIds([]);
+                                setEvoExtraPowerRitualId('');
+                                setEvoExpansaoPowerId('');
+                              }}
+                              description={pw.description}
+                            >
+                              {canUpgradeAffinity && (
+                                <p className="text-sm font-semibold text-purple-300">Você já tem: recebe a afinidade</p>
+                              )}
+                              {selected && renderPowerExtras(pw)}
+                            </ChoiceCard>
+                          );
+                        }}
+                      </PagedList>
+                    </>
+                  )}
+                </>
+              )}
+
+              {step === 'atributo' && (
+                <>
+                  <h3 className="text-base font-semibold text-zinc-100">Aumente um atributo em 1 (máximo 5)</h3>
+                  <div role="radiogroup" aria-label="Atributo que vai aumentar" className="grid gap-2 sm:grid-cols-5">
+                    {ATTR_KEYS.map((k) => {
+                      const curr = Number(rawSheet.attributes?.[k] ?? 1);
+                      const blockedByAge = isAttrBlockedByAge(k);
+                      const atCap = curr >= ageAttrCap(k, 5);
+                      return (
+                        <button
+                          key={k}
+                          type="button"
+                          role="radio"
+                          aria-checked={evoAttrKey === k}
+                          disabled={atCap || blockedByAge}
+                          onClick={() => {
+                            setEvoAttrKey(k);
+                            // Menos INT = menos perícias: as que passarem do novo limite saem da seleção
+                            setEvoUpgradeSkills((prev) => prev.slice(0, skillUpgradeLimit(k)));
+                          }}
+                          className={`trpg-tap flex items-center justify-between gap-2 rounded-xl border px-3 py-3 text-left disabled:cursor-not-allowed disabled:border-dashed sm:flex-col sm:justify-center sm:text-center ${
+                            evoAttrKey === k
+                              ? 'bg-amber-600 text-white border-amber-400'
+                              : 'bg-zinc-900 text-zinc-200 border-zinc-700 hover:border-zinc-500 disabled:bg-zinc-950 disabled:text-zinc-400'
+                          }`}
+                        >
+                          <span className="text-sm font-semibold">{ATTR_LABELS[k]}</span>
+                          <span className="text-sm trpg-num">
+                            {blockedByAge ? `${curr} (travado pela idade)` : atCap ? `${curr} (no limite)` : `${curr} → ${curr + 1}`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              {step === 'treinamento' && (
+                <>
+                  <div>
+                    <h3 className="text-base font-semibold text-zinc-100">
+                      Escolha as perícias que viram {nextNex >= 70 ? 'Expert (+15)' : 'Veterano (+10)'}
+                    </h3>
+                    <p className="text-sm text-zinc-400">
+                      Até {maxSkillUpgrades}: {clsObj.trainingUpgradeBase} da classe + {Math.max(0, effIntForTraining)} de Intelecto.{' '}
+                      <span className="font-semibold text-amber-300 trpg-num" aria-live="polite">
+                        {evoUpgradeSkills.length}/{maxSkillUpgrades} escolhidas
+                      </span>
+                    </p>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {(rawSheet.skills || [])
+                      .filter((s: any) => (nextNex >= 70 ? s.trainingDegree === 10 : s.trainingDegree === 5))
+                      .map((sk: any) => {
+                        const picked = evoUpgradeSkills.includes(sk.id);
                         return (
                           <button
-                            key={k}
+                            key={sk.id}
                             type="button"
-                            disabled={curr >= ageAttrCap(k, 5) || blockedByDecrepitude}
-                            title={
-                              blockedByDecrepitude
-                                ? 'Decrepitude (Idoso): não pode aumentar AGI, FOR ou VIG.'
-                                : undefined
+                            aria-pressed={picked}
+                            disabled={!picked && evoUpgradeSkills.length >= maxSkillUpgrades}
+                            onClick={() =>
+                              setEvoUpgradeSkills((prev) =>
+                                prev.includes(sk.id)
+                                  ? prev.filter((i) => i !== sk.id)
+                                  : prev.length >= maxSkillUpgrades
+                                    ? prev
+                                    : [...prev, sk.id]
+                              )
                             }
-                            onClick={() => setEvoAttrKey(k)}
-                            className={`py-2 rounded-lg text-xs font-black uppercase border cursor-pointer ${
-                              evoAttrKey === k
+                            className={`trpg-tap flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${
+                              picked
                                 ? 'bg-amber-600 text-white border-amber-400'
-                                : 'bg-zinc-900 text-zinc-300 border-zinc-800 disabled:opacity-40'
+                                : 'bg-zinc-900 text-zinc-200 border-zinc-700 hover:border-zinc-500'
                             }`}
                           >
-                            {k} ({curr} → {Math.min(5, curr + 1)})
+                            <span>{sk.name}</span>
+                            <span className="trpg-num">
+                              +{sk.trainingDegree} → +{nextNex >= 70 ? 15 : 10}
+                            </span>
                           </button>
                         );
                       })}
-                    </div>
                   </div>
-                )}
+                </>
+              )}
 
-                {/* Grau de Treinamento (NEX 35 Veterano, NEX 70 Expert) COM LIMITE OFICIAL (BASE + INT) */}
-                {milestone?.grantsTrainingUpgrade && (
-                  <div className="space-y-2.5 bg-zinc-950 p-4 rounded-xl border border-zinc-800">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="block text-xs font-black uppercase text-amber-400">
-                        <Icon name="graduation" /> Grau de Treinamento ({nextNex >= 70 ? 'Expert +15' : 'Veterano +10'}): Escolha até {maxSkillUpgrades} perícias ({clsObj.trainingUpgradeBase} da classe + {Math.max(0, effIntForTraining)} INT)
-                      </label>
-                      <span
-                        className={`text-xs font-mono font-bold px-2.5 py-0.5 rounded border ${
-                          evoUpgradeSkills.length === maxSkillUpgrades
-                            ? 'bg-emerald-950 text-emerald-300 border-emerald-700'
-                            : 'bg-zinc-900 text-amber-300 border-zinc-700'
-                        }`}
-                      >
-                        Selecionadas: {evoUpgradeSkills.length} / {maxSkillUpgrades}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {(rawSheet.skills || [])
-                        .filter((s: any) =>
-                          nextNex >= 70 ? s.trainingDegree === 10 : s.trainingDegree === 5
-                        )
-                        .map((sk: any) => {
-                          const picked = evoUpgradeSkills.includes(sk.id);
-                          const limitReached =
-                            !picked && evoUpgradeSkills.length >= maxSkillUpgrades;
-                          return (
-                            <button
-                              key={sk.id}
-                              type="button"
-                              disabled={limitReached}
-                              onClick={() =>
-                                setEvoUpgradeSkills((prev) => {
-                                  if (prev.includes(sk.id)) {
-                                    return prev.filter((i) => i !== sk.id);
-                                  }
-                                  if (prev.length >= maxSkillUpgrades) return prev;
-                                  return [...prev, sk.id];
-                                })
-                              }
-                              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition ${
-                                picked
-                                  ? 'bg-amber-600 text-white border-amber-400 cursor-pointer'
-                                  : limitReached
-                                  ? 'bg-zinc-950 text-zinc-600 border-zinc-800/50 cursor-not-allowed'
-                                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-600 cursor-pointer'
-                              }`}
-                            >
-                              {picked ? '✓ ' : ''}
-                              {sk.name} (+{sk.trainingDegree} → +{nextNex >= 70 ? 15 : 10})
-                            </button>
-                          );
-                        })}
-                    </div>
+              {step === 'afinidade' && (
+                <>
+                  <div>
+                    <h3 className="text-base font-semibold text-zinc-100">Escolha o elemento da sua afinidade</h3>
+                    <p className="text-sm text-zinc-400">
+                      Em NEX 50% você se conecta a um elemento do Outro Lado. A escolha vale para o resto da campanha.
+                    </p>
                   </div>
-                )}
-
-                {/* Afinidade Elemental em NEX 50% */}
-                {milestone?.grantsAffinity && (!separateNexActive || currentActualNex >= 50) && (
-                  <div className="space-y-2 bg-zinc-950 p-4 rounded-xl border border-purple-500/40">
-                    <label className="block text-xs font-black uppercase text-purple-300">
-                      <Icon name="conhecimento" /> Afinidade com Elemento Paranormal (NEX 50%)
-                    </label>
-                    <div role="radiogroup" aria-label="Elemento de afinidade" className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                      {['Sangue', 'Morte', 'Conhecimento', 'Energia'].map((el) => {
-                        const monstroEl = characterAbilities.find((a) => a.id === 'trail-monstruoso-10')?.chosenElement;
-                        const locked = Boolean(monstroEl && monstroEl !== el);
-                        return (
+                  <div role="radiogroup" aria-label="Elemento de afinidade" className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {PARANORMAL_ELEMENTS.map((el) => {
+                      const locked = Boolean(monstruosoLockedElement && monstruosoLockedElement !== el);
+                      return (
                         <button
                           key={el}
                           type="button"
                           role="radio"
                           aria-checked={evoAffinity === el}
                           disabled={locked}
-                          title={locked ? `Monstruoso: sua afinidade precisa ser ${monstroEl}` : undefined}
-                          onClick={() => !locked && setEvoAffinity(el)}
-                          className={`px-3 py-2 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 ${elementChoiceClasses(el, evoAffinity === el)}`}
+                          onClick={() => {
+                            setEvoAffinity(el);
+                            // Afinidade de um poder que ele já tinha: só vale no elemento escolhido
+                            const picked = evoChoiceMode === 'transcend' ? findPower(evoSelectedPowerId) : undefined;
+                            if (picked && findOwnedPower(picked) && (picked.metadata?.element || '').toLowerCase() !== el.toLowerCase()) {
+                              setEvoSelectedPowerId('');
+                            }
+                          }}
+                          className={`trpg-tap px-3 py-3 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed ${elementChoiceClasses(el, evoAffinity === el)}`}
                         >
-                          <Icon name={el.toLowerCase()} size={15} /> {el}
+                          <Icon name={el.toLowerCase()} size={16} /> {el}
                         </button>
-                        );
-                      })}
-                    </div>
+                      );
+                    })}
                   </div>
-                )}
+                  {monstruosoLockedElement && (
+                    <p className="text-sm text-zinc-300">Monstruoso: sua afinidade precisa ser {monstruosoLockedElement}.</p>
+                  )}
+                </>
+              )}
 
-                {/* Ocultista: +1 Ritual aprendido conforme Limites da Compreensão Humana */}
-                {rawSheet.characterClass === 'ocultista' &&
-                  doesOcultistaLearnRitualAtStep(nextNex, campaignSeriesRules, Boolean(campaign)) && (
-                  <div className="space-y-3 bg-zinc-950 p-4 rounded-xl border border-purple-500/40">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="block text-xs font-black uppercase text-purple-300">
-                        <Icon name="sigil" /> Escolhido pelo Outro Lado: Escolha +1 Novo Ritual (Até {maxCircleUnlocked}º Círculo)
-                      </label>
-                      {evoNewRitualId && (
-                        <span className="text-xs font-bold text-emerald-400">
-                          ✓ Ritual selecionado
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="text"
-                        value={evoRitualSearch}
-                        onChange={(e) => setEvoRitualSearch(e.target.value)}
-                        placeholder="Pesquisar ritual por nome ou efeito..."
-                        className="flex-1 px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-white focus:outline-none focus:border-purple-500"
-                      />
-                      <div className="flex flex-wrap gap-1">
-                        {(['ALL', 1, 2, 3, 4] as const)
-                          .filter((c) => c === 'ALL' || c <= maxCircleUnlocked)
-                          .map((c) => (
-                            <button
-                              key={String(c)}
-                              type="button"
-                              onClick={() => setEvoRitualCircleFilter(c)}
-                              className={`px-2 py-1 rounded text-[10px] font-bold border cursor-pointer ${
-                                evoRitualCircleFilter === c
-                                  ? 'bg-purple-600 border-purple-400 text-white'
-                                  : 'bg-zinc-900 border-zinc-800 text-zinc-400'
-                              }`}
-                            >
-                              {c === 'ALL' ? 'Todos Círc.' : `${c}ºC`}
-                            </button>
-                          ))}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap gap-1">
-                      {['ALL', 'Sangue', 'Morte', 'Conhecimento', 'Energia', 'Medo'].map((el) => (
-                        <button
-                          key={el}
-                          type="button"
-                          onClick={() => setEvoRitualElementFilter(el)}
-                          aria-pressed={evoRitualElementFilter === el}
-                          className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                            el === 'ALL'
-                              ? evoRitualElementFilter === el
-                                ? 'border bg-zinc-800 border-zinc-500 text-zinc-100'
-                                : 'border bg-transparent border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                              : elementChoiceClasses(el, evoRitualElementFilter === el)
-                          }`}
-                        >
-                          {el === 'ALL' ? 'Todos os elementos' : el}
-                        </button>
-                      ))}
-                    </div>
-
-                    {evoShowAmaldicoarPrompt && (
-                      <div className="p-3.5 rounded-xl bg-amber-950/40 border-2 border-amber-500 flex flex-col gap-2.5">
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <span className="text-[10px] font-black uppercase text-amber-400">
-                              <Icon name="sigil" /> Escolha Obrigatória do Ritual
-                            </span>
-                            <h5 className="text-xs font-black text-white">
-                              De qual elemento você quer aprender &quot;Amaldiçoar Arma&quot;?
-                            </h5>
-                          </div>
+              {step === 'ritual' && (
+                <>
+                  <h3 className="text-base font-semibold text-zinc-100">
+                    Aprenda um novo ritual (até {maxCircleUnlocked}º círculo)
+                  </h3>
+                  <input
+                    type="search"
+                    value={evoRitualSearch}
+                    onChange={(e) => setEvoRitualSearch(e.target.value)}
+                    aria-label="Pesquisar ritual"
+                    placeholder="Pesquisar por nome ou efeito"
+                    className="trpg-input"
+                  />
+                  {maxCircleUnlocked > 1 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {(['ALL', 1, 2, 3, 4] as const)
+                        .filter((c) => c === 'ALL' || c <= maxCircleUnlocked)
+                        .map((c) => (
                           <button
+                            key={String(c)}
                             type="button"
-                            onClick={() => setEvoShowAmaldicoarPrompt(false)}
-                            className="text-xs text-zinc-400 hover:text-white px-2 py-0.5"
-                          >
-                            ✕
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                          {(
-                            [
-                              { el: 'Sangue', icon: 'sangue' },
-                              { el: 'Morte', icon: 'morte' },
-                              { el: 'Conhecimento', icon: 'conhecimento' },
-                              { el: 'Energia', icon: 'energia' },
-                            ] as const
-                          ).map((opt) => {
-                            const hasThisEl = characterAbilities.some((ab) =>
-                              ab.name.toLowerCase().includes(`amaldiçoar arma — ${opt.el.toLowerCase()}`)
-                            );
-                            return (
-                              <button
-                                key={opt.el}
-                                type="button"
-                                disabled={hasThisEl}
-                                onClick={() => {
-                                  setEvoNewRitualId(`ord-rit-amaldicoar-arma:${opt.el}`);
-                                  setEvoShowAmaldicoarPrompt(false);
-                                }}
-                                className={`py-2 px-2.5 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed ${elementChoiceClasses(opt.el, false)}`}
-                              >
-                                <Icon name={opt.icon} size={16} />
-                                <span>{opt.el}</span>
-                                {hasThisEl && <span>(Já tem)</span>}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                      {allRitualsUpToCircle.map((r) => {
-                        const isAmaldicoar =
-                          r.id === 'ord-rit-amaldicoar-arma' ||
-                          r.name.toLowerCase().includes('amaldiçoar arma');
-                        const alreadyKnown = isOrdemRitualAlreadyOwned(r, characterAbilities, evoKnownRitualsSet);
-                        const isPicked =
-                          evoNewRitualId === r.id || evoNewRitualId.startsWith(`${r.id}:`);
-                        const pickedElement = evoNewRitualId.startsWith(`${r.id}:`)
-                          ? evoNewRitualId.split(':')[1]
-                          : undefined;
-                        return (
-                          <button
-                            key={r.id}
-                            type="button"
-                            disabled={alreadyKnown}
-                            onClick={() => {
-                              if (isAmaldicoar) {
-                                setEvoShowAmaldicoarPrompt(true);
-                              } else {
-                                setEvoNewRitualId(r.id);
-                                setEvoShowAmaldicoarPrompt(false);
-                              }
-                            }}
-                            className={`w-full text-left p-3 rounded-xl border transition ${
-                              alreadyKnown
-                                ? 'bg-zinc-950 border-zinc-800/50 opacity-50 cursor-not-allowed'
-                                : isPicked
-                                ? 'bg-purple-600/20 border-purple-400 ring-1 ring-purple-400/40 cursor-pointer'
-                                : 'bg-zinc-900 border-zinc-800 hover:border-zinc-700 cursor-pointer'
+                            aria-pressed={evoRitualCircleFilter === c}
+                            onClick={() => setEvoRitualCircleFilter(c)}
+                            className={`trpg-tap px-3 py-1 rounded-full text-sm font-semibold border ${
+                              evoRitualCircleFilter === c
+                                ? 'bg-zinc-800 border-zinc-500 text-zinc-100'
+                                : 'bg-transparent border-zinc-800 text-zinc-400 hover:text-zinc-200'
                             }`}
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-bold text-xs text-white">
-                                  {isPicked ? '✓ ' : ''}
-                                  {r.name}
-                                  {pickedElement ? ` (${pickedElement})` : ''}
-                                </span>
-                                <SourceTagBadge
-                                  sourceId={resolveEntrySourceId(r, 'ordem-paranormal')}
-                                  system="ordem-paranormal"
-                                />
-                                <span className="text-xs text-zinc-400 trpg-num">{r.metadata?.circle || 1}º círculo</span>
-                                <ElementBadge element={r.metadata?.element || 'Paranormal'} />
-                                <span className="text-[10px] font-mono bg-blue-950 text-blue-300 border border-blue-800 px-1.5 py-0.5 rounded">
-                                  {r.cost} PE
-                                </span>
-                                {r.metadata?.damageFormula && (
-                                  <span className="text-[10px] font-mono bg-red-950 text-red-300 border border-red-800 px-1.5 py-0.5 rounded">
-                                    <Icon name="d20" /> {r.metadata.damageFormula}
-                                  </span>
-                                )}
-                              </div>
-                              {alreadyKnown && (
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">
-                                  ✓ Já conhecido
+                            {c === 'ALL' ? 'Todos os círculos' : `${c}º`}
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                  {elementFilter(['ALL', ...PARANORMAL_ELEMENTS, 'Medo'], evoRitualElementFilter, setEvoRitualElementFilter)}
+                  {sourceFilterBar}
+                  <PagedList
+                    items={allRitualsUpToCircle}
+                    itemKey={(r) => r.id}
+                    resetKey={`${evoRitualSearch}|${evoRitualElementFilter}|${evoRitualCircleFilter}|${evoSourceFilter.join()}`}
+                    isSelected={(r) => pickedRitualId === r.id}
+                    selectedLabel={selectedRitualName}
+                  >
+                    {(r) => {
+                      const isAmaldicoar =
+                        r.id === 'ord-rit-amaldicoar-arma' || r.name.toLowerCase().includes('amaldiçoar arma');
+                      const known = isOrdemRitualAlreadyOwned(r, characterAbilities, evoKnownRitualsSet);
+                      const picked = pickedRitualId === r.id;
+                      return (
+                        <ChoiceCard
+                          title={`${r.name}${picked && pickedRitualElement ? ` (${pickedRitualElement})` : ''}`}
+                          badges={
+                            <>
+                              <SourceTagBadge
+                                sourceId={resolveEntrySourceId(r, 'ordem-paranormal')}
+                                system="ordem-paranormal"
+                              />
+                              <ElementBadge element={r.metadata?.element || 'Paranormal'} />
+                            </>
+                          }
+                          meta={
+                            <>
+                              <span className="trpg-num">{r.metadata?.circle || 1}º círculo</span>
+                              <span className="trpg-num">{r.cost} PE</span>
+                              {r.metadata?.damageFormula && (
+                                <span className="text-red-300">
+                                  <Icon name="d20" /> {r.metadata.damageFormula}
                                 </span>
                               )}
+                            </>
+                          }
+                          selected={picked}
+                          disabled={known}
+                          disabledReason="Você já conhece este ritual"
+                          onSelect={() => {
+                            if (isAmaldicoar) {
+                              setEvoShowAmaldicoarPrompt(true);
+                            } else {
+                              setEvoNewRitualId(r.id);
+                              setEvoShowAmaldicoarPrompt(false);
+                            }
+                          }}
+                          description={r.description}
+                        >
+                          {isAmaldicoar && (evoShowAmaldicoarPrompt || picked) && (
+                            <div className="space-y-2 rounded-lg border border-amber-500 bg-amber-950/40 p-3">
+                              <p className="text-sm font-semibold text-white">De qual elemento?</p>
+                              <div className="grid grid-cols-2 gap-2">
+                                {PARANORMAL_ELEMENTS.map((el) => {
+                                  const hasThisEl = characterAbilities.some((ab) =>
+                                    ab.name.toLowerCase().includes(`amaldiçoar arma — ${el.toLowerCase()}`)
+                                  );
+                                  const isEl = picked && pickedRitualElement === el;
+                                  return (
+                                    <button
+                                      key={el}
+                                      type="button"
+                                      aria-pressed={isEl}
+                                      disabled={hasThisEl}
+                                      onClick={() => {
+                                        setEvoNewRitualId(`ord-rit-amaldicoar-arma:${el}`);
+                                        setEvoShowAmaldicoarPrompt(false);
+                                      }}
+                                      className={`trpg-tap py-2 px-2 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed ${elementChoiceClasses(el, isEl)}`}
+                                    >
+                                      <Icon name={el.toLowerCase()} size={16} /> {el}
+                                      {hasThisEl && ' (já tem)'}
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             </div>
-                            <p className="text-[11px] text-zinc-300 mt-1.5 leading-relaxed">
-                              {r.description}
-                            </p>
-                          </button>
+                          )}
+                        </ChoiceCard>
+                      );
+                    }}
+                  </PagedList>
+                </>
+              )}
+
+              {step === 'conferir' && (
+                <>
+                  {milestoneBox}
+                  {/* Poder de trilha que este NEX libera sozinho (40%, 65% ou 99%) */}
+                  {unlockedTrailPowerAtThisNex && selectedTrailObj && (
+                    <div className="rounded-xl border border-amber-500/50 bg-amber-950/30 p-3.5">
+                      <p className="text-sm font-semibold text-amber-300">
+                        Novo poder da trilha {selectedTrailObj.name}: {unlockedTrailPowerAtThisNex.name} (
+                        {unlockedTrailPowerAtThisNex.cost > 0 ? `${unlockedTrailPowerAtThisNex.cost} PE` : 'passivo'})
+                      </p>
+                      <ExpandableText text={unlockedTrailPowerAtThisNex.description} className="mt-1 text-zinc-200" />
+                    </div>
+                  )}
+                  <dl className="divide-y divide-zinc-800 rounded-xl border border-zinc-800">
+                    {steps
+                      .filter((id): id is Exclude<EvoStepId, 'conferir'> => id !== 'conferir')
+                      .map((id) => {
+                        const pending = missing.some((m) => m.step === id);
+                        return (
+                          <div key={id} className="flex items-center gap-3 px-3.5 py-2">
+                            <div className="min-w-0 flex-1">
+                              <dt className="text-xs text-zinc-400">{reviewRows[id].label}</dt>
+                              <dd className="text-sm font-semibold text-zinc-100 break-words">{reviewRows[id].value}</dd>
+                              {pending && <dd className="text-sm font-semibold text-red-300">Falta escolher</dd>}
+                            </div>
+                            <button type="button" onClick={() => goToStep(id)} className="trpg-btn-quiet">
+                              {pending ? 'Escolher' : 'Trocar'}
+                            </button>
+                          </div>
                         );
                       })}
+                    <div className="px-3.5 py-2.5">
+                      <dt className="text-xs text-zinc-400">Máximos, sem contar bônus de poderes e itens</dt>
+                      <dd className="mt-0.5 flex flex-wrap gap-x-4 gap-y-1 text-sm font-semibold text-zinc-100 trpg-num">
+                        <span>PV +{vitalsNext.pvMax - vitalsNow.pvMax}</span>
+                        {pdActive ? (
+                          <span>PD recalculados ao confirmar</span>
+                        ) : (
+                          <>
+                            <span>PE +{vitalsNext.peMax - vitalsNow.peMax}</span>
+                            <span>
+                              SAN +{vitalsNext.sanMax - vitalsNow.sanMax}
+                              {willTranscend && !separateNexActive ? ' (Transcender)' : ''}
+                            </span>
+                          </>
+                        )}
+                      </dd>
                     </div>
-                  </div>
-                )}
-              </div>
-
-              {(() => {
-                const evoMissingRequirements = getNexEvolutionMissingSteps(
-                  currentNex,
-                  nextNex,
-                  milestone
-                );
-                return (
-                  <div className="px-6 py-4 bg-zinc-950 border-t border-zinc-800 space-y-2.5">
-                    {evoMissingRequirements.length > 0 && (
-                      <div className="p-2.5 rounded-lg bg-amber-950/60 border border-amber-500/60 text-xs text-amber-200 font-semibold">
-                        <Icon name="warning" /> Pendente antes de avançar: {evoMissingRequirements.join(' • ')}
-                      </div>
-                    )}
-                    <div className="flex justify-end gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setIsNexEvolutionOpen(false)}
-                        className="px-4 py-2 rounded-lg bg-zinc-800 text-zinc-300 text-xs font-bold cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="button"
-                        disabled={evoMissingRequirements.length > 0}
-                        onClick={handleConfirmNexEvolution}
-                        className={`px-6 py-2.5 rounded-lg text-xs font-black uppercase tracking-wider shadow-lg transition ${
-                          evoMissingRequirements.length > 0
-                            ? 'bg-zinc-800 text-zinc-500 border border-zinc-700 cursor-not-allowed'
-                            : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
-                        }`}
-                      >
-                        <Icon name="check-circle" /> Confirmar Evolução para NEX {nextNex}%
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()}
+                  </dl>
+                </>
+              )}
             </div>
-          </div>
+          </Dialog>
         );
       })()}
 

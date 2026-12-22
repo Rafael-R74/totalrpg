@@ -25,6 +25,14 @@ interface DialogProps {
   panelClassName?: string;
   bodyClassName?: string;
   closeLabel?: string;
+  /** Falso quando fechar sem querer perderia escolhas */
+  closeOnBackdrop?: boolean;
+  /** Fica entre o título e o corpo, sem rolar (ex.: etapas) */
+  subheader?: ReactNode;
+  /** Aviso fixo acima do rodapé */
+  notice?: ReactNode;
+  /** Ao mudar, o corpo volta ao topo */
+  scrollKey?: string;
 }
 
 /**
@@ -43,8 +51,13 @@ export function Dialog({
   panelClassName = '',
   bodyClassName = '',
   closeLabel = 'Fechar',
+  closeOnBackdrop = true,
+  subheader,
+  notice,
+  scrollKey,
 }: DialogProps) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -70,10 +83,14 @@ export function Dialog({
     };
   }, [open]);
 
+  useEffect(() => {
+    bodyRef.current?.scrollTo({ top: 0 });
+  }, [scrollKey]);
+
   if (!open) return null;
 
   return (
-    <div className="trpg-dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="trpg-dialog-backdrop" onMouseDown={(e) => closeOnBackdrop && e.target === e.currentTarget && onClose()}>
       <div
         ref={panelRef}
         role="dialog"
@@ -83,7 +100,7 @@ export function Dialog({
         className={`trpg-dialog relative ${SIZE_CLASS[size]} focus:outline-none ${panelClassName}`}
       >
         {(title || headerAside) && (
-          <div className="trpg-dialog-head flex items-start gap-3 px-5 sm:px-6 pt-4 sm:pt-5 pb-3 border-b border-zinc-800">
+          <div className={`trpg-dialog-head flex items-start gap-3 px-5 sm:px-6 pt-4 sm:pt-5 pb-3 ${subheader ? '' : 'border-b border-zinc-800'}`}>
             <div className="min-w-0 flex-1">
               {title && (
                 <h2 id={titleId} className="text-xl sm:text-2xl leading-tight">
@@ -108,7 +125,18 @@ export function Dialog({
             <Icon name="x" size={20} />
           </button>
         )}
-        <div className={`flex-1 overflow-y-auto overscroll-contain px-5 sm:px-6 py-5 ${bodyClassName}`}>{children}</div>
+        {subheader}
+        <div ref={bodyRef} className={`flex-1 overflow-y-auto overscroll-contain px-5 sm:px-6 py-5 ${bodyClassName}`}>
+          {children}
+        </div>
+        {notice && (
+          <div
+            role="alert"
+            className="shrink-0 flex gap-2 border-t border-red-800/80 bg-red-950/60 px-5 sm:px-6 py-2.5 text-sm text-red-100"
+          >
+            <Icon name="warning" size={16} className="mt-0.5 shrink-0" /> <span>{notice}</span>
+          </div>
+        )}
         {footer && (
           <div className="trpg-dialog-foot flex flex-wrap items-center justify-end gap-2 px-5 sm:px-6 py-3 border-t border-zinc-800 bg-zinc-950/40">
             {footer}

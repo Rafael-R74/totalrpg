@@ -58,6 +58,7 @@ import { ChoiceCard } from './ui/ChoiceCard';
 import { Dialog } from './ui/Dialog';
 import { ExpandableText } from './ui/ExpandableText';
 import { PagedList } from './ui/usePagedItems';
+import { StepBar } from './ui/StepBar';
 import { TrailPowerDetails } from './ui/TrailPowerDetails';
 
 interface CharacterWizardModalProps {
@@ -78,6 +79,13 @@ const T20_POINT_COSTS: Record<number, number> = {
   3: 4,
   4: 7,
 };
+
+const WIZARD_STEPS: { id: 1 | 2 | 3 | 4; label: string }[] = [
+  { id: 1, label: 'Origem' },
+  { id: 2, label: 'Atributos' },
+  { id: 3, label: 'Classe' },
+  { id: 4, label: 'Perícias' },
+];
 
 export function CharacterWizardModal({
   lockedSystem,
@@ -1224,41 +1232,7 @@ export function CharacterWizardModal({
         </div>
 
         {/* Etapas */}
-        <ol className="trpg-dialog-steps grid grid-cols-4 gap-1.5 px-5 sm:px-6 pb-4 border-b border-zinc-800">
-          {[
-            { n: 1, label: 'Origem' },
-            { n: 2, label: 'Atributos' },
-            { n: 3, label: 'Classe' },
-            { n: 4, label: 'Perícias' },
-          ].map((item) => {
-            const state = step === item.n ? 'current' : step > item.n ? 'done' : 'todo';
-            return (
-              <li key={item.n}>
-                <button
-                  type="button"
-                  onClick={() => setStep(item.n as 1 | 2 | 3 | 4)}
-                  aria-current={state === 'current' ? 'step' : undefined}
-                  className="w-full text-left group"
-                >
-                  <span
-                    className={`block h-1 rounded-full transition-colors ${
-                      state === 'current' ? 'bg-amber-500' : state === 'done' ? 'bg-zinc-400' : 'bg-zinc-800 group-hover:bg-zinc-700'
-                    }`}
-                  />
-                  <span
-                    className={`mt-2 flex items-center gap-1.5 text-xs sm:text-sm ${
-                      state === 'current' ? 'text-zinc-100 font-semibold' : state === 'done' ? 'text-zinc-300' : 'text-zinc-500'
-                    }`}
-                  >
-                    <span className="trpg-num hidden sm:inline">{item.n}.</span>
-                    {item.label}
-                    {state === 'done' && <Icon name="check" size={13} className="text-zinc-400" />}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ol>
+        <StepBar steps={WIZARD_STEPS} current={step} onSelect={setStep} />
 
         {/* Corpo Rolável */}
         <div ref={bodyRef} className="p-5 sm:p-6 overflow-y-auto overscroll-contain flex-1 space-y-6">
