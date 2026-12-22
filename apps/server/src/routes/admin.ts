@@ -885,6 +885,9 @@ adminRouter.put('/characters/:id', async (req: AuthenticatedRequest, res) => {
       tone: 'info',
     });
 
+    // Trocar de mesa ou de dono pode tirar o acesso do dono anterior à sala
+    await refreshCampaignRoom(req.app.get('io'), existing.campaignId);
+
     return res.json({ character: updated });
   } catch (error) {
     console.error('Erro ao editar personagem pelo admin:', error);
@@ -915,6 +918,8 @@ adminRouter.delete('/characters/:id', async (req: AuthenticatedRequest, res) => 
       device: summarizeUserAgent(req.headers['user-agent']),
       tone: 'danger',
     });
+
+    await refreshCampaignRoom(req.app.get('io'), existing.campaignId);
 
     return res.json({ message: 'Personagem excluído com sucesso.' });
   } catch (error) {
