@@ -10,6 +10,8 @@ import {
 } from '@totalrpg/shared';
 import { Dialog } from '../ui/Dialog';
 import { Icon } from '../ui/Icon';
+import { ChoiceCard } from '../ui/ChoiceCard';
+import { PagedList } from '../ui/usePagedItems';
 import {
   SAH_BTN_ACTIVE,
   SAH_BTN_AMBER,
@@ -756,17 +758,20 @@ function EleMeEnsina(p: Props) {
           ))}
         </div>
         {mode === 'transcend' ? (
-          <div className="flex flex-col gap-2 max-h-80 overflow-y-auto">
-            <p className="text-xs text-zinc-500">Transcender: você não ganha a Sanidade deste NEX e recebe +2 Pontos de Possessão máximos.</p>
-            {paranormal.map(({ e, check }) => (
-              <label key={e.id} className={`flex items-start gap-3 p-2.5 rounded-lg border ${pick === e.id ? 'border-purple-500 bg-purple-950/30' : 'border-zinc-800 bg-zinc-950'} ${check.met ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}>
-                <input type="radio" name="elemeensina" className="mt-1 accent-purple-500" disabled={!check.met} checked={pick === e.id} onChange={() => setPick(e.id)} />
-                <span className="min-w-0">
-                  <span className="block text-sm font-semibold text-zinc-100">{e.name}</span>
-                  {!check.met && <span className="block text-xs text-red-300">Falta: {check.missing.join(', ')}</span>}
-                </span>
-              </label>
-            ))}
+          <div className="space-y-2">
+            <p className="text-sm text-zinc-400">Transcender: você não ganha a Sanidade deste NEX e recebe +2 Pontos de Possessão máximos.</p>
+            <PagedList items={paranormal} itemKey={({ e }) => e.id} isSelected={({ e }) => e.id === pick}>
+              {({ e, check }) => (
+                <ChoiceCard
+                  title={e.name}
+                  selected={pick === e.id}
+                  disabled={!check.met}
+                  disabledReason={`Falta: ${check.missing.join(', ')}`}
+                  onSelect={() => setPick(e.id)}
+                  description={e.description}
+                />
+              )}
+            </PagedList>
           </div>
         ) : (
           <div className="flex flex-col gap-2">
@@ -774,13 +779,15 @@ function EleMeEnsina(p: Props) {
               const tp = t.powers.find((x) => x.nex === 10);
               const reqUnmet = Boolean(t.requiredSkill && !p.sheet.skills.some((sk) => sk.id === t.requiredSkill && sk.trainingDegree >= 5));
               return (
-                <label key={t.id} className={`flex items-start gap-3 p-2.5 rounded-lg border ${pick === t.id ? 'border-purple-500 bg-purple-950/30' : 'border-zinc-800 bg-zinc-950'} ${reqUnmet ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
-                  <input type="radio" name="elemeensina" className="mt-1 accent-purple-500" disabled={reqUnmet} checked={pick === t.id} onChange={() => setPick(t.id)} />
-                  <span className="min-w-0">
-                    <span className="block text-sm font-semibold text-zinc-100">{t.name}: {tp?.name}</span>
-                    {reqUnmet && <span className="block text-xs text-red-300">Requer: {t.requirementText}</span>}
-                  </span>
-                </label>
+                <ChoiceCard
+                  key={t.id}
+                  title={`${t.name}: ${tp?.name ?? ''}`}
+                  selected={pick === t.id}
+                  disabled={reqUnmet}
+                  disabledReason={`Requer: ${t.requirementText}`}
+                  onSelect={() => setPick(t.id)}
+                  description={tp?.description}
+                />
               );
             })}
           </div>

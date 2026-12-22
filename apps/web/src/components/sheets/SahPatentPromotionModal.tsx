@@ -29,6 +29,10 @@ import { Dialog } from '../ui/Dialog';
 import { Icon } from '../ui/Icon';
 import { ElementBadge, elementChoiceClasses } from '../ui/ElementBadge';
 import { ContentSourceFilterBar } from '../ui/ContentSourceFilterBar';
+import { ChoiceCard } from '../ui/ChoiceCard';
+import { ExpandableText } from '../ui/ExpandableText';
+import { PagedList } from '../ui/usePagedItems';
+import { TrailPowerDetails } from '../ui/TrailPowerDetails';
 
 const ATTR_KEYS: Array<keyof OrdemAttributes> = ['agi', 'for', 'int', 'pre', 'vig'];
 const ATTR_LABELS: Record<keyof OrdemAttributes, string> = {
@@ -97,7 +101,7 @@ export function SahPatentPromotionModal({
   const lacksPrestige =
     Boolean(nextTier) && (sheet.prestigePoints ?? 0) < (nextTier?.minPrestige ?? 0);
 
-  const [chosenAttr, setChosenAttr] = useState<keyof OrdemAttributes>('agi');
+  const [chosenAttr, setChosenAttr] = useState<keyof OrdemAttributes | null>(null);
   const [extraIntSkillId, setExtraIntSkillId] = useState<string>('');
   const [chosenPowerId, setChosenPowerId] = useState<string>('');
   const [powerSkillIds, setPowerSkillIds] = useState<string[]>([]);
@@ -118,9 +122,8 @@ export function SahPatentPromotionModal({
 
   useEffect(() => {
     if (!open) return;
-    const firstEligibleAttr =
-      ATTR_KEYS.find(canRaiseAttr) || 'agi';
-    setChosenAttr(firstEligibleAttr);
+    // Sem escolha pré-marcada: quem decide o atributo é o jogador
+    setChosenAttr(null);
     setExtraIntSkillId('');
     setChosenPowerId('');
     setPowerSkillIds([]);
@@ -137,6 +140,11 @@ export function SahPatentPromotionModal({
     setAdjustPrestigeToMin((sheet.prestigePoints ?? 0) < (nextTier?.minPrestige ?? 0));
     setErrorMsg('');
   }, [open, sheet.patent, sheet.trail, sheet.eliteTrailPowerNex]);
+
+  // O aviso some quando o jogador mexe em alguma escolha
+  useEffect(() => {
+    setErrorMsg('');
+  }, [chosenAttr, extraIntSkillId, chosenPowerId, powerSkillIds, chosenTrailId, upgradedSkillIds, chosenRitualIds]);
 
   const pool = useMemo(() => {
     const base = compendiumEntries.length > 0 ? compendiumEntries : ORDEM_COMPENDIUM_ENTRIES;
@@ -155,7 +163,7 @@ export function SahPatentPromotionModal({
       pre: sheet.attributes?.pre ?? 1,
       vig: sheet.attributes?.vig ?? 1,
     };
-    if (grantsAttr && eligibleAttrKeys.includes(chosenAttr)) {
+    if (grantsAttr && chosenAttr && eligibleAttrKeys.includes(chosenAttr)) {
       base[chosenAttr] = Math.min(attrCap(chosenAttr), base[chosenAttr] + 1);
     }
     return base;
@@ -184,8 +192,7 @@ export function SahPatentPromotionModal({
 
   const effectiveTrailId = useMemo(() => {
     if (nextTier?.rank === 3) {
-      if (allowedTrails.some((t) => t.id === chosenTrailId)) return chosenTrailId;
-      return allowedTrails[0]?.id || '';
+      return allowedTrails.some((t) => t.id === chosenTrailId) ? chosenTrailId : '';
     }
     if (sheet.trail && ORDEM_TRAILS.some((t) => t.id === sheet.trail)) {
       return sheet.trail;
@@ -453,6 +460,10 @@ export function SahPatentPromotionModal({
       setErrorMsg(`Faltam Pontos de Prestígio: ${nextTier.name} exige ${nextTier.minPrestige} PP.`);
       return;
     }
+    if (grantsAttr && eligibleAttrKeys.length > 0 && !(chosenAttr && eligibleAttrKeys.includes(chosenAttr))) {
+      setErrorMsg('Escolha o atributo que vai aumentar.');
+      return;
+    }
     if (gainedIntPoint && availableUntrainedSkills.length > 0 && !extraIntSkillId) {
       setErrorMsg('Como aumentou Intelecto em +1, escolha 1 perícia para se tornar Treinado.');
       return;
@@ -651,7 +662,7 @@ export function SahPatentPromotionModal({
       `Promovido para ${nextTier.name}`,
       `Poder: ${selectedPowerEntry.name}`,
     ];
-    if (grantsAttr) parts.push(`+1 ${ATTR_LABELS[chosenAttr]}`);
+    if (grantsAttr && chosenAttr) parts.push(`+1 ${ATTR_LABELS[chosenAttr]}`);
     if (activeTrailObj && trailNexToGrant) {
       parts.push(`Trilha ${activeTrailObj.name} (${trailNexToGrant}%)`);
     }
@@ -668,38 +679,22 @@ export function SahPatentPromotionModal({
       size="xl"
       title={
         nextTier
-          ? `Promover Patente: ${currentTier.name} → ${nextTier.name}`
+          ? `${currentTier.name} → ${nextTier.name}`
           : 'Patente Máxima Alcançada'
       }
-      description="Evolução por Patentes (SaH p. 108–112) • Progressão por mérito da Ordem"
-      headerAside={
-        nextTier ? (
-          <span className="px-2.5 py-1 rounded-full bg-amber-950/70 border border-amber-500/40 text-amber-200 text-xs font-bold">
-            Limite {nextTier.pdLimit} PD/turno • Recup. {nextTier.recoveryBase}
-          </span>
-        ) : undefined
-      }
+      description="Promoção de patente (SaH p. 108–112)"
+      notice={errorMsg || undefined}
+      closeOnBackdrop={false}
       footer={
         nextTier ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 w-full">
-            <div className="text-xs text-red-400 font-medium">{errorMsg}</div>
-            <div className="flex items-center gap-2 ml-auto">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirm}
-                className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-zinc-950 text-xs font-extrabold cursor-pointer flex items-center gap-1.5"
-              >
-                <Icon name="check" size={14} /> Confirmar Promoção para {nextTier.name}
-              </button>
-            </div>
-          </div>
+          <>
+            <button type="button" onClick={onClose} className="trpg-btn-quiet">
+              Cancelar
+            </button>
+            <button type="button" onClick={handleConfirm} className="trpg-btn-primary">
+              <Icon name="check" size={16} /> Confirmar promoção
+            </button>
+          </>
         ) : (
           <div className="flex justify-end w-full">
             <button
@@ -802,7 +797,7 @@ export function SahPatentPromotionModal({
                   Nenhum atributo pode subir (limite da regra ou da idade).
                 </p>
               ) : (
-                <div className="grid grid-cols-5 gap-2">
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                   {ATTR_KEYS.map((k) => {
                     const val = sheet.attributes?.[k] ?? 0;
                     const maxed = !canRaiseAttr(k);
@@ -813,13 +808,13 @@ export function SahPatentPromotionModal({
                         type="button"
                         disabled={maxed}
                         onClick={() => setChosenAttr(k)}
-                        className={`p-2 rounded-lg border text-center transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                        className={`trpg-tap p-2 rounded-lg border text-center transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                           active
                             ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                             : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-600'
                         }`}
                       >
-                        <div className="text-[10px] font-bold uppercase">{k}</div>
+                        <div className="text-sm font-semibold">{ATTR_LABELS[k]}</div>
                         <div className="text-sm font-extrabold">
                           {val} {active && !maxed ? `→ ${val + 1}` : ''}
                         </div>
@@ -865,28 +860,25 @@ export function SahPatentPromotionModal({
               </div>
 
               {nextTier.rank === 3 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2">
                   {allowedTrails.map((t) => {
                     const p10 = t.powers.find((p) => p.nex === 10);
-                    const active = effectiveTrailId === t.id;
                     return (
-                      <button
+                      <ChoiceCard
                         key={t.id}
-                        type="button"
-                        onClick={() => setChosenTrailId(t.id)}
-                        className={`text-left p-2.5 rounded-lg border transition cursor-pointer ${
-                          active
-                            ? 'bg-sky-500/15 border-sky-400 text-white'
-                            : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-600'
-                        }`}
+                        title={t.name}
+                        selected={effectiveTrailId === t.id}
+                        onSelect={() => setChosenTrailId(t.id)}
+                        description={t.description}
                       >
-                        <div className="text-xs font-bold">{t.name}</div>
                         {p10 && (
-                          <div className="text-[11px] text-zinc-400 line-clamp-2 mt-0.5">
-                            <strong>{p10.name}:</strong> {p10.description}
+                          <div>
+                            <p className="text-sm font-semibold text-sky-200">10%: {p10.name}</p>
+                            <ExpandableText text={p10.description} className="text-zinc-300" />
                           </div>
                         )}
-                      </button>
+                        <TrailPowerDetails powers={t.powers.filter((p) => p.nex > 10)} />
+                      </ChoiceCard>
                     );
                   })}
                 </div>
@@ -924,7 +916,7 @@ export function SahPatentPromotionModal({
                         <div className="text-xs font-bold text-sky-200">
                           {activeTrailObj.name} (40%): {p40.name}
                         </div>
-                        <p className="text-[11px] text-zinc-400 mt-1">{p40.description}</p>
+                        <p className="text-sm text-zinc-300 mt-1">{p40.description}</p>
                       </>
                     ) : (
                       <span className="text-xs text-zinc-400">
@@ -936,36 +928,18 @@ export function SahPatentPromotionModal({
               )}
 
               {activeTrailObj && nextTier.rank === 5 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2">
                   {([65, 99] as const).map((nexStep) => {
                     const tp = activeTrailObj.powers.find((p) => p.nex === nexStep);
-                    const active = eliteTrailChoice === nexStep;
                     return (
-                      <button
+                      <ChoiceCard
                         key={nexStep}
-                        type="button"
-                        onClick={() => setEliteTrailChoice(nexStep)}
-                        className={`text-left p-3 rounded-lg border transition cursor-pointer ${
-                          active
-                            ? 'bg-sky-500/20 border-sky-400 text-white'
-                            : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-600'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-sky-200">
-                            {nexStep === 65 ? '3º Poder da Trilha (65%)' : '4º Poder da Trilha (99%)'}
-                          </span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700">
-                            {nexStep}%
-                          </span>
-                        </div>
-                        {tp && (
-                          <div className="text-[11px] text-zinc-400 mt-1">
-                            <strong className="text-zinc-200">{tp.name}:</strong>{' '}
-                            <span className="line-clamp-3">{tp.description}</span>
-                          </div>
-                        )}
-                      </button>
+                        title={`${nexStep === 65 ? '3º' : '4º'} poder da trilha: ${tp?.name ?? ''}`}
+                        meta={`${nexStep}%`}
+                        selected={eliteTrailChoice === nexStep}
+                        onSelect={() => setEliteTrailChoice(nexStep)}
+                        description={tp?.description}
+                      />
                     );
                   })}
                 </div>
@@ -985,7 +959,7 @@ export function SahPatentPromotionModal({
                   {upgradedSkillIds.length} / {effectiveTrainingCount} selecionada(s)
                 </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 max-h-48 overflow-y-auto pr-1">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5">
                 {upgradeableSkills.map((sk) => {
                   const selected = upgradedSkillIds.includes(sk.id);
                   const curDeg =
@@ -998,13 +972,13 @@ export function SahPatentPromotionModal({
                       key={sk.id}
                       type="button"
                       onClick={() => toggleUpgradedSkill(sk.id)}
-                      className={`text-left px-2.5 py-1.5 rounded-lg border text-xs transition cursor-pointer ${
+                      className={`trpg-tap text-left px-2.5 py-1.5 rounded-lg border text-xs transition cursor-pointer ${
                         selected
                           ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
                           : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-600'
                       }`}
                     >
-                      <div className="font-semibold truncate">{sk.name}</div>
+                      <div className="font-semibold break-words">{sk.name}</div>
                       <div className="text-[10px] text-zinc-400">
                         +{curDeg} → +{nextDeg}
                       </div>
@@ -1027,7 +1001,7 @@ export function SahPatentPromotionModal({
                 value={powerSearch}
                 onChange={(e) => setPowerSearch(e.target.value)}
                 placeholder="Buscar poder..."
-                className="bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1 text-xs text-white w-48"
+                className="bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-sm text-white w-full sm:w-48"
               />
             </div>
             <ContentSourceFilterBar
@@ -1036,95 +1010,90 @@ export function SahPatentPromotionModal({
               onChange={setPowerSourceFilter}
               allowedSources={allowedSources}
             />
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
-              {availablePowers.map((pow) => {
+            <PagedList
+              items={availablePowers}
+              itemKey={(pow) => pow.id}
+              resetKey={`${powerSearch}|${powerSourceFilter.join()}`}
+              isSelected={(pow) => pow.id === chosenPowerId}
+              selectedLabel={selectedPowerEntry?.name}
+              className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2"
+            >
+              {(pow) => {
                 const req = getPowerReq(pow);
-                const selected = chosenPowerId === pow.id;
                 return (
-                  <button
-                    key={pow.id}
-                    type="button"
+                  <ChoiceCard
+                    title={pow.name}
+                    meta={pow.category === 'paranormal_power' ? 'Paranormal' : 'Poder'}
+                    selected={chosenPowerId === pow.id}
                     disabled={!req.met}
-                    onClick={() => {
+                    disabledReason={`Falta: ${req.missing.join(', ')}`}
+                    onSelect={() => {
+                      if (chosenPowerId === pow.id) return;
                       setChosenPowerId(pow.id);
                       setPowerSkillIds([]);
                     }}
-                    className={`text-left p-2.5 rounded-lg border transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                      selected
-                        ? 'bg-violet-500/20 border-violet-400 text-white'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-600'
-                    }`}
+                    description={pow.description}
                   >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-bold truncate">{pow.name}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-400 shrink-0">
-                        {pow.category === 'paranormal_power' ? 'Paranormal' : 'Poder'}
-                      </span>
-                    </div>
-                    {!req.met && (
-                      <div className="text-[10px] text-amber-400 mt-0.5">
-                        Falta: {req.missing.join(', ')}
-                      </div>
+                    {chosenPowerId === pow.id && (
+                      <>
+                      {isSkillTrainingPower && powerSkillCount > 0 && (
+                        <div className="pt-2 border-t border-zinc-800 space-y-1.5">
+                          <span className="text-xs text-zinc-300 font-semibold">
+                            Perícias do Treinamento ({validPowerSkillIds.length}/{powerSkillCount}):
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {powerSkillOptions.map((s) => {
+                              const on = validPowerSkillIds.includes(s.id);
+                              return (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setPowerSkillIds(
+                                      on
+                                        ? validPowerSkillIds.filter((id) => id !== s.id)
+                                        : validPowerSkillIds.length < powerSkillCount
+                                        ? [...validPowerSkillIds, s.id]
+                                        : validPowerSkillIds
+                                    )
+                                  }
+                                  className={`trpg-tap px-2.5 py-1 rounded-lg text-sm font-semibold border cursor-pointer ${
+                                    on
+                                      ? 'bg-violet-500/20 border-violet-400 text-white'
+                                      : 'bg-zinc-950 border-zinc-800 text-zinc-300'
+                                  }`}
+                                >
+                                  {s.name} (+{s.trainingDegree})
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                      {selectedPowerEntry?.metadata?.requiresElementChoice && (
+                        <div className="pt-2 border-t border-zinc-800 flex flex-wrap items-center gap-2">
+                          <span className="text-xs text-zinc-300 font-semibold">Elemento do Poder:</span>
+                          {(['Sangue', 'Morte', 'Conhecimento', 'Energia'] as const).map((el) => (
+                            <button
+                              key={el}
+                              type="button"
+                              onClick={() => setChosenPowerElement(el)}
+                              className={`trpg-tap px-2.5 py-1 rounded-lg text-sm font-semibold cursor-pointer ${elementChoiceClasses(
+                                el,
+                                chosenPowerElement === el
+                              )}`}
+                            >
+                              {el}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      </>
                     )}
-                    <p className="text-[11px] text-zinc-400 line-clamp-2 mt-0.5">
-                      {pow.description}
-                    </p>
-                  </button>
+                  </ChoiceCard>
                 );
-              })}
-            </div>
-            {isSkillTrainingPower && powerSkillCount > 0 && (
-              <div className="pt-2 border-t border-zinc-800 space-y-1.5">
-                <span className="text-xs text-zinc-300 font-semibold">
-                  Perícias do Treinamento ({validPowerSkillIds.length}/{powerSkillCount}):
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {powerSkillOptions.map((s) => {
-                    const on = validPowerSkillIds.includes(s.id);
-                    return (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() =>
-                          setPowerSkillIds(
-                            on
-                              ? validPowerSkillIds.filter((id) => id !== s.id)
-                              : validPowerSkillIds.length < powerSkillCount
-                              ? [...validPowerSkillIds, s.id]
-                              : validPowerSkillIds
-                          )
-                        }
-                        className={`px-2 py-1 rounded-lg text-xs font-semibold border cursor-pointer ${
-                          on
-                            ? 'bg-violet-500/20 border-violet-400 text-white'
-                            : 'bg-zinc-950 border-zinc-800 text-zinc-300'
-                        }`}
-                      >
-                        {s.name} (+{s.trainingDegree})
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-            {selectedPowerEntry?.metadata?.requiresElementChoice && (
-              <div className="pt-2 border-t border-zinc-800 flex flex-wrap items-center gap-2">
-                <span className="text-xs text-zinc-300 font-semibold">Elemento do Poder:</span>
-                {(['Sangue', 'Morte', 'Conhecimento', 'Energia'] as const).map((el) => (
-                  <button
-                    key={el}
-                    type="button"
-                    onClick={() => setChosenPowerElement(el)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${elementChoiceClasses(
-                      el,
-                      chosenPowerElement === el
-                    )}`}
-                  >
-                    {el}
-                  </button>
-                ))}
-              </div>
-            )}
+              }}
+            </PagedList>
           </div>
 
           {/* 6. Rituais de Ocultista / Graduado */}
@@ -1140,7 +1109,7 @@ export function SahPatentPromotionModal({
                   value={ritualSearch}
                   onChange={(e) => setRitualSearch(e.target.value)}
                   placeholder="Buscar ritual..."
-                  className="bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1 text-xs text-white w-48"
+                  className="bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-sm text-white w-full sm:w-48"
                 />
               </div>
               <ContentSourceFilterBar
@@ -1149,33 +1118,24 @@ export function SahPatentPromotionModal({
                 onChange={setRitualSourceFilter}
                 allowedSources={allowedSources}
               />
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
-                {availableRituals.map((rit) => {
-                  const selected = chosenRitualIds.includes(rit.id);
-                  return (
-                    <button
-                      key={rit.id}
-                      type="button"
-                      onClick={() => toggleRitual(rit.id)}
-                      className={`text-left p-2.5 rounded-lg border transition cursor-pointer ${
-                        selected
-                          ? 'bg-fuchsia-500/20 border-fuchsia-400 text-white'
-                          : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-600'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="text-xs font-bold truncate">
-                          {rit.name} ({rit.metadata?.circle ?? 1}º)
-                        </span>
-                        <ElementBadge element={rit.metadata?.element} />
-                      </div>
-                      <p className="text-[11px] text-zinc-400 line-clamp-2 mt-0.5">
-                        {rit.description}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
+              <PagedList
+                items={availableRituals}
+                itemKey={(rit) => rit.id}
+                resetKey={`${ritualSearch}|${ritualSourceFilter.join()}`}
+                isSelected={(rit) => chosenRitualIds.includes(rit.id)}
+                className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2"
+              >
+                {(rit) => (
+                  <ChoiceCard
+                    title={rit.name}
+                    badges={<ElementBadge element={rit.metadata?.element} />}
+                    meta={`${rit.metadata?.circle ?? 1}º círculo`}
+                    selected={chosenRitualIds.includes(rit.id)}
+                    onSelect={() => toggleRitual(rit.id)}
+                    description={rit.description}
+                  />
+                )}
+              </PagedList>
             </div>
           )}
         </div>

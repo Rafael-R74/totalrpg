@@ -4,11 +4,11 @@ import { pageItems } from '@totalrpg/shared';
 interface PagedOptions<T> {
   pageSize?: number;
   /** Muda junto com a busca e os filtros: a lista volta à primeira página */
-  resetKey: string;
+  resetKey?: string;
   isSelected?: (item: T) => boolean;
 }
 
-export function usePagedItems<T>(items: T[], { pageSize = 12, resetKey, isSelected }: PagedOptions<T>) {
+export function usePagedItems<T>(items: T[], { pageSize = 12, resetKey = '', isSelected }: PagedOptions<T>) {
   const [page, setPage] = useState({ key: resetKey, count: pageSize });
   const count = page.key === resetKey ? page.count : pageSize;
   const visible = pageItems(items, count, isSelected);

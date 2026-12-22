@@ -14,6 +14,7 @@ import {
 import { Dialog } from '../ui/Dialog';
 import { Icon } from '../ui/Icon';
 import { SourceTagBadge } from '../ui/ContentSourceFilterBar';
+import { ExpandableText } from '../ui/ExpandableText';
 import { applyCampaignSceneEffect, fetchCampaignTradeTargets } from '../../services/api';
 import {
   SAH_BTN_ACTIVE,
@@ -394,7 +395,7 @@ function ResistirAPressao(p: Props) {
                   onChange={(e) => setSelected((prev) => ({ ...prev, [a.id]: e.target.checked }))}
                 />
                 <span className="min-w-0">
-                  <span className="block text-sm font-semibold text-zinc-100 truncate">{a.name}</span>
+                  <span className="block text-sm font-semibold text-zinc-100 break-words">{a.name}</span>
                   {a.username && <span className="block text-xs text-zinc-500">@{a.username}</span>}
                 </span>
               </label>
@@ -509,7 +510,7 @@ function EspecialistaDiletante(p: Props) {
                       <SourceTagBadge sourceId={resolveEntrySourceId(entry, 'ordem-paranormal')} system="ordem-paranormal" />
                       {entry.cost > 0 && <span className="trpg-badge trpg-num">{entry.cost} PE</span>}
                     </div>
-                    <p className="text-xs text-zinc-400 mt-1 line-clamp-2">{entry.description}</p>
+                    <ExpandableText text={entry.description} className="mt-1 text-zinc-300" />
                     {!check.met && (
                       <p className="text-xs text-red-300 mt-1">Falta: {check.missing.join(', ')}</p>
                     )}

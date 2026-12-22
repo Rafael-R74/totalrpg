@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AdvanceSurvivorStageChoices,
   CompendiumEntryData,
@@ -26,7 +26,31 @@ import { Dialog } from '../ui/Dialog';
 import { Icon } from '../ui/Icon';
 import { ElementBadge, elementChoiceClasses } from '../ui/ElementBadge';
 import { ContentSourceFilterBar } from '../ui/ContentSourceFilterBar';
+import { ChoiceCard } from '../ui/ChoiceCard';
+import { PagedList } from '../ui/usePagedItems';
 import { SAH_BTN_AMBER, SAH_BTN_NEUTRAL, SAH_USED, type SahPowerProps } from './sahPowerKit';
+
+/** Elemento de Amaldiçoar Arma, perguntado dentro do cartão do ritual. */
+function ElementPicker({ isOn, onPick }: { isOn: (el: string) => boolean; onPick: (el: string) => void }) {
+  return (
+    <div className="space-y-2 rounded-lg border border-purple-500/60 bg-zinc-950 p-3">
+      <p className="text-sm font-semibold text-white">De qual elemento?</p>
+      <div className="grid grid-cols-2 gap-2">
+        {['Sangue', 'Morte', 'Conhecimento', 'Energia'].map((el) => (
+          <button
+            key={el}
+            type="button"
+            aria-pressed={isOn(el)}
+            onClick={() => onPick(el)}
+            className={`trpg-tap py-2 px-2 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 ${elementChoiceClasses(el, isOn(el))}`}
+          >
+            <Icon name={el.toLowerCase()} size={16} /> {el}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /**
  * Controles interativos na aba Poderes para as habilidades exclusivas da classe
@@ -184,13 +208,17 @@ export function SahSurvivorStageModal({
     (sheet.survivorTrail as SurvivorTrailId) || 'durao'
   );
   const [extraSkillId, setExtraSkillId] = useState<string>('');
-  const [attrKey, setAttrKey] = useState<keyof OrdemAttributes>('vig');
+  const [attrKey, setAttrKey] = useState<keyof OrdemAttributes | null>(null);
   const [entendidoIds, setEntendidoIds] = useState<string[]>([]);
   const [ritualSourceFilter, setRitualSourceFilter] = useState<string[]>([]);
   const [iniciadoRitualId, setIniciadoRitualId] = useState<string>('');
   const [amaldicoarPrompt, setAmaldicoarPrompt] = useState<boolean>(false);
-  const [cicatrizadoEl, setCicatrizadoEl] = useState<OrdemElement>('Sangue');
+  const [cicatrizadoEl, setCicatrizadoEl] = useState<OrdemElement | null>(null);
   const [error, setError] = useState<string>('');
+  // O aviso some quando o jogador mexe em alguma escolha
+  useEffect(() => {
+    setError('');
+  }, [trailId, extraSkillId, attrKey, entendidoIds, iniciadoRitualId, cicatrizadoEl]);
 
   const activeTrail = (nextStage === 2 ? trailId : sheet.survivorTrail || sheet.trail) as
     | SurvivorTrailId
@@ -251,6 +279,10 @@ export function SahSurvivorStageModal({
       }
     }
     if (nextStage === 3) {
+      if (!attrKey) {
+        setError('Escolha o atributo que vai aumentar.');
+        return;
+      }
       if ((sheet.attributes[attrKey] || 0) >= 3) {
         setError('No 3º estágio não é possível elevar um atributo acima de 3.');
         return;
@@ -273,6 +305,10 @@ export function SahSurvivorStageModal({
         return;
       }
     }
+    if (nextStage === 5 && !cicatrizadoEl) {
+      setError('Cicatrizado: escolha o elemento do trauma.');
+      return;
+    }
 
     const choices: AdvanceSurvivorStageChoices = {
       trailId: nextStage === 2 ? trailId : undefined,
@@ -280,10 +316,10 @@ export function SahSurvivorStageModal({
         (nextStage === 2 && trailId === 'esperto') || (nextStage === 3 && attrKey === 'int')
           ? extraSkillId
           : undefined,
-      attrKey: nextStage === 3 ? attrKey : undefined,
+      attrKey: nextStage === 3 && attrKey ? attrKey : undefined,
       entendidoSkillIds: nextStage === 4 && activeTrail === 'esperto' ? entendidoIds : undefined,
       iniciadoRitualId: nextStage === 4 && activeTrail === 'esoterico' ? iniciadoRitualId : undefined,
-      cicatrizadoElement: nextStage === 5 ? cicatrizadoEl : undefined,
+      cicatrizadoElement: nextStage === 5 && cicatrizadoEl ? cicatrizadoEl : undefined,
     };
 
     const pool =
@@ -301,6 +337,8 @@ export function SahSurvivorStageModal({
     <Dialog
       open={open}
       onClose={onClose}
+      notice={error || undefined}
+      closeOnBackdrop={false}
       size="lg"
       title={`Subir de Estágio — Sobrevivente (${currentStage} → ${nextStage})`}
       description={`Estágio ${nextStage}: ${milestone.title} • +2 PV, +1 PE, +2 SAN (Limite de PE permanece 1)`}
@@ -324,12 +362,6 @@ export function SahSurvivorStageModal({
       }
     >
       <div className="space-y-4">
-        {error && (
-          <div className="p-3 rounded-lg bg-red-950/60 border border-red-700 text-xs font-semibold text-red-200">
-            {error}
-          </div>
-        )}
-
         {nextStage === 2 && (
           <div className="space-y-3">
             <p className="text-xs text-zinc-300">
@@ -504,61 +536,45 @@ export function SahSurvivorStageModal({
                   onChange={setRitualSourceFilter}
                   compact
                 />
-                {amaldicoarPrompt && (
-                  <div className="p-3 rounded-xl bg-zinc-950 border border-purple-500/60 space-y-2">
-                    <span className="text-xs font-bold text-purple-200 block">
-                      Escolha o elemento de Amaldiçoar Arma:
-                    </span>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {(['Sangue', 'Morte', 'Conhecimento', 'Energia'] as const).map((el) => (
-                        <button
-                          key={el}
-                          type="button"
-                          onClick={() => {
-                            setIniciadoRitualId(`ord-rit-amaldicoar-arma:${el}`);
-                            setAmaldicoarPrompt(false);
-                          }}
-                          className={`py-2 px-3 rounded-lg text-xs font-bold ${elementChoiceClasses(
-                            el,
-                            iniciadoRitualId === `ord-rit-amaldicoar-arma:${el}`
-                          )}`}
-                        >
-                          {el}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
-                  {firstCircleRituals.map((rit) => {
+                <PagedList
+                  items={firstCircleRituals}
+                  itemKey={(rit) => rit.id}
+                  resetKey={ritualSourceFilter.join()}
+                  isSelected={(rit) => iniciadoRitualId.split(':')[0] === rit.id}
+                  className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2"
+                >
+                  {(rit) => {
                     const isAmald = rit.id === 'ord-rit-amaldicoar-arma';
-                    const picked =
-                      iniciadoRitualId === rit.id || iniciadoRitualId.startsWith(`${rit.id}:`);
+                    const [pickedId, pickedElement] = iniciadoRitualId.split(':');
+                    const picked = pickedId === rit.id;
                     return (
-                      <button
-                        key={rit.id}
-                        type="button"
-                        onClick={() => {
-                          if (isAmald) setAmaldicoarPrompt(true);
-                          else setIniciadoRitualId(rit.id);
+                      <ChoiceCard
+                        title={`${rit.name}${picked && pickedElement ? ` (${pickedElement})` : ''}`}
+                        badges={<ElementBadge element={rit.metadata?.element} />}
+                        selected={picked}
+                        onSelect={() => {
+                          if (isAmald) {
+                            setAmaldicoarPrompt(true);
+                            return;
+                          }
+                          setIniciadoRitualId(rit.id);
+                          setAmaldicoarPrompt(false);
                         }}
-                        className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                          picked
-                            ? 'bg-purple-600/20 border-purple-400'
-                            : 'bg-zinc-950 border-zinc-800 hover:border-zinc-700'
-                        }`}
+                        description={rit.description}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-white">{rit.name}</span>
-                          <ElementBadge element={rit.metadata?.element} />
-                        </div>
-                        <p className="text-[11px] text-zinc-400 line-clamp-2 mt-1">
-                          {rit.description}
-                        </p>
-                      </button>
+                        {isAmald && amaldicoarPrompt && (
+                          <ElementPicker
+                            isOn={(el) => iniciadoRitualId === `${rit.id}:${el}`}
+                            onPick={(el) => {
+                              setIniciadoRitualId(`${rit.id}:${el}`);
+                              setAmaldicoarPrompt(false);
+                            }}
+                          />
+                        )}
+                      </ChoiceCard>
                     );
-                  })}
-                </div>
+                  }}
+                </PagedList>
               </div>
             )}
           </div>
@@ -620,6 +636,9 @@ export function SahSurvivorRecruitModal({
   const [chosenRituals, setChosenRituals] = useState<string[]>([]);
   const [amaldicoarPrompt, setAmaldicoarPrompt] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
+  useEffect(() => {
+    setError('');
+  }, [targetClass, freeSkillIds, peritoIds, chosenRituals]);
 
   const alreadyTrainedSet = useMemo(
     () => new Set(sheet.skills.filter((s) => s.trainingDegree >= 5).map((s) => s.id)),
@@ -731,6 +750,8 @@ export function SahSurvivorRecruitModal({
     <Dialog
       open={open}
       onClose={onClose}
+      notice={error || undefined}
+      closeOnBackdrop={false}
       size="lg"
       title="Treinamento Especial — Recrutar para a Ordo Realitas"
       description="Em vez de subir mais um estágio como sobrevivente, o personagem ingressa em NEX 5% mantendo suas habilidades conquistadas (SaH p. 32)."
@@ -754,12 +775,6 @@ export function SahSurvivorRecruitModal({
       }
     >
       <div className="space-y-4">
-        {error && (
-          <div className="p-3 rounded-lg bg-red-950/60 border border-red-700 text-xs font-semibold text-red-200">
-            {error}
-          </div>
-        )}
-
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           {(['combatente', 'especialista', 'ocultista'] as const).map((cId) => {
             const cDef = ORDEM_CLASSES.find((c) => c.id === cId)!;
@@ -838,7 +853,7 @@ export function SahSurvivorRecruitModal({
               Escolha {requiredFreeCount} perícia(s) treinada(s) ({freeSkillIds.length}/{requiredFreeCount})
               {collisionBonus > 0 ? ` (inclui +${collisionBonus} por colisão com perícia já treinada)` : ''}:
             </span>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 max-h-48 overflow-y-auto pr-1">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
               {ORDEM_SKILLS_METADATA.map((sk) => {
                 const locked = alreadyTrainedSet.has(sk.id) || mandatoryIds.includes(sk.id);
                 const picked = freeSkillIds.includes(sk.id);
@@ -856,7 +871,7 @@ export function SahSurvivorRecruitModal({
                           : prev
                       )
                     }
-                    className={`px-2.5 py-1.5 rounded-lg text-left text-xs border transition ${
+                    className={`trpg-tap px-2.5 py-1.5 rounded-lg text-left text-xs border transition ${
                       locked
                         ? 'bg-emerald-950/30 border-emerald-800/50 text-emerald-300 cursor-default'
                         : picked
@@ -919,76 +934,46 @@ export function SahSurvivorRecruitModal({
               onChange={setRitualSourceFilter}
               compact
             />
-            {amaldicoarPrompt && (
-              <div className="p-3 rounded-lg bg-zinc-900 border border-purple-500/60 space-y-2">
-                <span className="text-xs font-bold text-purple-200 block">
-                  Elemento para Amaldiçoar Arma:
-                </span>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {(['Sangue', 'Morte', 'Conhecimento', 'Energia'] as const).map((el) => {
-                    const key = `ord-rit-amaldicoar-arma:${el}`;
-                    const has = chosenRituals.includes(key);
-                    return (
-                      <button
-                        key={el}
-                        type="button"
-                        onClick={() => {
-                          setChosenRituals((prev) =>
-                            has
-                              ? prev.filter((x) => x !== key)
-                              : prev.length < 3
-                              ? [...prev, key]
-                              : prev
-                          );
+            <PagedList
+              items={firstCircleRituals}
+              itemKey={(rit) => rit.id}
+              resetKey={ritualSourceFilter.join()}
+              isSelected={(rit) => chosenRituals.some((id) => id.split(':')[0] === rit.id)}
+              className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2"
+            >
+              {(rit) => {
+                const isAmald = rit.id === 'ord-rit-amaldicoar-arma';
+                const picks = chosenRituals.filter((id) => id.split(':')[0] === rit.id);
+                const picked = picks.length > 0;
+                const elements = picks.map((id) => id.split(':')[1]).filter(Boolean);
+                const toggle = (key: string) =>
+                  setChosenRituals((prev) =>
+                    prev.includes(key) ? prev.filter((x) => x !== key) : prev.length < 3 ? [...prev, key] : prev
+                  );
+                return (
+                  <ChoiceCard
+                    title={`${rit.name}${elements.length > 0 ? ` (${elements.join(', ')})` : ''}`}
+                    badges={<ElementBadge element={rit.metadata?.element} />}
+                    selected={picked}
+                    onSelect={() => {
+                      if (isAmald) setAmaldicoarPrompt(true);
+                      else toggle(rit.id);
+                    }}
+                    description={rit.description}
+                  >
+                    {isAmald && amaldicoarPrompt && (
+                      <ElementPicker
+                        isOn={(el) => chosenRituals.includes(`${rit.id}:${el}`)}
+                        onPick={(el) => {
+                          toggle(`${rit.id}:${el}`);
                           setAmaldicoarPrompt(false);
                         }}
-                        className={`py-1.5 px-2 rounded-lg text-xs font-bold ${elementChoiceClasses(el, has)}`}
-                      >
-                        {el}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
-              {firstCircleRituals.map((rit) => {
-                const isAmald = rit.id === 'ord-rit-amaldicoar-arma';
-                const matches = chosenRituals.filter(
-                  (id) => id === rit.id || id.startsWith(`${rit.id}:`)
+                      />
+                    )}
+                  </ChoiceCard>
                 );
-                const picked = matches.length > 0;
-                return (
-                  <button
-                    key={rit.id}
-                    type="button"
-                    onClick={() => {
-                      if (isAmald) {
-                        setAmaldicoarPrompt(true);
-                        return;
-                      }
-                      setChosenRituals((prev) =>
-                        picked
-                          ? prev.filter((x) => x !== rit.id)
-                          : prev.length < 3
-                          ? [...prev, rit.id]
-                          : prev
-                      );
-                    }}
-                    className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
-                      picked
-                        ? 'bg-purple-600/20 border-purple-400'
-                        : 'bg-zinc-900 border-zinc-800 hover:border-zinc-700'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-white">{rit.name}</span>
-                      <ElementBadge element={rit.metadata?.element} />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+              }}
+            </PagedList>
           </div>
         )}
       </div>
