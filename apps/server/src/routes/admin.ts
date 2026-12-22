@@ -1,5 +1,6 @@
 import { Router, Response, NextFunction } from 'express';
 import { restoreAllFreeEdit } from '../freeEditService';
+import { refreshCampaignRoom } from '../campaignRooms';
 import fs from 'node:fs';
 import path from 'node:path';
 import bcrypt from 'bcryptjs';
@@ -826,6 +827,10 @@ adminRouter.delete('/users/:id', async (req: AuthenticatedRequest, res) => {
       tone: 'danger',
     });
 
+    for (const campaignId of dmCampaignIds) {
+      await refreshCampaignRoom(req.app.get('io'), campaignId);
+    }
+
     return res.json({ message: `Conta @${target.username} excluída com sucesso.` });
   } catch (error) {
     console.error('Erro ao excluir usuário:', error);
@@ -951,6 +956,8 @@ adminRouter.delete('/campaigns/:id', async (req: AuthenticatedRequest, res) => {
       device: summarizeUserAgent(req.headers['user-agent']),
       tone: 'danger',
     });
+
+    await refreshCampaignRoom(req.app.get('io'), campaignId);
 
     return res.json({ message: 'Campanha excluída e fichas devolvidas aos cofres.' });
   } catch (error) {

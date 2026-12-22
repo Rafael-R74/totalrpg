@@ -34,6 +34,7 @@ import {
   verifyTokenIdentity,
 } from './adminTelemetryService';
 import { toPlayerCombatState } from './campaignPrivacy';
+import { guardCampaignRooms, leaveAllRooms } from './campaignRooms';
 import path from 'path';
 import fs from 'node:fs';
 import uploadsRouter from './routes/uploads';
@@ -136,10 +137,13 @@ function isKnownCampaignDm(socket: { id: string; handshake: any }, campaignId: s
 io.on('connection', (socket) => {
   console.log(`🔌 Cliente conectado: ${socket.id}`);
   registerSocketConnected(socket);
+  guardCampaignRooms(socket);
 
   socket.on('presence:update', (payload) => {
     if (payload && typeof payload === 'object') {
+      const previousUserId = getSocketUserId(socket);
       updateSocketPresence(socket, payload);
+      if (getSocketUserId(socket) !== previousUserId) leaveAllRooms(socket);
     }
   });
 

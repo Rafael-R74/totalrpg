@@ -13,6 +13,7 @@ import {
   validateCharacterSourcesForCampaign,
 } from '@totalrpg/shared';
 import { PLAYER_CAMPAIGN_SELECT } from '../campaignPrivacy';
+import { refreshCampaignRoom } from '../campaignRooms';
 import {
   asJson,
   grantAfterRefund,
@@ -369,6 +370,8 @@ campaignsRouter.post('/invites/:inviteId/accept', async (req: AuthenticatedReque
         data: { status: 'ACCEPTED' },
       }),
     ]);
+    // Se veio de outra mesa, sai da sala dela
+    await refreshCampaignRoom(req.app.get('io'), character.campaignId);
 
     recordCampaignActivity(req.app.get('io'), {
       campaignId: invite.campaignId,
@@ -503,6 +506,8 @@ campaignsRouter.post('/join-code', async (req: AuthenticatedRequest, res) => {
       where: { id: characterId },
       data: { campaignId: campaign.id },
     });
+    // Se veio de outra mesa, sai da sala dela
+    await refreshCampaignRoom(req.app.get('io'), character.campaignId);
 
     // Caso houvesse um convite pendente para esta mesma campanha, marca como aceito
     await prisma.campaignInvite.updateMany({
@@ -1578,6 +1583,8 @@ campaignsRouter.put('/:campaignId/remove-character/:characterId', async (req: Au
       tone: 'warning',
     });
 
+    await refreshCampaignRoom(req.app.get('io'), campaignId);
+
     return res.json({ message: 'Personagem devolvido ao Cofre com sucesso.' });
   } catch (error) {
     console.error('Erro ao remover personagem da campanha:', error);
@@ -1633,6 +1640,8 @@ campaignsRouter.delete('/:campaignId', async (req: AuthenticatedRequest, res) =>
       device: summarizeUserAgent(req.headers['user-agent']),
       tone: 'warning',
     });
+
+    await refreshCampaignRoom(req.app.get('io'), campaignId);
 
     return res.json({ message: 'Campanha encerrada e excluída com sucesso.' });
   } catch (error) {

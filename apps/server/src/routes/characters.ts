@@ -4,6 +4,7 @@ import { prisma } from '../prisma';
 import { authMiddleware, AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { createDefaultOrdemSheet, createDefaultT20Sheet, VitalBar } from '@totalrpg/shared';
 import { PLAYER_CAMPAIGN_SELECT, toPlayerCombatState } from '../campaignPrivacy';
+import { refreshCampaignRoom } from '../campaignRooms';
 import { diffAndLogCharacterUpdate } from '../activityLogService';
 import { asJson, planProgressionSave } from '../progressionService';
 import { endFreeEdit, readFreeEditIds } from '../freeEditService';
@@ -350,6 +351,8 @@ charactersRouter.delete('/:id', async (req: AuthenticatedRequest, res) => {
       device: summarizeUserAgent(req.headers['user-agent']),
       tone: 'warning',
     });
+
+    await refreshCampaignRoom(req.app.get('io'), existing.campaignId);
 
     return res.json({ message: 'Personagem excluído com sucesso.' });
   } catch (error) {
