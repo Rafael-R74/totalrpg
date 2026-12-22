@@ -25,9 +25,15 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
 
   const token = parts[1];
 
+  // Só o token inválido dá 401: o site encerra a sessão ao receber esse código.
+  let decoded: { userId: string; username: string };
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as { userId: string; username: string };
+    decoded = jwt.verify(token, JWT_SECRET) as { userId: string; username: string };
+  } catch {
+    return res.status(401).json({ error: 'Token expirado ou inválido.' });
+  }
 
+  try {
     const suspension = getUserSuspension(decoded.userId);
     if (suspension) {
       return res.status(403).json({
@@ -57,6 +63,7 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
 
     return next();
   } catch (error) {
-    return res.status(401).json({ error: 'Token expirado ou inválido.' });
+    console.error('Erro ao validar a sessão:', error);
+    return res.status(500).json({ error: 'Erro ao validar sessão.' });
   }
 }

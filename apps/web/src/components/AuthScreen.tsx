@@ -7,6 +7,8 @@ import { Icon } from './ui/Icon';
 interface AuthScreenProps {
   initialMode?: 'login' | 'register';
   platformStatus?: PublicPlatformStatus | null;
+  /** Aviso no topo do formulário, como o de sessão expirada. */
+  notice?: string;
   onBackToLanding?: () => void;
   onLoginSuccess: (authData: AuthResponse) => void;
 }
@@ -14,6 +16,7 @@ interface AuthScreenProps {
 export function AuthScreen({
   initialMode = 'login',
   platformStatus: externalStatus,
+  notice,
   onBackToLanding,
   onLoginSuccess,
 }: AuthScreenProps) {
@@ -88,6 +91,15 @@ export function AuthScreen({
               ? 'Para montar personagens e abrir suas mesas.'
               : 'Suas fichas, mesas e escudo do mestre continuam de onde você parou.'}
           </p>
+
+          {notice && !errorMessage && (
+            <p
+              role="status"
+              className="mt-5 rounded-lg border border-amber-800/70 bg-amber-950/35 px-3.5 py-2.5 text-sm text-amber-200 flex gap-2"
+            >
+              <Icon name="lock" size={16} className="mt-0.5 shrink-0 text-amber-400" /> {notice}
+            </p>
+          )}
 
           {status?.maintenanceMode && (
             <div className="mt-5 rounded-lg border border-amber-800/70 bg-amber-950/35 px-3.5 py-2.5 text-sm text-amber-200 flex gap-2">

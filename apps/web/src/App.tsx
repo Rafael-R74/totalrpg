@@ -14,6 +14,7 @@ import {
   fetchContentPack,
   fetchCurrentUser,
   fetchPlatformStatus,
+  onSessionExpired,
 } from './services/api';
 import { io, Socket } from 'socket.io-client';
 import {
@@ -120,6 +121,7 @@ export default function App() {
     return saved ? JSON.parse(saved) : null;
   });
   const [dedicatedAuthMode, setDedicatedAuthMode] = useState<'login' | 'register' | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [dashboardRequestedTab, setDashboardRequestedTab] = useState<DashboardTabId | null>(null);
   const [isQuickSettingsOpen, setIsQuickSettingsOpen] = useState(false);
   const [platformStatus, setPlatformStatus] = useState<PublicPlatformStatus | null>(null);
@@ -141,9 +143,16 @@ export default function App() {
       alert(reason || 'Sua sessão foi encerrada pelo administrador.');
     };
 
+    const offSessionExpired = onSessionExpired(() => {
+      handleLogout();
+      setSessionExpired(true);
+      setDedicatedAuthMode('login');
+    });
+
     socket.on('platform:statusUpdated', onStatusUpdated);
     socket.on('admin:forceLogout', onForceLogout);
     return () => {
+      offSessionExpired();
       socket.off('platform:statusUpdated', onStatusUpdated);
       socket.off('admin:forceLogout', onForceLogout);
     };
@@ -603,8 +612,13 @@ export default function App() {
             <AuthScreen
               initialMode={dedicatedAuthMode}
               platformStatus={platformStatus}
-              onBackToLanding={() => setDedicatedAuthMode(null)}
+              notice={sessionExpired ? 'Sua sessão expirou. Entre novamente para continuar.' : undefined}
+              onBackToLanding={() => {
+                setSessionExpired(false);
+                setDedicatedAuthMode(null);
+              }}
               onLoginSuccess={(authData: AuthResponse) => {
+                setSessionExpired(false);
                 setDedicatedAuthMode(null);
                 setCurrentUser(authData.user);
               }}

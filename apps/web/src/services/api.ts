@@ -91,9 +91,38 @@ function getAuthHeader() {
   };
 }
 
+let sessionExpiredHandler: (() => void) | null = null;
+
+/** O App registra aqui o que fazer quando o servidor recusa a sessão salva. */
+export function onSessionExpired(handler: () => void): () => void {
+  sessionExpiredHandler = handler;
+  return () => {
+    if (sessionExpiredHandler === handler) sessionExpiredHandler = null;
+  };
+}
+
+/** fetch da API: um 401 da sessão atual (token vencido ou inválido) encerra o login salvo. */
+async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
+  const response = await fetch(url, init);
+  if (response.status === 401) {
+    const sent = new Headers(init?.headers).get('Authorization');
+    const hasSession = Boolean(
+      localStorage.getItem('totalrpg_token') || localStorage.getItem('totalrpg_user')
+    );
+    // Senha errada no login vem sem token, e uma resposta atrasada pode trazer o token anterior:
+    // nenhuma das duas pode derrubar a sessão atual.
+    if (hasSession && sent === getAuthHeader().Authorization) {
+      localStorage.removeItem('totalrpg_token');
+      localStorage.removeItem('totalrpg_user');
+      sessionExpiredHandler?.();
+    }
+  }
+  return response;
+}
+
 // Autenticação
 export async function fetchPlatformStatus(): Promise<PublicPlatformStatus> {
-  const response = await fetch(`${API_URL}/auth/platform-status`);
+  const response = await apiFetch(`${API_URL}/auth/platform-status`);
   if (!response.ok) {
     return {
       allowRegistration: true,
@@ -112,7 +141,7 @@ export async function registerUser(
   password: string,
   inviteCode?: string
 ): Promise<AuthResponse> {
-  const response = await fetch(`${API_URL}/auth/register`, {
+  const response = await apiFetch(`${API_URL}/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, email, password, inviteCode }),
@@ -123,7 +152,7 @@ export async function registerUser(
 }
 
 export async function loginUser(emailOrUsername: string, password: string): Promise<AuthResponse> {
-  const response = await fetch(`${API_URL}/auth/login`, {
+  const response = await apiFetch(`${API_URL}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ emailOrUsername, password }),
@@ -138,7 +167,7 @@ export async function fetchCurrentUser(): Promise<{
 } | null> {
   const token = localStorage.getItem('totalrpg_token');
   if (!token) return null;
-  const response = await fetch(`${API_URL}/auth/me`, {
+  const response = await apiFetch(`${API_URL}/auth/me`, {
     headers: getAuthHeader(),
   });
   if (!response.ok) return null;
@@ -148,7 +177,7 @@ export async function fetchCurrentUser(): Promise<{
 export async function fetchUserPreferences(): Promise<{ preferences: any | null }> {
   const token = localStorage.getItem('totalrpg_token');
   if (!token) return { preferences: null };
-  const response = await fetch(`${API_URL}/auth/preferences`, {
+  const response = await apiFetch(`${API_URL}/auth/preferences`, {
     headers: getAuthHeader(),
   });
   if (!response.ok) return { preferences: null };
@@ -158,7 +187,7 @@ export async function fetchUserPreferences(): Promise<{ preferences: any | null 
 export async function saveUserPreferences(preferences: unknown): Promise<void> {
   const token = localStorage.getItem('totalrpg_token');
   if (!token) return;
-  await fetch(`${API_URL}/auth/preferences`, {
+  await apiFetch(`${API_URL}/auth/preferences`, {
     method: 'PUT',
     headers: getAuthHeader(),
     body: JSON.stringify({ preferences }),
@@ -167,7 +196,7 @@ export async function saveUserPreferences(preferences: unknown): Promise<void> {
 
 // Campanhas (DM)
 export async function fetchDMCampaigns(): Promise<CampaignData[]> {
-  const response = await fetch(`${API_URL}/campaigns/dm`, {
+  const response = await apiFetch(`${API_URL}/campaigns/dm`, {
     headers: getAuthHeader()
   });
   const data = await response.json();
@@ -186,7 +215,7 @@ export async function createCampaign(
     seriesRules?: OrdemSeriesRules | null;
   }
 ): Promise<CampaignData> {
-  const response = await fetch(`${API_URL}/campaigns`, {
+  const response = await apiFetch(`${API_URL}/campaigns`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify({
@@ -208,7 +237,7 @@ export async function updateCampaignAllowedSources(
   campaignId: string,
   allowedSources: string[]
 ): Promise<CampaignData> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/permissions`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/permissions`, {
     method: 'PUT',
     headers: getAuthHeader(),
     body: JSON.stringify({ allowedSources }),
@@ -222,7 +251,7 @@ export async function updateCampaignSeriesRules(
   campaignId: string,
   seriesRules: OrdemSeriesRules
 ): Promise<CampaignData> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/permissions`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/permissions`, {
     method: 'PUT',
     headers: getAuthHeader(),
     body: JSON.stringify({ seriesRules }),
@@ -237,7 +266,7 @@ export async function sendCampaignInvite(
   targetUsername: string,
   options?: { requiredNex?: number | null; requiredPatent?: string | null }
 ): Promise<void> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/invite`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/invite`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify({
@@ -252,7 +281,7 @@ export async function sendCampaignInvite(
 
 // Campanhas (Player)
 export async function fetchPlayerCampaigns(): Promise<CampaignData[]> {
-  const response = await fetch(`${API_URL}/campaigns/player`, {
+  const response = await apiFetch(`${API_URL}/campaigns/player`, {
     headers: getAuthHeader()
   });
   const data = await response.json();
@@ -261,7 +290,7 @@ export async function fetchPlayerCampaigns(): Promise<CampaignData[]> {
 }
 
 export async function fetchPlayerInvites(): Promise<InviteData[]> {
-  const response = await fetch(`${API_URL}/campaigns/invites`, {
+  const response = await apiFetch(`${API_URL}/campaigns/invites`, {
     headers: getAuthHeader()
   });
   const data = await response.json();
@@ -270,7 +299,7 @@ export async function fetchPlayerInvites(): Promise<InviteData[]> {
 }
 
 export async function acceptCampaignInvite(inviteId: string, characterId: string): Promise<void> {
-  const response = await fetch(`${API_URL}/campaigns/invites/${inviteId}/accept`, {
+  const response = await apiFetch(`${API_URL}/campaigns/invites/${inviteId}/accept`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify({ characterId }),
@@ -280,7 +309,7 @@ export async function acceptCampaignInvite(inviteId: string, characterId: string
 }
 
 export async function declineCampaignInvite(inviteId: string): Promise<void> {
-  const response = await fetch(`${API_URL}/campaigns/invites/${inviteId}`, {
+  const response = await apiFetch(`${API_URL}/campaigns/invites/${inviteId}`, {
     method: 'DELETE',
     headers: getAuthHeader(),
   });
@@ -291,7 +320,7 @@ export async function declineCampaignInvite(inviteId: string): Promise<void> {
 export async function fetchCampaignByCode(
   inviteCode: string
 ): Promise<Omit<InviteData['campaign'], 'dm'>> {
-  const response = await fetch(`${API_URL}/campaigns/by-code/${encodeURIComponent(inviteCode)}`, {
+  const response = await apiFetch(`${API_URL}/campaigns/by-code/${encodeURIComponent(inviteCode)}`, {
     headers: getAuthHeader(),
   });
   const data = await response.json();
@@ -300,7 +329,7 @@ export async function fetchCampaignByCode(
 }
 
 export async function joinCampaignByCode(inviteCode: string, characterId: string): Promise<void> {
-  const response = await fetch(`${API_URL}/campaigns/join-code`, {
+  const response = await apiFetch(`${API_URL}/campaigns/join-code`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify({ inviteCode, characterId }),
@@ -311,7 +340,7 @@ export async function joinCampaignByCode(inviteCode: string, characterId: string
 
 // Personagens
 export async function fetchCharacters(): Promise<CharacterData[]> {
-  const response = await fetch(`${API_URL}/characters`, {
+  const response = await apiFetch(`${API_URL}/characters`, {
     headers: getAuthHeader()
   });
   const data = await response.json();
@@ -337,7 +366,7 @@ export async function createCharacter(
       ? { portraitUrl: portraitUrlOrOptions }
       : portraitUrlOrOptions || {};
 
-  const response = await fetch(`${API_URL}/characters`, {
+  const response = await apiFetch(`${API_URL}/characters`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify({
@@ -364,7 +393,7 @@ export interface FullCharacterResponse extends FullCharacterPayload {
 
 // Busca todos os dados de uma ficha específica
 export async function fetchCharacterById(id: string): Promise<FullCharacterResponse> {
-  const response = await fetch(`${API_URL}/characters/${id}`, {
+  const response = await apiFetch(`${API_URL}/characters/${id}`, {
     headers: getAuthHeader(),
   });
   const data = await response.json();
@@ -377,7 +406,7 @@ export async function updateCharacter(
   id: string,
   payload: Partial<FullCharacterPayload>
 ): Promise<FullCharacterResponse> {
-  const response = await fetch(`${API_URL}/characters/${id}`, {
+  const response = await apiFetch(`${API_URL}/characters/${id}`, {
     method: 'PUT',
     headers: getAuthHeader(),
     body: JSON.stringify(payload),
@@ -400,7 +429,7 @@ export interface CompendiumResponse {
 
 export async function fetchCompendium(system?: SystemId): Promise<CompendiumResponse> {
   const query = system ? `?system=${system}` : '';
-  const response = await fetch(`${API_URL}/compendium${query}`, {
+  const response = await apiFetch(`${API_URL}/compendium${query}`, {
     headers: getAuthHeader(),
   });
   const data = await response.json();
@@ -409,7 +438,7 @@ export async function fetchCompendium(system?: SystemId): Promise<CompendiumResp
 }
 
 export async function seedCompendium(): Promise<{ message: string }> {
-  const response = await fetch(`${API_URL}/compendium/seed`, {
+  const response = await apiFetch(`${API_URL}/compendium/seed`, {
     method: 'POST',
     headers: getAuthHeader(),
   });
@@ -424,7 +453,7 @@ export async function fetchContentPack(): Promise<{
   stats: ContentPackApplyStats | null;
   pack: TotalRpgContentPack | null;
 }> {
-  const response = await fetch(`${API_URL}/content-pack`, { headers: getAuthHeader() });
+  const response = await apiFetch(`${API_URL}/content-pack`, { headers: getAuthHeader() });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Erro ao buscar Content Pack.');
   return data;
@@ -434,7 +463,7 @@ export async function importContentPack(pack: TotalRpgContentPack): Promise<{
   message: string;
   stats: ContentPackApplyStats | null;
 }> {
-  const response = await fetch(`${API_URL}/content-pack/import`, {
+  const response = await apiFetch(`${API_URL}/content-pack/import`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify(pack),
@@ -447,7 +476,7 @@ export async function importContentPack(pack: TotalRpgContentPack): Promise<{
 export async function createCompendiumEntry(
   payload: Omit<CompendiumEntryData, 'id'>
 ): Promise<CompendiumEntryData> {
-  const response = await fetch(`${API_URL}/compendium/entry`, {
+  const response = await apiFetch(`${API_URL}/compendium/entry`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify(payload),
@@ -461,7 +490,7 @@ export async function updateCompendiumEntry(
   id: string,
   payload: Partial<Omit<CompendiumEntryData, 'id' | 'system' | 'category'>>
 ): Promise<CompendiumEntryData> {
-  const response = await fetch(`${API_URL}/compendium/entry/${id}`, {
+  const response = await apiFetch(`${API_URL}/compendium/entry/${id}`, {
     method: 'PUT',
     headers: getAuthHeader(),
     body: JSON.stringify(payload),
@@ -472,7 +501,7 @@ export async function updateCompendiumEntry(
 }
 
 export async function deleteCompendiumEntry(id: string): Promise<void> {
-  const response = await fetch(`${API_URL}/compendium/entry/${id}`, {
+  const response = await apiFetch(`${API_URL}/compendium/entry/${id}`, {
     method: 'DELETE',
     headers: getAuthHeader(),
   });
@@ -486,7 +515,7 @@ export async function updateCampaignBestiaryImage(
   templateId: string,
   imageUrl: string | null
 ): Promise<{ ok: boolean; templateId: string; imageUrl: string | null; bestiaryImages: Record<string, string> }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_URL}/campaigns/${encodeURIComponent(campaignId)}/bestiary-images/${encodeURIComponent(templateId)}`,
     {
       method: 'PUT',
@@ -504,7 +533,7 @@ export async function updateBestiaryTemplateImage(
   imageUrl: string | null,
   creatureName?: string
 ): Promise<{ ok: boolean; templateId: string; imageUrl: string | null; entry: CompendiumEntryData | null }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_URL}/compendium/bestiary/${encodeURIComponent(templateId)}/image`,
     {
       method: 'PUT',
@@ -520,7 +549,7 @@ export async function updateBestiaryTemplateImage(
 export async function upsertSystemSkill(
   payload: Omit<SystemSkillDefinition, 'id'>
 ): Promise<SystemSkillDefinition> {
-  const response = await fetch(`${API_URL}/compendium/skill`, {
+  const response = await apiFetch(`${API_URL}/compendium/skill`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify(payload),
@@ -564,7 +593,7 @@ export interface DMScreenCampaignData extends SheetPermissions {
 }
 
 export async function fetchDMScreenData(campaignId: string): Promise<DMScreenCampaignData> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/dm-screen`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/dm-screen`, {
     headers: getAuthHeader(),
   });
   const data = await response.json();
@@ -575,7 +604,7 @@ export async function fetchDMScreenData(campaignId: string): Promise<DMScreenCam
 export async function fetchCampaignHorrorScene(
   campaignId: string
 ): Promise<{ horrorScene: import('@totalrpg/shared').HorrorSceneState | null }> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/horror-scene`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/horror-scene`, {
     headers: getAuthHeader(),
   });
   const data = await response.json();
@@ -587,7 +616,7 @@ export async function updateCampaignPermissions(
   campaignId: string,
   permissions: Partial<SheetPermissions>
 ): Promise<SheetPermissions> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/permissions`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/permissions`, {
     method: 'PUT',
     headers: getAuthHeader(),
     body: JSON.stringify(permissions),
@@ -611,7 +640,7 @@ export interface CampaignProgressionData {
 }
 
 export async function fetchCampaignProgression(campaignId: string): Promise<CampaignProgressionData> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/progression`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/progression`, {
     headers: getAuthHeader(),
   });
   const data = await response.json();
@@ -624,7 +653,7 @@ export async function updateProgressionGrants(
   campaignId: string,
   changes: Record<string, ProgressionGrant | null>
 ): Promise<ProgressionGrantsMap> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/progression-grants`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/progression-grants`, {
     method: 'PUT',
     headers: getAuthHeader(),
     body: JSON.stringify({ changes }),
@@ -639,7 +668,7 @@ export async function undoLastProgression(
   characterId: string,
   force = false
 ): Promise<CampaignProgressionData & { overwritten?: string[] }> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/progression/${characterId}/undo`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/progression/${characterId}/undo`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify({ force }),
@@ -659,7 +688,7 @@ export interface FreeEditState {
 }
 
 export async function fetchFreeEdit(campaignId: string): Promise<FreeEditState> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/free-edit`, { headers: getAuthHeader() });
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/free-edit`, { headers: getAuthHeader() });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Erro ao ler o modo de edição livre.');
   return data;
@@ -667,7 +696,7 @@ export async function fetchFreeEdit(campaignId: string): Promise<FreeEditState> 
 
 /** Inicia o modo ou inclui mais personagens (quem já está mantém a cópia original). */
 export async function startFreeEdit(campaignId: string, characterIds: string[]): Promise<FreeEditState> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/free-edit`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/free-edit`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify({ characterIds }),
@@ -681,7 +710,7 @@ export async function endFreeEdit(
   campaignId: string,
   characters: Record<string, 'restore' | 'keep'>
 ): Promise<FreeEditState & { restored: string[]; kept: string[] }> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/free-edit/end`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/free-edit/end`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify({ characters }),
@@ -702,7 +731,7 @@ export async function updateCampaignDMData(
     postIts?: any[];
   }
 ): Promise<void> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/dm-data`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/dm-data`, {
     method: 'PUT',
     headers: getAuthHeader(),
     body: JSON.stringify(payload),
@@ -726,7 +755,7 @@ export async function fetchCampaignTradeTargets(campaignId: string): Promise<{
   allowTrade: boolean;
   characters: TradeTargetCharacter[];
 }> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/trade-targets`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/trade-targets`, {
     headers: getAuthHeader(),
   });
   const data = await response.json();
@@ -746,7 +775,7 @@ export async function transferItemBetweenCharacters(
   transferredItem: any;
   transferredAttack?: any;
 }> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/transfer-item`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/transfer-item`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify({ fromCharacterId, toCharacterId, itemId, quantity }),
@@ -765,7 +794,7 @@ export async function uploadImageFile(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 
-  const response = await fetch(`${API_URL}/uploads`, {
+  const response = await apiFetch(`${API_URL}/uploads`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify({
@@ -783,7 +812,7 @@ export async function uploadImageFile(file: File): Promise<string> {
 }
 
 export async function deleteCharacter(characterId: string): Promise<void> {
-  const response = await fetch(`${API_URL}/characters/${characterId}`, {
+  const response = await apiFetch(`${API_URL}/characters/${characterId}`, {
     method: 'DELETE',
     headers: getAuthHeader(),
   });
@@ -795,7 +824,7 @@ export async function removeCharacterFromCampaign(
   campaignId: string,
   characterId: string
 ): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_URL}/campaigns/${campaignId}/remove-character/${characterId}`,
     {
       method: 'PUT',
@@ -807,7 +836,7 @@ export async function removeCharacterFromCampaign(
 }
 
 export async function deleteCampaign(campaignId: string): Promise<void> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}`, {
     method: 'DELETE',
     headers: getAuthHeader(),
   });
@@ -821,7 +850,7 @@ export async function applyCampaignSceneEffect(
   effect?: SceneEffect,
   removeEffectId?: string
 ): Promise<{ success: boolean; updatedCount: number; updatedIds: string[] }> {
-  const response = await fetch(`${API_URL}/campaigns/${campaignId}/apply-scene-effect`, {
+  const response = await apiFetch(`${API_URL}/campaigns/${campaignId}/apply-scene-effect`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify({
@@ -983,7 +1012,7 @@ export interface AdminOverviewResponse {
 }
 
 export async function fetchAdminOverview(): Promise<AdminOverviewResponse> {
-  const response = await fetch(`${API_URL}/admin/overview`, {
+  const response = await apiFetch(`${API_URL}/admin/overview`, {
     headers: getAuthHeader(),
   });
   const data = await response.json();
@@ -994,7 +1023,7 @@ export async function fetchAdminOverview(): Promise<AdminOverviewResponse> {
 export async function toggleUserAdminStatus(
   userId: string
 ): Promise<{ user: { id: string; username: string; isAdmin: boolean } }> {
-  const response = await fetch(`${API_URL}/admin/users/${userId}/toggle-admin`, {
+  const response = await apiFetch(`${API_URL}/admin/users/${userId}/toggle-admin`, {
     method: 'POST',
     headers: getAuthHeader(),
   });
@@ -1004,7 +1033,7 @@ export async function toggleUserAdminStatus(
 }
 
 export async function clearAdminEventsHistory(): Promise<void> {
-  const response = await fetch(`${API_URL}/admin/events`, {
+  const response = await apiFetch(`${API_URL}/admin/events`, {
     method: 'DELETE',
     headers: getAuthHeader(),
   });
@@ -1019,7 +1048,7 @@ export async function updateAdminPlatformSettings(payload: {
   maintenanceMessage?: string;
   announcementBanner?: string;
 }): Promise<{ settings: AdminOverviewResponse['settings'] }> {
-  const response = await fetch(`${API_URL}/admin/settings`, {
+  const response = await apiFetch(`${API_URL}/admin/settings`, {
     method: 'PUT',
     headers: getAuthHeader(),
     body: JSON.stringify(payload),
@@ -1035,7 +1064,7 @@ export async function adminCreateUser(payload: {
   password: string;
   isAdmin: boolean;
 }): Promise<void> {
-  const response = await fetch(`${API_URL}/admin/users`, {
+  const response = await apiFetch(`${API_URL}/admin/users`, {
     method: 'POST',
     headers: getAuthHeader(),
     body: JSON.stringify(payload),
@@ -1055,7 +1084,7 @@ export async function adminUpdateUser(
     suspendReason?: string;
   }
 ): Promise<void> {
-  const response = await fetch(`${API_URL}/admin/users/${userId}`, {
+  const response = await apiFetch(`${API_URL}/admin/users/${userId}`, {
     method: 'PUT',
     headers: getAuthHeader(),
     body: JSON.stringify(payload),
@@ -1065,7 +1094,7 @@ export async function adminUpdateUser(
 }
 
 export async function adminKickUser(userId: string): Promise<{ disconnectedCount: number }> {
-  const response = await fetch(`${API_URL}/admin/users/${userId}/kick`, {
+  const response = await apiFetch(`${API_URL}/admin/users/${userId}/kick`, {
     method: 'POST',
     headers: getAuthHeader(),
   });
@@ -1075,7 +1104,7 @@ export async function adminKickUser(userId: string): Promise<{ disconnectedCount
 }
 
 export async function adminDeleteUser(userId: string): Promise<void> {
-  const response = await fetch(`${API_URL}/admin/users/${userId}`, {
+  const response = await apiFetch(`${API_URL}/admin/users/${userId}`, {
     method: 'DELETE',
     headers: getAuthHeader(),
   });
@@ -1087,7 +1116,7 @@ export async function adminUpdateCharacter(
   characterId: string,
   payload: { name: string; ownerId: string; campaignId: string | null }
 ): Promise<void> {
-  const response = await fetch(`${API_URL}/admin/characters/${characterId}`, {
+  const response = await apiFetch(`${API_URL}/admin/characters/${characterId}`, {
     method: 'PUT',
     headers: getAuthHeader(),
     body: JSON.stringify(payload),
@@ -1097,7 +1126,7 @@ export async function adminUpdateCharacter(
 }
 
 export async function adminDeleteCharacter(characterId: string): Promise<void> {
-  const response = await fetch(`${API_URL}/admin/characters/${characterId}`, {
+  const response = await apiFetch(`${API_URL}/admin/characters/${characterId}`, {
     method: 'DELETE',
     headers: getAuthHeader(),
   });
@@ -1106,7 +1135,7 @@ export async function adminDeleteCharacter(characterId: string): Promise<void> {
 }
 
 export async function adminDeleteCampaign(campaignId: string): Promise<void> {
-  const response = await fetch(`${API_URL}/admin/campaigns/${campaignId}`, {
+  const response = await apiFetch(`${API_URL}/admin/campaigns/${campaignId}`, {
     method: 'DELETE',
     headers: getAuthHeader(),
   });
