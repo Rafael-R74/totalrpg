@@ -46,6 +46,7 @@ import {
   getPatentOcultistaInitialRitualCount,
   getPatentUnlockedTrailPowers,
   calculateOrdemBasePdMax,
+  creationWarnings,
 } from '@totalrpg/shared';
 import { CharacterData, createCharacter } from '../services/api';
 import { ImageUploadField } from './ImageUploadField';
@@ -53,6 +54,12 @@ import { ImageUploadField } from './ImageUploadField';
 import { Icon } from './ui/Icon';
 import { ElementBadge, elementChoiceClasses } from './ui/ElementBadge';
 import { ContentSourceFilterBar, SourceTagBadge } from './ui/ContentSourceFilterBar';
+import { ChoiceCard } from './ui/ChoiceCard';
+import { Dialog } from './ui/Dialog';
+import { ExpandableText } from './ui/ExpandableText';
+import { PagedList } from './ui/usePagedItems';
+import { TrailPowerDetails } from './ui/TrailPowerDetails';
+
 interface CharacterWizardModalProps {
   lockedSystem?: SystemId;
   lockedNex?: number | null;
@@ -92,6 +99,13 @@ export function CharacterWizardModal({
   const [system, setSystem] = useState<SystemId>(lockedSystem || 'ordem-paranormal');
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  // Sobras avisadas ao criar (null = sem aviso aberto) e confirmação ao fechar com algo preenchido
+  const [leftovers, setLeftovers] = useState<string[] | null>(null);
+  const [confirmingClose, setConfirmingClose] = useState(false);
+  const requestClose = () => {
+    if (name.trim() || portraitUrl || step > 1) setConfirmingClose(true);
+    else onClose();
+  };
 
   // --- Estados Ordem Paranormal v1.3 ---
   const isSahAllowedInWizard =
@@ -355,12 +369,13 @@ export function CharacterWizardModal({
     } else if (ordemNex < 10) {
       return '';
     }
-    if (availableClassTrails.some((t) => t.id === ordemTrailId)) return ordemTrailId;
-    return availableClassTrails[0]?.id || '';
-  }, [ordemNex, ordemClassId, patentEvoActive, selectedPatentTier.rank, availableClassTrails, ordemTrailId]);
+    if (allowedClassTrails.some((t) => t.id === ordemTrailId)) return ordemTrailId;
+    const firstBook = trailBookTabs[0]?.id;
+    return (allowedClassTrails.find((t) => (t.sourceId || 'ordem-base') === firstBook) || allowedClassTrails[0])?.id || '';
+  }, [ordemNex, ordemClassId, patentEvoActive, selectedPatentTier.rank, allowedClassTrails, trailBookTabs, ordemTrailId]);
   const selectedTrailObj = useMemo(
-    () => availableClassTrails.find((t) => t.id === effectiveTrailId),
-    [availableClassTrails, effectiveTrailId]
+    () => allowedClassTrails.find((t) => t.id === effectiveTrailId),
+    [allowedClassTrails, effectiveTrailId]
   );
 
   const classPowerMilestoneCount =
@@ -877,12 +892,69 @@ export function CharacterWizardModal({
     });
   };
 
+  // O erro fica na tela até a etapa mudar ou o jogador mexer no que faltava
+  useEffect(() => {
+    setErrorMsg('');
+  }, [
+    step,
+    name,
+    system,
+    ordemClassId,
+    chosenRitualIds,
+    monstruosoElement,
+    ordemTrailId,
+    ordemFreeSkills,
+    ageBracket,
+    ageDisadvantages,
+    ageKeepSkillIds,
+    ageKeepOriginPower,
+    iniciadoRitualId,
+  ]);
+
+  // Passo Classe: atalhos para as partes, com o que já foi escolhido em cada uma
+  const showsTrailSection =
+    (patentEvoActive ? selectedPatentTier.rank >= 3 : ordemNex >= 10) &&
+    !isZeroNexCivilianClass(ordemClassId) &&
+    availableClassTrails.length > 0;
+  const classStepSections: { id: 'classe' | 'trilha' | 'poderes' | 'rituais'; label: string; count?: string }[] = [
+    { id: 'classe', label: 'Classe' },
+    ...(showsTrailSection ? [{ id: 'trilha' as const, label: 'Trilha' }] : []),
+    ...(totalClassPowerSlots > 0
+      ? [{ id: 'poderes' as const, label: 'Poderes', count: `${chosenClassPowerIds.length}/${totalClassPowerSlots}` }]
+      : []),
+    ...(ordemClassId === 'ocultista'
+      ? [{ id: 'rituais' as const, label: 'Rituais', count: `${chosenRitualIds.length}/${maxInitialRituals}` }]
+      : []),
+  ];
+
+  const currentWarnings = () => {
+    if (system === 'ordem-paranormal') {
+      return creationWarnings({
+        attributePoints: remainingOrdemAttrPoints,
+        skillsLeft:
+          totalOrdemFreeSkillSlots - ordemFreeSkills.filter((id) => !lockedOrdemSkillIds.has(id)).length,
+        powersLeft: totalClassPowerSlots - chosenClassPowerIds.length,
+      });
+    }
+    return creationWarnings({
+      attributePoints: system === 'tormenta20' ? t20RemainingPoints : 0,
+      skillsLeft: 0,
+      powersLeft: 0,
+    });
+  };
+
   // --- Finalizar Criação ---
-  const handleFinish = async () => {
+  const handleFinish = async (acceptLeftovers = false) => {
     if (!name.trim()) {
-      setErrorMsg('Informe o nome do personagem.');
+      setErrorMsg('Informe o nome do personagem no passo Origem.');
       return;
     }
+    const warnings = acceptLeftovers ? [] : currentWarnings();
+    if (warnings.length > 0) {
+      setLeftovers(warnings);
+      return;
+    }
+    setLeftovers(null);
 
     setIsSaving(true);
     setErrorMsg('');
@@ -1136,7 +1208,7 @@ export function CharacterWizardModal({
     <div className="trpg-dialog-backdrop" role="dialog" aria-modal="true" aria-labelledby="wizard-title">
       <div className="trpg-dialog sm:max-w-5xl h-[calc(100dvh-0.75rem)] sm:h-auto sm:max-h-[92vh] overflow-hidden">
         {/* Cabeçalho do assistente */}
-        <div className="px-5 sm:px-6 pt-4 pb-3 flex items-start justify-between gap-4">
+        <div className="trpg-dialog-head px-5 sm:px-6 pt-4 pb-3 flex items-start justify-between gap-4">
           <div className="min-w-0">
             <p className="text-sm text-zinc-400">Novo personagem, passo {step} de 4</p>
             <h2 id="wizard-title" className="text-2xl sm:text-3xl leading-tight">
@@ -1146,13 +1218,13 @@ export function CharacterWizardModal({
               {step === 4 && 'Perícias e equipamento'}
             </h2>
           </div>
-          <button type="button" onClick={onClose} className="trpg-icon-btn -mr-2" aria-label="Fechar o assistente">
+          <button type="button" onClick={requestClose} className="trpg-icon-btn -mr-2" aria-label="Fechar o assistente">
             <Icon name="x" size={20} />
           </button>
         </div>
 
         {/* Etapas */}
-        <ol className="grid grid-cols-4 gap-1.5 px-5 sm:px-6 pb-4 border-b border-zinc-800">
+        <ol className="trpg-dialog-steps grid grid-cols-4 gap-1.5 px-5 sm:px-6 pb-4 border-b border-zinc-800">
           {[
             { n: 1, label: 'Origem' },
             { n: 2, label: 'Atributos' },
@@ -1190,12 +1262,6 @@ export function CharacterWizardModal({
 
         {/* Corpo Rolável */}
         <div ref={bodyRef} className="p-5 sm:p-6 overflow-y-auto overscroll-contain flex-1 space-y-6">
-          {errorMsg && (
-            <div role="alert" className="p-3 rounded-lg bg-red-950/50 border border-red-800/80 text-red-200 text-sm flex gap-2">
-              <Icon name="warning" size={16} className="mt-0.5 shrink-0" /> {errorMsg}
-            </div>
-          )}
-
           {/* ============================================================== */}
           {/* PASSO 1: IDENTIDADE E ORIGEM                                   */}
           {/* ============================================================== */}
@@ -1503,52 +1569,39 @@ export function CharacterWizardModal({
                     onChange={setOriginSourceFilter}
                   />
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-72 overflow-y-auto pr-1">
-                    {filteredOrigins.map((orig) => {
-                      const isSelected = orig.id === ordemOriginId;
-                      return (
-                        <button
-                          key={orig.id}
-                          type="button"
-                          onClick={() => setOrdemOriginId(orig.id)}
-                          className={`text-left p-3.5 rounded-xl border transition-all ${
-                            isSelected
-                              ? 'bg-amber-600/15 border-amber-500 shadow-lg'
-                              : 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-600'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1.5 mb-1">
-                            <span className="font-black text-white text-sm">{orig.name}</span>
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-zinc-800 text-amber-300 shrink-0">
-                              <Icon name="sparkles" /> {orig.powerName}
-                            </span>
-                          </div>
-                          {orig.sourceId && orig.sourceId !== 'ordem-base' && (
-                            <div className="mb-1.5">
-                              <SourceTagBadge sourceId={orig.sourceId} system="ordem-paranormal" />
-                            </div>
-                          )}
-                          <p className="text-[11px] text-zinc-400 line-clamp-2 mb-2">
-                            {orig.description}
-                          </p>
-                          <div className="text-[10px] font-bold text-emerald-400">
-                            <Icon name="target" /> Perícias:{' '}
-                            {orig.id === 'profetizado'
-                              ? 'Vontade + 1 à sua escolha'
-                              : orig.skills.length > 0
+                  <PagedList
+                    items={filteredOrigins}
+                    itemKey={(orig) => orig.id}
+                    resetKey={`${originSearch}|${originSourceFilter.join()}`}
+                    isSelected={(orig) => orig.id === ordemOriginId}
+                    selectedLabel={selectedOrdemOrigin.name}
+                    className="grid grid-cols-1 items-start gap-3 md:grid-cols-2"
+                  >
+                    {(orig) => (
+                      <ChoiceCard
+                        title={orig.name}
+                        badges={<SourceTagBadge sourceId={orig.sourceId} system="ordem-paranormal" />}
+                        selected={orig.id === ordemOriginId}
+                        onSelect={() => setOrdemOriginId(orig.id)}
+                        description={orig.description}
+                      >
+                        <p className="text-sm font-semibold text-amber-300">
+                          Poder: {orig.powerName} {orig.powerCost > 0 ? `(${orig.powerCost} PE)` : ''}
+                        </p>
+                        <ExpandableText text={orig.powerDescription} className="text-zinc-300" />
+                        <p className="text-sm text-emerald-300">
+                          Perícias:{' '}
+                          {orig.id === 'profetizado'
+                            ? 'Vontade + 1 à sua escolha'
+                            : orig.skills.length > 0
                               ? orig.skills
-                                  .map(
-                                    (sId) =>
-                                      ORDEM_SKILLS_METADATA.find((m) => m.id === sId)
-                                        ?.name || sId
-                                  )
+                                  .map((sId) => ORDEM_SKILLS_METADATA.find((m) => m.id === sId)?.name || sId)
                                   .join(' + ')
                               : '2 à sua escolha (Amnésico)'}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                        </p>
+                      </ChoiceCard>
+                    )}
+                  </PagedList>
 
                   {/* Detalhe da Origem Selecionada */}
                   <div className="p-4 rounded-xl bg-zinc-950 border border-amber-500/40 space-y-3">
@@ -1567,7 +1620,7 @@ export function CharacterWizardModal({
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-zinc-300 leading-relaxed">
+                    <p className="text-sm text-zinc-300 leading-relaxed">
                       {selectedOrdemOrigin.powerDescription}
                     </p>
 
@@ -1626,10 +1679,13 @@ export function CharacterWizardModal({
                         >
                           {initialParanormalPowers.map((pw) => (
                             <option key={pw.id} value={pw.id}>
-                              {pw.name} — {pw.description.slice(0, 95)}...
+                              {pw.name}
                             </option>
                           ))}
                         </select>
+                        <p className="text-sm leading-relaxed text-zinc-300">
+                          {ORDEM_COMPENDIUM_ENTRIES.find((e) => e.id === cultistaPowerId)?.description}
+                        </p>
                       </div>
                     )}
 
@@ -1648,11 +1704,14 @@ export function CharacterWizardModal({
                             const rawCat = it.metadata?.categoryLevel ?? it.cost ?? 1;
                             return (
                               <option key={it.id} value={it.id}>
-                                {it.name} (Cat. {rawCat === 2 ? 'II → I' : 'I → 0'}) — {it.description.slice(0, 75)}
+                                {it.name} (Cat. {rawCat === 2 ? 'II → I' : 'I → 0'})
                               </option>
                             );
                           })}
                         </select>
+                        <p className="text-sm leading-relaxed text-zinc-300">
+                          {ORDEM_COMPENDIUM_ENTRIES.find((e) => e.id === engenheiroFavItemId)?.description}
+                        </p>
                       </div>
                     )}
 
@@ -1770,6 +1829,9 @@ export function CharacterWizardModal({
                                 ]
                           )}
                         </select>
+                        <p className="text-sm leading-relaxed text-zinc-300">
+                          {ORDEM_COMPENDIUM_ENTRIES.find((e) => e.id === inventorRitualId.split(':')[0])?.description}
+                        </p>
                       </div>
                     )}
 
@@ -1916,7 +1978,7 @@ export function CharacterWizardModal({
                             <span className="text-[11px] font-bold text-rose-300 block">
                               O Peso da Idade — Escolha {ageBracketDef.requiredDisadvantages} Desvantagem(ns) ({ageDisadvantages.length}/{ageBracketDef.requiredDisadvantages}):
                             </span>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5 max-h-44 overflow-y-auto">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5">
                               {ORDEM_AGE_DISADVANTAGES.map((dis) => {
                                 const picked = ageDisadvantages.includes(dis.id);
                                 return (
@@ -2037,14 +2099,11 @@ export function CharacterWizardModal({
                     para distribuir (máximo por atributo: <strong>{maxOrdemAttrCap}</strong>). Você pode reduzir no máximo 1 atributo para 0 para receber +1 ponto extra.
                   </p>
                 </div>
-                <div className="px-4 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-center">
-                  <span className="block text-[10px] uppercase font-bold text-amber-300">
-                    Pontos Restantes
-                  </span>
-                  <span className="text-2xl font-black text-white">
-                    {remainingOrdemAttrPoints}
-                  </span>
-                </div>
+              </div>
+
+              <div className="sticky -top-5 sm:-top-6 z-10 -mx-1 flex items-center justify-between rounded-xl border border-amber-500/40 bg-zinc-950 px-4 py-2 shadow-lg">
+                <span className="text-sm font-semibold text-amber-300">Pontos restantes</span>
+                <span className="text-xl font-black text-white trpg-num" aria-live="polite">{remainingOrdemAttrPoints}</span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
@@ -2072,7 +2131,7 @@ export function CharacterWizardModal({
                         <button
                           type="button"
                           onClick={() => handleOrdemAttrChange(attr.key, -1)}
-                          className="w-8 h-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-black"
+                          className="trpg-tap w-8 h-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-black"
                         >
                           -
                         </button>
@@ -2080,7 +2139,7 @@ export function CharacterWizardModal({
                         <button
                           type="button"
                           onClick={() => handleOrdemAttrChange(attr.key, 1)}
-                          className="w-8 h-8 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-black"
+                          className="trpg-tap w-8 h-8 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-black"
                         >
                           +
                         </button>
@@ -2106,14 +2165,11 @@ export function CharacterWizardModal({
                     Custos: -1 (-1 pt), 0 (0 pt), 1 (1 pt), 2 (2 pts), 3 (4 pts), 4 (7 pts).
                   </p>
                 </div>
-                <div className="px-4 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-center">
-                  <span className="block text-[10px] uppercase font-bold text-amber-300">
-                    Saldo de Pontos
-                  </span>
-                  <span className="text-2xl font-black text-white">
-                    {t20RemainingPoints}
-                  </span>
-                </div>
+              </div>
+
+              <div className="sticky -top-5 sm:-top-6 z-10 -mx-1 flex items-center justify-between rounded-xl border border-amber-500/40 bg-zinc-950 px-4 py-2 shadow-lg">
+                <span className="text-sm font-semibold text-amber-300">Pontos restantes</span>
+                <span className="text-xl font-black text-white trpg-num" aria-live="polite">{t20RemainingPoints}</span>
               </div>
 
               <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
@@ -2151,7 +2207,7 @@ export function CharacterWizardModal({
                               [attr.key]: Math.max(-1, p[attr.key] - 1),
                             }))
                           }
-                          className="w-7 h-7 rounded bg-zinc-800 text-white font-bold"
+                          className="trpg-tap w-7 h-7 rounded bg-zinc-800 text-white font-bold"
                         >
                           -
                         </button>
@@ -2166,7 +2222,7 @@ export function CharacterWizardModal({
                               [attr.key]: Math.min(4, p[attr.key] + 1),
                             }))
                           }
-                          className="w-7 h-7 rounded bg-amber-600 text-white font-bold"
+                          className="trpg-tap w-7 h-7 rounded bg-amber-600 text-white font-bold"
                         >
                           +
                         </button>
@@ -2186,6 +2242,28 @@ export function CharacterWizardModal({
           {/* ============================================================== */}
           {step === 3 && system === 'ordem-paranormal' && (
             <div className="space-y-6">
+              {classStepSections.length > 1 && (
+                <nav
+                  aria-label="Partes deste passo"
+                  className="sticky -top-5 sm:-top-6 z-10 -mx-1 flex gap-1.5 overflow-x-auto rounded-xl border border-zinc-700 bg-zinc-950 p-1 shadow-lg"
+                >
+                  {classStepSections.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() =>
+                        s.id === 'classe'
+                          ? bodyRef.current?.scrollTo({ top: 0 })
+                          : document.getElementById(`wizard-${s.id}`)?.scrollIntoView({ block: 'start' })
+                      }
+                      className="trpg-tap flex-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-sm font-semibold text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                    >
+                      {s.label}
+                      {s.count && <span className="ml-1 text-amber-300 trpg-num">{s.count}</span>}
+                    </button>
+                  ))}
+                </nav>
+              )}
               {ordemNex === 0 && (
                 <div className="space-y-3">
                   <p className="rounded-lg border border-zinc-700 bg-zinc-950/60 px-4 py-3 text-sm text-zinc-300 flex gap-2">
@@ -2233,71 +2311,48 @@ export function CharacterWizardModal({
                   return !isZeroNexCivilianClass(cls.id);
                 }).map((cls) => {
                   const active = cls.id === ordemClassId;
-                  const disabledByLockedNex = false;
                   const lockZeroSelection =
                     isZeroNexCivilianClass(cls.id) && !(isNexZeroActive && isSahAllowedInWizard);
                   return (
-                    <button
+                    <ChoiceCard
                       key={cls.id}
-                      type="button"
-                      disabled={disabledByLockedNex || lockZeroSelection}
-                      onClick={() => {
+                      title={cls.name}
+                      badges={<SourceTagBadge sourceId={cls.sourceId} system="ordem-paranormal" />}
+                      meta={
+                        cls.id === 'sobrevivente'
+                          ? `Estágio ${survivorStage}, NEX 0%`
+                          : cls.id === 'mundano'
+                            ? 'NEX 0%'
+                            : patentEvoActive
+                              ? ordemPatent
+                              : `NEX ${ordemNex}%`
+                      }
+                      selected={active}
+                      onSelect={() => {
+                        // Em NEX 0% sem a regra opcional só existe uma classe: não há o que trocar
+                        if (lockZeroSelection || active) return;
                         setOrdemClassId(cls.id);
                         setOrdemTrailId('');
                         setChosenClassPowerIds([]);
                       }}
-                      className={`p-4 rounded-xl border text-left transition-all ${
-                        disabledByLockedNex
-                          ? 'bg-zinc-950 border-zinc-800/50 opacity-40 cursor-not-allowed'
-                          : active
-                          ? 'bg-amber-600/15 border-amber-500 shadow-lg cursor-pointer'
-                          : 'bg-zinc-950 border-zinc-800 hover:border-zinc-600 cursor-pointer'
-                      }`}
+                      description={cls.description}
                     >
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-black text-white text-base">
-                            {cls.name}
-                          </span>
-                          {cls.sourceId && cls.sourceId !== 'ordem-base' && (
-                            <SourceTagBadge sourceId={cls.sourceId} system="ordem-paranormal" />
-                          )}
-                        </div>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-zinc-800 text-amber-300">
-                          {cls.id === 'sobrevivente'
-                            ? `Estágio ${survivorStage} • NEX 0%`
-                            : cls.id === 'mundano'
-                            ? 'NEX 0%'
-                            : patentEvoActive
-                            ? `${ordemPatent} • PD`
-                            : `NEX ${ordemNex}%`}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-amber-200/80 font-semibold mb-2">
-                        {cls.subtitle}
-                      </p>
-                      <p className="text-xs text-zinc-400 mb-3">{cls.description}</p>
-                      <div className="text-[10px] text-zinc-300 space-y-0.5 border-t border-zinc-800 pt-2">
+                      <p className="text-sm font-semibold text-amber-200/90">{cls.subtitle}</p>
+                      <div className="space-y-0.5 border-t border-zinc-800 pt-2 text-sm text-zinc-300">
                         <div>
-                          <Icon name="heart" /> PV Base: {cls.basePv} + VIG{' '}
-                          {cls.id === 'sobrevivente'
-                            ? '(+2 por Estágio)'
-                            : `(+${cls.pvPerNex}/NEX)`}
+                          <Icon name="heart" /> PV: {cls.basePv} + VIG{' '}
+                          {cls.id === 'sobrevivente' ? '(+2 por Estágio)' : `(+${cls.pvPerNex}/NEX)`}
                         </div>
                         <div>
-                          <Icon name="zap" /> PE Base: {cls.basePe} + PRE{' '}
-                          {cls.id === 'sobrevivente'
-                            ? '(+1 por Estágio)'
-                            : `(+${cls.pePerNex}/NEX)`}
+                          <Icon name="zap" /> PE: {cls.basePe} + PRE{' '}
+                          {cls.id === 'sobrevivente' ? '(+1 por Estágio)' : `(+${cls.pePerNex}/NEX)`}
                         </div>
                         <div>
-                          <Icon name="brain" /> SAN Base: {cls.baseSan}{' '}
-                          {cls.id === 'sobrevivente'
-                            ? '(+2 por Estágio)'
-                            : `(+${cls.sanPerNex}/NEX)`}
+                          <Icon name="brain" /> SAN: {cls.baseSan}{' '}
+                          {cls.id === 'sobrevivente' ? '(+2 por Estágio)' : `(+${cls.sanPerNex}/NEX)`}
                         </div>
                       </div>
-                    </button>
+                    </ChoiceCard>
                   );
                 })}
               </div>
@@ -2387,6 +2442,11 @@ export function CharacterWizardModal({
                           )
                         )}
                       </select>
+                      {iniciadoRitualId && (
+                        <p className="text-sm leading-relaxed text-zinc-300">
+                          {ORDEM_COMPENDIUM_ENTRIES.find((e) => e.id === iniciadoRitualId.split(':')[0])?.description}
+                        </p>
+                      )}
                     </div>
                   )}
 
@@ -2488,17 +2548,15 @@ export function CharacterWizardModal({
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-zinc-400">{ab.description}</p>
+                      <ExpandableText text={ab.description} className="text-zinc-300" />
                     </div>
                   ))}
                 </div>
               </div>
 
               {/* Trilha de Classe (Desbloqueada em NEX >= 10% ou Agente Especial em Evolução por Patentes) */}
-              {(patentEvoActive ? selectedPatentTier.rank >= 3 : ordemNex >= 10) &&
-                !isZeroNexCivilianClass(ordemClassId) &&
-                availableClassTrails.length > 0 && (
-                <div className="p-4 rounded-xl bg-zinc-950 border border-indigo-500/40 space-y-3">
+              {showsTrailSection && (
+                <div id="wizard-trilha" className="scroll-mt-14 p-4 rounded-xl bg-zinc-950 border border-indigo-500/40 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h4 className="text-sm font-semibold text-zinc-100">
@@ -2510,17 +2568,6 @@ export function CharacterWizardModal({
                         {patentEvoActive ? ordemPatent : `${ordemNex}% NEX`} serão adicionados automaticamente.
                       </p>
                     </div>
-                    <select
-                      value={effectiveTrailId}
-                      onChange={(e) => setOrdemTrailId(e.target.value)}
-                      className="px-3 py-1.5 rounded-lg bg-zinc-900 border border-indigo-600/60 text-xs font-bold text-white"
-                    >
-                      {availableClassTrails.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name}
-                        </option>
-                      ))}
-                    </select>
                   </div>
                   {trailBookTabs.length > 1 && (
                     <div role="tablist" aria-label="Livro da trilha" className="trpg-tabs -mx-1">
@@ -2530,11 +2577,7 @@ export function CharacterWizardModal({
                           type="button"
                           role="tab"
                           aria-selected={activeTrailBook === book.id}
-                          onClick={() => {
-                            setTrailSourceFilter([book.id]);
-                            const first = allowedClassTrails.find((t) => (t.sourceId || 'ordem-base') === book.id);
-                            if (first) setOrdemTrailId(first.id);
-                          }}
+                          onClick={() => setTrailSourceFilter([book.id])}
                           className="trpg-tab"
                         >
                           {book.shortName}
@@ -2545,6 +2588,32 @@ export function CharacterWizardModal({
                       ))}
                     </div>
                   )}
+                  <PagedList
+                    items={availableClassTrails}
+                    itemKey={(t) => t.id}
+                    resetKey={`${ordemClassId}|${activeTrailBook}`}
+                    isSelected={(t) => t.id === effectiveTrailId}
+                    selectedLabel={selectedTrailObj?.name}
+                    selectedOutNote="em outro livro"
+                    className="grid grid-cols-1 items-start gap-2 md:grid-cols-2"
+                  >
+                    {(t) => (
+                      <ChoiceCard
+                        title={t.name}
+                        selected={t.id === effectiveTrailId}
+                        onSelect={() => {
+                          setOrdemTrailId(t.id);
+                          if (t.id === versatilityTrailId) setVersatilityTrailId('');
+                        }}
+                        description={t.description}
+                      >
+                        {t.requirementText && (
+                          <p className="text-sm text-amber-300">Requisito: {t.requirementText}</p>
+                        )}
+                        <TrailPowerDetails powers={t.powers} />
+                      </ChoiceCard>
+                    )}
+                  </PagedList>
                   {isMonstruoso && (
                     <div className="p-3 rounded-lg border border-red-800/60 bg-red-950/20 space-y-2">
                       <p className="text-xs text-zinc-300">
@@ -2598,7 +2667,10 @@ export function CharacterWizardModal({
                     </div>
                   )}
                   {selectedTrailObj && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 items-start md:grid-cols-2 gap-2">
+                      <p className="text-sm font-semibold text-zinc-200 md:col-span-2">
+                        Você recebe de {selectedTrailObj.name}:
+                      </p>
                       {selectedTrailObj.powers
                         .filter((tp) =>
                           patentEvoActive
@@ -2622,7 +2694,7 @@ export function CharacterWizardModal({
                                 </span>
                               )}
                             </div>
-                            <p className="text-[11px] text-zinc-400 mt-1">{tp.description}</p>
+                            <ExpandableText text={tp.description} className="mt-1 text-zinc-300" />
                           </div>
                         ))}
                     </div>
@@ -2686,7 +2758,7 @@ export function CharacterWizardModal({
                           type="button"
                           onClick={() => {
                             setVersatilityMode('trail_10');
-                            const other = availableClassTrails.find((t) => t.id !== effectiveTrailId);
+                            const other = allowedClassTrails.find((t) => t.id !== effectiveTrailId);
                             setVersatilityTrailId(other?.id || '');
                           }}
                           className={`flex-1 py-2 px-2.5 rounded-lg text-xs font-bold border cursor-pointer ${
@@ -2698,29 +2770,39 @@ export function CharacterWizardModal({
                           Poder 10% Outra Trilha
                         </button>
                       </div>
-                      {versatilityMode === 'trail_10' && (
-                        <select
-                          value={versatilityTrailId}
-                          onChange={(e) => setVersatilityTrailId(e.target.value)}
-                          className="w-full mt-2 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-white"
-                        >
-                          {availableClassTrails
-                            .filter((t) => t.id !== effectiveTrailId)
-                            .map((t) => (
-                              <option key={t.id} value={t.id}>
-                                {t.name}: {t.powers.find((p) => p.nex === 10)?.name}
-                              </option>
-                            ))}
-                        </select>
-                      )}
                     </div>
                   </div>
+                  {versatilityMode === 'trail_10' && (
+                    <PagedList
+                      items={allowedClassTrails.filter((t) => t.id !== effectiveTrailId)}
+                      itemKey={(t) => t.id}
+                      resetKey={`${ordemClassId}|${effectiveTrailId}`}
+                      isSelected={(t) => t.id === versatilityTrailId}
+                      className="grid grid-cols-1 items-start gap-2 md:grid-cols-2"
+                    >
+                      {(t) => {
+                        const p10 = t.powers.find((p) => p.nex === 10);
+                        return (
+                          <ChoiceCard
+                            title={p10?.name || t.name}
+                            badges={<SourceTagBadge sourceId={t.sourceId} system="ordem-paranormal" />}
+                            meta={p10 && (p10.cost > 0 ? `${p10.cost} PE` : 'Passivo')}
+                            selected={t.id === versatilityTrailId}
+                            onSelect={() => setVersatilityTrailId(t.id)}
+                            description={p10?.description}
+                          >
+                            <p className="text-sm text-zinc-400">Trilha {t.name}</p>
+                          </ChoiceCard>
+                        );
+                      }}
+                    </PagedList>
+                  )}
                 </div>
               )}
 
               {/* Poderes de Classe & Transcender Acumulados (NEX >= 15%) */}
               {totalClassPowerSlots > 0 && (
-                <div className="p-4 rounded-xl bg-zinc-950 border border-amber-500/40 space-y-3">
+                <div id="wizard-poderes" className="scroll-mt-14 p-4 rounded-xl bg-zinc-950 border border-amber-500/40 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h4 className="text-sm font-semibold text-zinc-100">
@@ -2801,77 +2883,82 @@ export function CharacterWizardModal({
                     </p>
                   )}
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
-                    {selectableClassAndParanormalPowers
+                  {chosenClassPowerIds.length > 0 && (
+                    <p className="text-sm text-amber-200">
+                      Escolhidos:{' '}
+                      {chosenClassPowerIds
+                        .map((id) => ORDEM_COMPENDIUM_ENTRIES.find((e) => e.id === id)?.name)
+                        .filter(Boolean)
+                        .join(', ')}
+                    </p>
+                  )}
+                  <PagedList
+                    items={selectableClassAndParanormalPowers
                       .filter((pw) => powerTabOf(pw) === (possuidoOnlyTranscend ? 'paranormal' : powerPickTab))
                       .filter((pw) => {
                         const q = classPowerSearch.trim().toLowerCase();
                         if (!q) return true;
-                        return (
-                          pw.name.toLowerCase().includes(q) ||
-                          pw.description.toLowerCase().includes(q)
-                        );
-                      })
-                      .map((pw) => {
-                        const isPicked = chosenClassPowerIds.includes(pw.id);
-                        const reqCheck = checkOrdemPowerRequirements(
-                          pw,
-                          {
-                            origin: selectedOrdemOrigin.name,
-                            characterClass: ordemClassId,
-                            nex: ordemNex,
-                            patent: ordemPatent,
-                            displacement: 9,
-                            attributes: ordemAttrs,
-                            skills: [],
-                          },
-                          []
-                        );
-                        return (
-                          <button
-                            key={pw.id}
-                            type="button"
-                            onClick={() => {
-                              setChosenClassPowerIds((prev) => {
-                                if (prev.includes(pw.id)) return prev.filter((id) => id !== pw.id);
-                                if (prev.length >= totalClassPowerSlots) return prev;
-                                return [...prev, pw.id];
-                              });
-                            }}
-                            className={`p-2.5 rounded-lg border text-left transition cursor-pointer ${
-                              isPicked
-                                ? 'bg-amber-600/20 border-amber-500'
-                                : 'bg-zinc-900 border-zinc-800 hover:border-zinc-700'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-bold text-white">{pw.name}</span>
-                              <div className="flex items-center gap-1 shrink-0">
-                                {pw.category === 'paranormal_power' && (
-                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-purple-950 text-purple-300 border border-purple-700">
-                                    Transcender
-                                  </span>
-                                )}
-                                {!reqCheck.met && (
-                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-red-950 text-red-300">
-                                    Req: {reqCheck.missing[0]}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                            <p className="text-[11px] text-zinc-400 mt-1 line-clamp-2">
-                              {pw.description}
-                            </p>
-                          </button>
-                        );
+                        return pw.name.toLowerCase().includes(q) || pw.description.toLowerCase().includes(q);
                       })}
-                  </div>
+                    itemKey={(pw) => pw.id}
+                    resetKey={`${ordemClassId}|${powerPickTab}|${classPowerSearch}|${powerSourceFilter.join()}`}
+                    isSelected={(pw) => chosenClassPowerIds.includes(pw.id)}
+                    className="grid grid-cols-1 items-start gap-2 md:grid-cols-2"
+                  >
+                    {(pw) => {
+                      const isPicked = chosenClassPowerIds.includes(pw.id);
+                      const reqCheck = checkOrdemPowerRequirements(
+                        pw,
+                        {
+                          origin: selectedOrdemOrigin.name,
+                          characterClass: ordemClassId,
+                          nex: ordemNex,
+                          patent: ordemPatent,
+                          displacement: 9,
+                          attributes: ordemAttrs,
+                          skills: [],
+                        },
+                        []
+                      );
+                      return (
+                        <ChoiceCard
+                          title={pw.name}
+                          badges={
+                            <>
+                              <SourceTagBadge
+                                sourceId={resolveEntrySourceId(pw, 'ordem-paranormal')}
+                                system="ordem-paranormal"
+                              />
+                              {pw.metadata?.element && <ElementBadge element={pw.metadata.element} />}
+                            </>
+                          }
+                          selected={isPicked}
+                          onSelect={() => {
+                            if (!isPicked && chosenClassPowerIds.length >= totalClassPowerSlots) {
+                              showWizardNotice(
+                                `Você já escolheu ${totalClassPowerSlots === 1 ? 'o seu poder' : `os seus ${totalClassPowerSlots} poderes`}. Tire um para escolher outro.`
+                              );
+                              return;
+                            }
+                            setChosenClassPowerIds((prev) =>
+                              prev.includes(pw.id) ? prev.filter((id) => id !== pw.id) : [...prev, pw.id]
+                            );
+                          }}
+                          description={pw.description}
+                        >
+                          {!reqCheck.met && (
+                            <p className="text-sm text-red-300">Requisito: {reqCheck.missing.join(', ')}</p>
+                          )}
+                        </ChoiceCard>
+                      );
+                    }}
+                  </PagedList>
                 </div>
               )}
 
               {/* Se for Ocultista: Escolher os Rituais Iniciais até o Círculo desbloqueado */}
               {ordemClassId === 'ocultista' && (
-                <div className="p-4 rounded-xl bg-zinc-950 border-2 border-purple-500/60 space-y-4">
+                <div id="wizard-rituais" className="scroll-mt-14 p-4 rounded-xl bg-zinc-950 border-2 border-purple-500/60 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h4 className="text-sm font-semibold text-zinc-100">
@@ -2941,54 +3028,6 @@ export function CharacterWizardModal({
                     )}
                   </div>
 
-                  {showAmaldicoarElementPrompt && (
-                    <div className="p-4 rounded-xl bg-amber-950/40 border-2 border-amber-500 flex flex-col gap-3 animate-pulse">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <span className="text-[10px] font-black uppercase text-amber-400">
-                            <Icon name="sigil" /> Escolha Obrigatória do Ritual
-                          </span>
-                          <h5 className="text-sm font-black text-white">
-                            De qual elemento você quer aprender &quot;Amaldiçoar Arma&quot;?
-                          </h5>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setShowAmaldicoarElementPrompt(false)}
-                          className="text-xs text-zinc-400 hover:text-white px-2 py-1"
-                        >
-                          ✕
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {(
-                          [
-                            { el: 'Sangue', icon: 'sangue' },
-                            { el: 'Morte', icon: 'morte' },
-                            { el: 'Conhecimento', icon: 'conhecimento' },
-                            { el: 'Energia', icon: 'energia' },
-                          ] as const
-                        ).map((opt) => {
-                          const alreadyPicked = chosenRitualIds.includes(
-                            `ord-rit-amaldicoar-arma:${opt.el}`
-                          );
-                          return (
-                            <button
-                              key={opt.el}
-                              type="button"
-                              onClick={() => selectAmaldicoarArmaWithElement(opt.el)}
-                              className={`py-2.5 px-3 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 ${elementChoiceClasses(opt.el, alreadyPicked)}`}
-                            >
-                              <Icon name={opt.icon} size={16} />
-                              <span>{opt.el}</span>
-                              {alreadyPicked && <span>(✓)</span>}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap gap-1.5">
                       {['ALL', 'Sangue', 'Morte', 'Conhecimento', 'Energia'].map((el) => (
@@ -3032,54 +3071,65 @@ export function CharacterWizardModal({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-72 overflow-y-auto pr-1">
-                    {filteredRituals.map((rit) => {
+                  <PagedList
+                    items={filteredRituals}
+                    itemKey={(rit) => rit.id}
+                    resetKey={`${ritualSearch}|${ritualElementFilter}|${ritualCircleFilter}|${ritualSourceFilter.join()}`}
+                    isSelected={(rit) =>
+                      chosenRitualIds.some((id) => id === rit.id || id.startsWith(`${rit.id}:`))
+                    }
+                    className="grid grid-cols-1 items-start gap-3 md:grid-cols-2"
+                  >
+                    {(rit) => {
                       const matchingIds = chosenRitualIds.filter(
                         (id) => id === rit.id || id.startsWith(`${rit.id}:`)
                       );
-                      const picked = matchingIds.length > 0;
-                      const pickedElements = matchingIds
-                        .map((id) => id.split(':')[1])
-                        .filter(Boolean);
-                      const pickedIndex = picked
-                        ? chosenRitualIds.indexOf(matchingIds[0])
-                        : -1;
+                      const pickedElements = matchingIds.map((id) => id.split(':')[1]).filter(Boolean);
                       return (
-                        <button
-                          key={rit.id}
-                          type="button"
-                          onClick={() => toggleRitualChoice(rit.id)}
-                          className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
-                            picked
-                              ? 'bg-purple-600/25 border-emerald-400 shadow-lg shadow-purple-950/50'
-                              : 'bg-zinc-900/80 border-zinc-800 hover:border-purple-500/60'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2 mb-1.5">
-                            <span className="font-extrabold text-white text-xs">
-                              {rit.name}
-                              {pickedElements.length > 0 && ` (${pickedElements.join(', ')})`}
-                            </span>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <span className="text-xs text-zinc-400 trpg-num">{rit.metadata?.circle || 1}º círculo</span>
+                        <ChoiceCard
+                          title={`${rit.name}${pickedElements.length > 0 ? ` (${pickedElements.join(', ')})` : ''}`}
+                          badges={
+                            <>
+                              <SourceTagBadge
+                                sourceId={resolveEntrySourceId(rit, 'ordem-paranormal')}
+                                system="ordem-paranormal"
+                              />
                               <ElementBadge element={rit.metadata?.element} />
-                              {picked && (
-                                <span className="text-[10px] font-black px-2 py-0.5 rounded bg-emerald-500 text-zinc-950">
-                                  ✓ #{pickedIndex + 1} ESCOLHIDO
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          <div className="text-[10px] font-mono text-purple-300/90 mb-1">
+                            </>
+                          }
+                          meta={`${rit.metadata?.circle || 1}º círculo`}
+                          selected={matchingIds.length > 0}
+                          onSelect={() => toggleRitualChoice(rit.id)}
+                          description={rit.description}
+                        >
+                          <p className="text-xs text-purple-300">
                             Execução: {rit.metadata?.execution || 'Padrão'} • Alcance: {rit.metadata?.range || 'Curto'} • Duração: {rit.metadata?.duration || 'Instantânea'}
-                          </div>
-                          <p className="text-[11px] text-zinc-300 leading-relaxed">
-                            {rit.description}
                           </p>
-                        </button>
+                          {rit.id === 'ord-rit-amaldicoar-arma' && showAmaldicoarElementPrompt && (
+                            <div className="space-y-2 rounded-lg border border-amber-500 bg-amber-950/40 p-3">
+                              <p className="text-sm font-semibold text-white">De qual elemento?</p>
+                              <div className="grid grid-cols-2 gap-2">
+                                {(['Sangue', 'Morte', 'Conhecimento', 'Energia'] as const).map((el) => {
+                                  const picked = chosenRitualIds.includes(`ord-rit-amaldicoar-arma:${el}`);
+                                  return (
+                                    <button
+                                      key={el}
+                                      type="button"
+                                      aria-pressed={picked}
+                                      onClick={() => selectAmaldicoarArmaWithElement(el)}
+                                      className={`trpg-tap py-2 px-2 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 ${elementChoiceClasses(el, picked)}`}
+                                    >
+                                      <Icon name={el.toLowerCase()} size={16} /> {el}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </ChoiceCard>
                       );
-                    })}
-                  </div>
+                    }}
+                  </PagedList>
                 </div>
               )}
             </div>
@@ -3088,22 +3138,17 @@ export function CharacterWizardModal({
           {step === 3 && system === 'tormenta20' && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               {T20_CLASSES.map((cls) => (
-                <button
+                <ChoiceCard
                   key={cls.id}
-                  type="button"
-                  onClick={() => setT20ClassId(cls.id)}
-                  className={`p-4 rounded-xl border text-left ${
-                    t20ClassId === cls.id
-                      ? 'bg-amber-600/15 border-amber-500'
-                      : 'bg-zinc-950 border-zinc-800'
-                  }`}
+                  title={cls.name}
+                  selected={t20ClassId === cls.id}
+                  onSelect={() => setT20ClassId(cls.id)}
+                  description={cls.description}
                 >
-                  <div className="font-black text-white text-sm">{cls.name}</div>
-                  <p className="text-xs text-zinc-400 mt-1">{cls.description}</p>
-                  <div className="text-[11px] text-amber-300 mt-2">
-                    PV Inicial: {cls.basePv} + CON | PM: {cls.pmPerLevel}/nível
-                  </div>
-                </button>
+                  <p className="text-sm text-amber-300">
+                    PV inicial: {cls.basePv} + CON | PM: {cls.pmPerLevel}/nível
+                  </p>
+                </ChoiceCard>
               ))}
             </div>
           )}
@@ -3523,8 +3568,14 @@ export function CharacterWizardModal({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-1">
-                  {filteredRecruitItems.map((item) => {
+                <PagedList
+                  items={filteredRecruitItems}
+                  itemKey={(item) => item.id}
+                  resetKey={`${itemRealmTab}|${itemSearch}|${itemCategoryFilter}|${itemSourceFilter.join()}`}
+                  isSelected={(item) => (chosenItemQuantities[item.id] || 0) > 0}
+                  className="grid grid-cols-1 items-start gap-2.5 md:grid-cols-2 lg:grid-cols-3"
+                >
+                  {(item) => {
                     const rawCat = item.metadata?.categoryLevel ?? item.cost ?? 0;
                     const cat = getEffectiveRecruitItemCat(item);
                     const isEngFav =
@@ -3577,9 +3628,7 @@ export function CharacterWizardModal({
                               <Icon name="wrench" /> Ferramenta Favorita (-1 Cat.)
                             </span>
                           )}
-                          <p className="text-[11px] text-zinc-400 line-clamp-2">
-                            {item.description}
-                          </p>
+                          <ExpandableText text={item.description} lines={2} className="text-zinc-400" />
                         </div>
 
                         <div className="flex items-center justify-between pt-2 border-t border-zinc-800/80">
@@ -3591,7 +3640,7 @@ export function CharacterWizardModal({
                               type="button"
                               disabled={qty <= 0}
                               onClick={() => changeRecruitItemQty(item.id, -1)}
-                              className="w-7 h-7 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 text-white font-black text-xs cursor-pointer"
+                              className="trpg-tap w-7 h-7 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 text-white font-black text-xs cursor-pointer"
                             >
                               -
                             </button>
@@ -3602,7 +3651,7 @@ export function CharacterWizardModal({
                               type="button"
                               disabled={!canAddMore}
                               onClick={() => changeRecruitItemQty(item.id, 1)}
-                              className="w-7 h-7 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-30 text-white font-black text-xs cursor-pointer"
+                              className="trpg-tap w-7 h-7 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-30 text-white font-black text-xs cursor-pointer"
                             >
                               +
                             </button>
@@ -3610,8 +3659,8 @@ export function CharacterWizardModal({
                         </div>
                       </div>
                     );
-                  })}
-                </div>
+                  }}
+                </PagedList>
               </div>
             </div>
           )}
@@ -3667,11 +3716,20 @@ export function CharacterWizardModal({
           </div>
         )}
 
+        {errorMsg && (
+          <div
+            role="alert"
+            className="shrink-0 border-t border-red-800/80 bg-red-950/60 px-5 sm:px-6 py-2.5 text-sm text-red-100 flex gap-2"
+          >
+            <Icon name="warning" size={16} className="mt-0.5 shrink-0" /> {errorMsg}
+          </div>
+        )}
+
         {/* Rodapé de Navegação */}
-        <div className="px-5 sm:px-6 py-3 bg-zinc-950/40 border-t border-zinc-800 flex items-center justify-between gap-3">
+        <div className="trpg-dialog-foot px-5 sm:px-6 py-3 bg-zinc-950/40 border-t border-zinc-800 flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={() => (step > 1 ? setStep((s) => (s - 1) as 1 | 2 | 3 | 4) : onClose())}
+            onClick={() => (step > 1 ? setStep((s) => (s - 1) as 1 | 2 | 3 | 4) : requestClose())}
             className="trpg-btn-quiet"
           >
             {step > 1 && <Icon name="arrow-left" size={16} />}
@@ -3710,7 +3768,7 @@ export function CharacterWizardModal({
               <button
                 type="button"
                 disabled={isSaving}
-                onClick={handleFinish}
+                onClick={() => handleFinish()}
                 className="trpg-btn-primary"
               >
                 <Icon name="check" size={16} />
@@ -3720,7 +3778,47 @@ export function CharacterWizardModal({
           </div>
         </div>
       </div>
+
+      <Dialog
+        open={leftovers !== null}
+        onClose={() => setLeftovers(null)}
+        size="sm"
+        title="Ainda falta escolher"
+        footer={
+          <>
+            <button type="button" onClick={() => handleFinish(true)} className="trpg-btn-quiet">
+              Criar assim mesmo
+            </button>
+            <button type="button" onClick={() => setLeftovers(null)} className="trpg-btn-primary">
+              Revisar
+            </button>
+          </>
+        }
+      >
+        <ul className="list-disc space-y-1 pl-5 text-sm text-zinc-200">
+          {leftovers?.map((w) => <li key={w}>{w}</li>)}
+        </ul>
+        <p className="mt-3 text-sm text-zinc-400">Você pode criar assim e completar depois, se a mesa permitir.</p>
+      </Dialog>
+
+      <Dialog
+        open={confirmingClose}
+        onClose={() => setConfirmingClose(false)}
+        size="sm"
+        title="Descartar este personagem?"
+        footer={
+          <>
+            <button type="button" onClick={onClose} className="trpg-btn-danger">
+              Descartar
+            </button>
+            <button type="button" onClick={() => setConfirmingClose(false)} className="trpg-btn-primary">
+              Continuar criando
+            </button>
+          </>
+        }
+      >
+        <p className="text-sm text-zinc-300">O que você preencheu será perdido.</p>
+      </Dialog>
     </div>
   );
 }
-

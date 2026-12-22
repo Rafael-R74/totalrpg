@@ -25,6 +25,8 @@ interface PagedListProps<T> extends PagedOptions<T> {
   children: (item: T) => ReactNode;
   /** Nome do escolhido: aparece no topo quando a busca ou o filtro o tirou da lista */
   selectedLabel?: string;
+  /** Por que o escolhido não está na lista */
+  selectedOutNote?: string;
   emptyText?: string;
   className?: string;
 }
@@ -35,6 +37,7 @@ export function PagedList<T>({
   itemKey,
   children,
   selectedLabel,
+  selectedOutNote = 'fora da busca ou do filtro atual',
   emptyText = 'Nada encontrado com esta busca e estes filtros.',
   className = 'space-y-2',
   ...paging
@@ -45,7 +48,7 @@ export function PagedList<T>({
     <div className="space-y-2">
       {selectedIsOut && (
         <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
-          Escolhido: <strong>{selectedLabel}</strong> (fora da busca ou do filtro atual)
+          Escolhido: <strong>{selectedLabel}</strong> ({selectedOutNote})
         </p>
       )}
       {items.length === 0 && <p className="py-3 text-sm text-zinc-400">{emptyText}</p>}

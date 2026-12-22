@@ -943,7 +943,7 @@ html[data-art-direction="editorial"] .trpg-card-signature {
   background: var(--trpg-accent);
 }
 .trpg-tab-count {
-  font-size: 0.75rem;
+  font-size: max(12px, 0.75rem);
   font-variant-numeric: tabular-nums;
   color: var(--trpg-muted-soft);
   background: var(--trpg-elevated);
@@ -958,7 +958,7 @@ html[data-art-direction="editorial"] .trpg-card-signature {
   gap: 0.3rem;
   padding: 0.125rem 0.5rem;
   border-radius: var(--trpg-r-xs);
-  font-size: 0.75rem;
+  font-size: max(12px, 0.75rem);
   font-weight: 600;
   line-height: 1.4;
   background: var(--trpg-elevated);
@@ -1005,7 +1005,6 @@ html[data-art-direction="editorial"] .trpg-card-signature {
     padding: 0;
   }
   .trpg-dialog {
-    height: 100dvh;
     max-height: 100dvh;
     border-radius: 0;
     border-block: 0;
@@ -1025,6 +1024,12 @@ html[data-art-direction="editorial"] .trpg-card-signature {
   }
   .trpg-dialog-head p {
     display: none;
+  }
+  .trpg-dialog-steps {
+    padding-bottom: 0.25rem;
+  }
+  .trpg-dialog-steps button > span + span {
+    margin-top: 0.125rem;
   }
   .trpg-dialog-head .trpg-icon-btn {
     margin-top: 0;
@@ -1183,7 +1188,7 @@ html[data-motion="reduced"] *::after {
   padding: 0.1rem 0.5rem;
   border-radius: var(--trpg-r-xs);
   border: 1px solid transparent;
-  font-size: 0.75rem;
+  font-size: max(12px, 0.75rem);
   font-weight: 650;
   line-height: 1.45;
   white-space: nowrap;

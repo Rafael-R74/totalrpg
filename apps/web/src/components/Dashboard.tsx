@@ -103,6 +103,8 @@ export function Dashboard({
   const [isSavingSeriesRules, setIsSavingSeriesRules] = useState(false);
 
   const [isCreatingChar, setIsCreatingChar] = useState(false);
+  // Criação iniciada pelo convite ou código de uma mesa: ao terminar, volta para lá em vez de abrir a ficha
+  const [wizardForCampaign, setWizardForCampaign] = useState(false);
   const [wizardLockedSystem, setWizardLockedSystem] = useState<SystemId | undefined>(undefined);
   const [wizardLockedNex, setWizardLockedNex] = useState<number | null>(null);
   const [wizardLockedPatent, setWizardLockedPatent] = useState<string | null>(null);
@@ -372,6 +374,7 @@ export function Dashboard({
   }
 
   function openWizard(system?: SystemId) {
+    setWizardForCampaign(false);
     setWizardLockedSystem(system);
     setWizardAllowedSources(null);
     setWizardSeriesRules(null);
@@ -383,6 +386,7 @@ export function Dashboard({
     requiredNex: number | null,
     requiredPatent: string | null
   ) {
+    setWizardForCampaign(true);
     setWizardLockedSystem(campaign.system);
     setWizardLockedNex(requiredNex);
     setWizardLockedPatent(requiredPatent);
@@ -434,6 +438,10 @@ export function Dashboard({
             setWizardLockedPatent(null);
             setWizardAllowedSources(null);
             setWizardSeriesRules(null);
+            if (!wizardForCampaign) {
+              onOpenCharacter(created.id, created.campaign?.id, created.system);
+              return;
+            }
             await loadDashboardData();
             setSelectedCharIdForJoin(created.id);
             setQuickCharName('');
