@@ -83,7 +83,7 @@ export function Dialog({
         className={`trpg-dialog relative ${SIZE_CLASS[size]} focus:outline-none ${panelClassName}`}
       >
         {(title || headerAside) && (
-          <div className="flex items-start gap-3 px-5 sm:px-6 pt-4 sm:pt-5 pb-3 border-b border-zinc-800">
+          <div className="trpg-dialog-head flex items-start gap-3 px-5 sm:px-6 pt-4 sm:pt-5 pb-3 border-b border-zinc-800">
             <div className="min-w-0 flex-1">
               {title && (
                 <h2 id={titleId} className="text-xl sm:text-2xl leading-tight">
@@ -110,7 +110,7 @@ export function Dialog({
         )}
         <div className={`flex-1 overflow-y-auto overscroll-contain px-5 sm:px-6 py-5 ${bodyClassName}`}>{children}</div>
         {footer && (
-          <div className="flex flex-wrap items-center justify-end gap-2 px-5 sm:px-6 py-3 border-t border-zinc-800 bg-zinc-950/40">
+          <div className="trpg-dialog-foot flex flex-wrap items-center justify-end gap-2 px-5 sm:px-6 py-3 border-t border-zinc-800 bg-zinc-950/40">
             {footer}
           </div>
         )}

@@ -35,7 +35,7 @@ export function ContentSourceFilterBar({
   }
 
   const isAllActive = selectedSources.length === 0;
-  const padCls = compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[11px]';
+  const padCls = compact ? 'trpg-tap px-2 py-0.5 text-[10px]' : 'trpg-tap px-2.5 py-1 text-[11px]';
 
   return (
     <div

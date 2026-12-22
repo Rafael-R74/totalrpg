@@ -680,8 +680,31 @@ textarea::placeholder {
   .trpg-icon-btn {
     min-height: 44px;
   }
-  .trpg-icon-btn {
+  .trpg-icon-btn,
+  .trpg-tap {
     min-width: 44px;
+  }
+  .trpg-tap {
+    min-height: 44px;
+  }
+  /* Abaixo de 16px o iPhone aproxima a tela ao focar o campo */
+  input,
+  select,
+  textarea,
+  .trpg-input {
+    font-size: max(16px, 1em);
+  }
+}
+
+/* Texto mínimo de 12px em telas menores (html tem 15px: text-xs daria 11,25px) */
+@media (max-width: 1023.98px) {
+  :root {
+    --text-xs: max(12px, 0.75rem);
+  }
+  .text-\[9px\],
+  .text-\[10px\],
+  .text-\[11px\] {
+    font-size: 12px;
   }
 }
 
@@ -974,6 +997,37 @@ html[data-art-direction="editorial"] .trpg-card-signature {
     border-radius: var(--trpg-r-2xl);
     max-height: calc(100dvh - 3rem);
     animation-name: trpg-dialog-in;
+  }
+}
+/* Celular deitado: o diálogo usa a tela toda e o cabeçalho cabe em uma linha */
+@media (max-height: 480px) {
+  .trpg-dialog-backdrop {
+    padding: 0;
+  }
+  .trpg-dialog {
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border-block: 0;
+  }
+  .trpg-dialog-head,
+  .trpg-dialog-foot {
+    padding-block: 0.5rem;
+  }
+  .trpg-dialog-head {
+    align-items: center;
+  }
+  .trpg-dialog-head h2 {
+    font-size: 1rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .trpg-dialog-head p {
+    display: none;
+  }
+  .trpg-dialog-head .trpg-icon-btn {
+    margin-top: 0;
   }
 }
 
