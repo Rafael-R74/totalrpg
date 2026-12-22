@@ -22,6 +22,7 @@ import {
 } from '@totalrpg/shared';
 
 import { Icon } from '../ui/Icon';
+import { usePagedItems } from '../ui/usePagedItems';
 import { ElementBadge, elementChoiceClasses } from '../ui/ElementBadge';
 import { ContentSourceFilterBar, SourceTagBadge } from '../ui/ContentSourceFilterBar';
 import {
@@ -347,6 +348,9 @@ export function BestiaryManager({
       return a.name.localeCompare(b.name, 'pt-BR');
     });
   }, [isOrdem, onlyMissionThreats, catalogSearch, groupFilter, realitySubFilter, vdRangeFilter, catalogSort, catalogTemplates]);
+  const catalogPage = usePagedItems(filteredCatalog, {
+    resetKey: [onlyMissionThreats, catalogSearch, groupFilter, realitySubFilter, vdRangeFilter, catalogSort].join('|'),
+  });
 
   function handleOpenCreateNew() {
     setEditingThreatId(null);
@@ -1476,7 +1480,7 @@ export function BestiaryManager({
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {filteredCatalog.map((tpl) => {
+              {catalogPage.visible.map((tpl) => {
                 const isExpanded = Boolean(expandedCatalogIds[tpl.id]);
                 const qty = catalogQtyById[tpl.id] || 1;
                 const diffBadge = getEncounterDifficultyBadge(tpl.vd, partyTotalNex);
@@ -1881,6 +1885,11 @@ export function BestiaryManager({
                 );
               })}
             </div>
+          )}
+          {catalogPage.hiddenCount > 0 && (
+            <button type="button" onClick={catalogPage.showMore} className="trpg-btn-secondary w-full">
+              Mostrar mais ({catalogPage.hiddenCount})
+            </button>
           )}
         </div>
       )}

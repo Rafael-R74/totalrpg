@@ -156,12 +156,12 @@ export function DiceStage({ roll, onSettled, size = 'modal', force2D = false, cl
 
   const heightClass =
     size === 'tv'
-      ? 'h-[46vh] min-h-[280px]'
+      ? 'h-[46vh] min-h-[min(280px,45dvh)]'
       : size === 'hero'
-        ? 'h-[300px] sm:h-[340px]'
+        ? 'h-[300px] sm:h-[340px] max-h-[45dvh]'
         : size === 'tile'
           ? 'h-[9em] min-h-[110px]'
-          : 'h-[210px] sm:h-[250px]';
+          : 'h-[210px] sm:h-[250px] max-h-[45dvh]';
   const totalClass =
     size === 'tv'
       ? 'text-[7rem]'

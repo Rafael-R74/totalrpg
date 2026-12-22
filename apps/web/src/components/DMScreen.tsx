@@ -2964,14 +2964,14 @@ async function handleDeliverItemToCharacter(
                                 <button
                                   type="button"
                                   onClick={() => handleUpdateNPCHp(c.id, -5)}
-                                  className="px-1.5 py-0.5 bg-red-950 text-red-300 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                  className="trpg-tap px-1.5 py-0.5 bg-red-950 text-red-300 rounded text-xs font-mono font-bold cursor-pointer"
                                 >
                                   -5
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleUpdateNPCHp(c.id, -1)}
-                                  className="px-1.5 py-0.5 bg-red-950 text-red-300 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                  className="trpg-tap px-1.5 py-0.5 bg-red-950 text-red-300 rounded text-xs font-mono font-bold cursor-pointer"
                                 >
                                   -1
                                 </button>
@@ -2981,14 +2981,14 @@ async function handleDeliverItemToCharacter(
                                 <button
                                   type="button"
                                   onClick={() => handleUpdateNPCHp(c.id, 1)}
-                                  className="px-1.5 py-0.5 bg-emerald-950 text-emerald-300 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                  className="trpg-tap px-1.5 py-0.5 bg-emerald-950 text-emerald-300 rounded text-xs font-mono font-bold cursor-pointer"
                                 >
                                   +1
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleUpdateNPCHp(c.id, 5)}
-                                  className="px-1.5 py-0.5 bg-emerald-950 text-emerald-300 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                  className="trpg-tap px-1.5 py-0.5 bg-emerald-950 text-emerald-300 rounded text-xs font-mono font-bold cursor-pointer"
                                 >
                                   +5
                                 </button>
@@ -3492,22 +3492,22 @@ async function handleDeliverItemToCharacter(
 
                           return (
                             <div key={bar.id} className="flex flex-col gap-1">
-                              <div className="flex justify-between items-center text-xs">
+                              <div className="flex flex-wrap justify-between items-center gap-x-2 gap-y-1 text-xs">
                                 <span className="font-bold text-zinc-300 flex items-center gap-1.5">
                                   <span>{bar.label}</span>
                                 </span>
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 ml-auto">
                                   <button
                                     type="button"
                                     onClick={() => handleQuickVitalChange(char, bar.id, -5)}
-                                    className="px-1.5 py-0.5 bg-red-950 hover:bg-red-800 text-red-300 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                    className="trpg-tap px-1.5 py-0.5 bg-red-950 hover:bg-red-800 text-red-300 rounded text-xs font-mono font-bold cursor-pointer"
                                   >
                                     -5
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => handleQuickVitalChange(char, bar.id, -1)}
-                                    className="px-1.5 py-0.5 bg-red-950 hover:bg-red-800 text-red-300 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                    className="trpg-tap px-1.5 py-0.5 bg-red-950 hover:bg-red-800 text-red-300 rounded text-xs font-mono font-bold cursor-pointer"
                                   >
                                     -1
                                   </button>
@@ -3517,14 +3517,14 @@ async function handleDeliverItemToCharacter(
                                   <button
                                     type="button"
                                     onClick={() => handleQuickVitalChange(char, bar.id, 1)}
-                                    className="px-1.5 py-0.5 bg-emerald-950 hover:bg-emerald-800 text-emerald-300 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                    className="trpg-tap px-1.5 py-0.5 bg-emerald-950 hover:bg-emerald-800 text-emerald-300 rounded text-xs font-mono font-bold cursor-pointer"
                                   >
                                     +1
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => handleQuickVitalChange(char, bar.id, 5)}
-                                    className="px-1.5 py-0.5 bg-emerald-950 hover:bg-emerald-800 text-emerald-300 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                    className="trpg-tap px-1.5 py-0.5 bg-emerald-950 hover:bg-emerald-800 text-emerald-300 rounded text-xs font-mono font-bold cursor-pointer"
                                   >
                                     +5
                                   </button>
@@ -3585,7 +3585,7 @@ async function handleDeliverItemToCharacter(
                                       )
                                     }
                                     title="Gastar PD"
-                                    className="px-1.5 py-0.5 bg-amber-950/70 hover:bg-amber-800 text-amber-200 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                    className="trpg-tap px-1.5 py-0.5 bg-amber-950/70 hover:bg-amber-800 text-amber-200 rounded text-xs font-mono font-bold cursor-pointer"
                                   >
                                     {d}
                                   </button>
@@ -3606,7 +3606,7 @@ async function handleDeliverItemToCharacter(
                                       )
                                     }
                                     title="Recuperar PD"
-                                    className="px-1.5 py-0.5 bg-emerald-950 hover:bg-emerald-800 text-emerald-300 rounded text-[10px] font-mono font-bold cursor-pointer"
+                                    className="trpg-tap px-1.5 py-0.5 bg-emerald-950 hover:bg-emerald-800 text-emerald-300 rounded text-xs font-mono font-bold cursor-pointer"
                                   >
                                     +{d}
                                   </button>

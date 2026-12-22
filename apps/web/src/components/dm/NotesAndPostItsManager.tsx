@@ -67,9 +67,11 @@ export function NotesAndPostItsManager({
     }
   }, [noteMode]);
 
-  function startDrawing(e: React.MouseEvent<HTMLCanvasElement>) {
+  function startDrawing(e: React.PointerEvent<HTMLCanvasElement>) {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !e.isPrimary) return;
+    // O traço continua mesmo se o dedo sair do quadro
+    canvas.setPointerCapture(e.pointerId);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -86,8 +88,8 @@ export function NotesAndPostItsManager({
     setIsDrawing(true);
   }
 
-  function drawMove(e: React.MouseEvent<HTMLCanvasElement>) {
-    if (!isDrawing) return;
+  function drawMove(e: React.PointerEvent<HTMLCanvasElement>) {
+    if (!isDrawing || !e.isPrimary) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -244,11 +246,11 @@ export function NotesAndPostItsManager({
               ref={canvasRef}
               width={720}
               height={360}
-              onMouseDown={startDrawing}
-              onMouseMove={drawMove}
-              onMouseUp={stopDrawing}
-              onMouseLeave={stopDrawing}
-              className="cursor-crosshair w-full max-w-[720px] h-[360px]"
+              onPointerDown={startDrawing}
+              onPointerMove={drawMove}
+              onPointerUp={stopDrawing}
+              onPointerCancel={stopDrawing}
+              className="cursor-crosshair touch-none w-full max-w-[720px] aspect-[2/1]"
             />
           </div>
         </div>
@@ -366,33 +368,8 @@ export function FloatingPostItsLayer({
   onUpdatePostItSharing,
   onClosePlayerPostIt,
 }: FloatingPostItsLayerProps) {
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-
-  useEffect(() => {
-    if (!draggingId || !onUpdatePostIt) return;
-
-    function handleMouseMove(e: MouseEvent) {
-      const target = postIts.find((p) => p.id === draggingId);
-      if (!target || !onUpdatePostIt) return;
-      onUpdatePostIt({
-        ...target,
-        x: Math.max(10, e.clientX - dragOffset.x),
-        y: Math.max(10, e.clientY - dragOffset.y),
-      });
-    }
-
-    function handleMouseUp() {
-      setDraggingId(null);
-    }
-
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, [draggingId, dragOffset, postIts, onUpdatePostIt]);
+  // Distância entre o dedo (ou o mouse) e o canto do post-it que está sendo arrastado
+  const dragRef = useRef<{ id: string; x: number; y: number } | null>(null);
 
   const visiblePostIts = postIts.filter((p) => p.isPinned);
   if (visiblePostIts.length === 0) return null;
@@ -413,8 +390,10 @@ export function FloatingPostItsLayer({
           <div
             key={post.id}
             style={{
-              left: `${post.x}px`,
-              top: `${post.y}px`,
+              // Posição guardada em outra tela pode cair fora desta: a alça e o "fechar" ficam sempre à vista
+              left: `clamp(0px, ${post.x}px, max(0px, calc(100vw - ${post.width}px)))`,
+              top: `clamp(0px, ${post.y}px, calc(100dvh - 3rem))`,
+              maxWidth: '100vw',
               width: `${post.width}px`,
               height: `${post.height}px`,
               resize: 'both',
@@ -425,17 +404,34 @@ export function FloatingPostItsLayer({
           >
             {/* Cabeçalho Arrastável (Funciona tanto para o Mestre quanto para o Jogador!) */}
             <div
-              onMouseDown={(e) => {
-                setDraggingId(post.id);
-                setDragOffset({ x: e.clientX - post.x, y: e.clientY - post.y });
+              onPointerDown={(e) => {
+                if (!onUpdatePostIt || !e.isPrimary || e.button !== 0) return;
+                const rect = e.currentTarget.parentElement!.getBoundingClientRect();
+                dragRef.current = { id: post.id, x: e.clientX - rect.left, y: e.clientY - rect.top };
+                e.currentTarget.setPointerCapture(e.pointerId);
               }}
-              className={`${theme.header} px-3 py-2 cursor-move flex justify-between items-center select-none`}
+              onPointerMove={(e) => {
+                const drag = dragRef.current;
+                if (!drag || drag.id !== post.id || !e.isPrimary) return;
+                onUpdatePostIt?.({
+                  ...post,
+                  x: Math.max(10, e.clientX - drag.x),
+                  y: Math.max(10, e.clientY - drag.y),
+                });
+              }}
+              onPointerUp={() => {
+                dragRef.current = null;
+              }}
+              onPointerCancel={() => {
+                dragRef.current = null;
+              }}
+              className={`${theme.header} touch-none px-3 py-2 cursor-move flex justify-between items-center select-none`}
               title="Arraste para mover o Post-it pela sua tela"
             >
               <span className="text-xs font-extrabold truncate"><Icon name="pin" /> {post.title}</span>
               <button
                 type="button"
-                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => {
                   if (isDMView && onUpdatePostIt) {
                     onUpdatePostIt({ ...post, isPinned: false });
@@ -443,8 +439,9 @@ export function FloatingPostItsLayer({
                     onClosePlayerPostIt(post.id);
                   }
                 }}
-                className="text-xs font-bold opacity-80 hover:opacity-100 px-1.5 cursor-pointer"
+                className="trpg-tap text-xs font-bold opacity-80 hover:opacity-100 px-1.5 cursor-pointer"
                 title="Fechar Post-it"
+                aria-label="Fechar Post-it"
               >
                 ✕
               </button>
